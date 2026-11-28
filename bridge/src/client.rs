@@ -876,8 +876,10 @@ impl Connection {
     }
 
     /// Takes over the coins `before`, a connection lost, had not had acknowledged, for a server
-    /// joined again with this one. They are numbered anew: the server counts each player's
-    /// coins from nothing, and takes a coin it already has only once.
+    /// joined again with this one, numbered anew as the server counts each connection's from
+    /// nothing. One the server took just before its word that it had it was lost would go to
+    /// the others again: those are the last moments before a break, when little arrives, and
+    /// dropping every coin not acknowledged loses them all.
     pub fn carry_coins_from(&mut self, before: &Self) {
         for &coin in before.coins.waiting() {
             self.coins.push(|id| Coin { id, ..coin });

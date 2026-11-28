@@ -983,12 +983,14 @@ impl Session {
         let Some(collector) = self.players.get_mut(from).and_then(Option::as_mut) else {
             return;
         };
-        if !collector.coins_taken.take(coin.id) {
-            return;
-        }
+        // Not taken before the player's first state, which says where they are: left
+        // unacknowledged, it comes again, as coins carried over from a connection lost do at once.
         let Some((_, state)) = collector.latest else {
             return;
         };
+        if !collector.coins_taken.take(coin.id) {
+            return;
+        }
         if place_of(&state).0 != coin.level {
             return;
         }
@@ -2918,6 +2920,37 @@ mod tests {
         }
         acknowledge(&mut session, 1, Stream::Coins, 0, now);
         assert_eq!(coins_sent(&mut session), []);
+    }
+
+    /// A coin that comes before the player's first state, as one carried over from a connection
+    /// lost does, is not used up: it is taken when it comes again.
+    #[test]
+    fn a_coin_before_a_state_is_taken_when_it_comes_again() {
+        let mut session = Session::new();
+        let now = Instant::now();
+        let coin = Packet::Coins(vec![Coin {
+            level: 16,
+            area: 1,
+            name: 7,
+            value: 1,
+            id: 0,
+        }]);
+        for port in [0, 1] {
+            send(&mut session, client(port), &hello(), now);
+        }
+        send(&mut session, client(0), &coin, now);
+        let playing = |sequence| Packet::State {
+            sequence,
+            state: state(0),
+        };
+        send(&mut session, client(1), &playing(1), now);
+        send(&mut session, client(0), &playing(1), now);
+        send(&mut session, client(0), &coin, now);
+        let passed = session.tick(now).into_iter().any(|(address, packet)| {
+            address == client(1)
+                && matches!(packet, Packet::CoinsCollected(coins) if coins.len() == 1)
+        });
+        assert!(passed);
     }
 
     #[test]
