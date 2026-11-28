@@ -12,6 +12,7 @@ use b3313_protocol::{
     GONE_CHILD_SENDS, MAX_GONE_CHILDREN, MAX_OBJECTS_PER_PACKET, ObjectSet, ObjectState,
     ObjectUpdate,
 };
+use b3313_server::objects::CHILD_STATE_LIFETIME;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
@@ -19,6 +20,11 @@ use std::time::{Duration, Instant};
 /// An owned object that has not changed is still sent this often, so a player who arrives later,
 /// or missed a packet, learns where it is.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+/// How late a refresh may be before it goes ahead of changed states. With more moving objects
+/// than a packet holds, still ones would otherwise never be refreshed; and the server forgets a
+/// spawned enemy it has heard nothing of for `CHILD_STATE_LIFETIME`, and so does every game.
+const OVERDUE_AFTER: Duration = Duration::from_secs(2);
+const _: () = assert!(OVERDUE_AFTER.as_millis() < CHILD_STATE_LIFETIME.as_millis());
 
 /// Where `timer` and `animFrame` sit in a state's network part (`struct MpObjectState` from `id`).
 const TIMER: std::ops::Range<usize> = network_part(len::OBJECT_STATE_TIMER_OFFSET, 2);
@@ -57,16 +63,22 @@ impl ObjectSender {
             self.place = Some(out.place);
             self.sent.clear();
         }
-        // (unchanged, when last sent): changed states sort first, and never-sent ones first of all.
-        let mut due: Vec<((bool, Option<Instant>), ObjectState)> = out
+        // (rank, when last sent): refreshes long overdue first, then changed states, never-sent
+        // ones first of all, then refreshes due.
+        let mut due: Vec<((u8, Option<Instant>), ObjectState)> = out
             .states
             .iter()
             .filter_map(|state| {
                 let last = self.sent.get(&object_id(state));
                 let unchanged = last.is_some_and(|(sent, _)| !differs(sent, state));
-                let refresh_due = last
-                    .is_none_or(|&(_, at)| now.saturating_duration_since(at) >= REFRESH_INTERVAL);
-                (!unchanged || refresh_due).then(|| ((unchanged, last.map(|&(_, at)| at)), *state))
+                let waited = last.map(|&(_, at)| now.saturating_duration_since(at));
+                let rank = match waited {
+                    _ if !unchanged => 1,
+                    Some(waited) if waited >= OVERDUE_AFTER => 0,
+                    Some(waited) if waited >= REFRESH_INTERVAL => 2,
+                    _ => return None,
+                };
+                Some(((rank, last.map(|&(_, at)| at)), *state))
             })
             .collect();
         due.sort_by_key(|&(order, _)| order);
@@ -546,17 +558,20 @@ fn collect_interactions<M: ProcessMemory>(
 
 #[cfg(test)]
 mod tests {
-    use super::{BREAK_SLOTS, ObjectNews, ObjectSender, ObjectSync, REFRESH_INTERVAL};
+    use super::{
+        BREAK_SLOTS, CHILD_STATE_LIFETIME, ObjectNews, ObjectSender, ObjectSync, REFRESH_INTERVAL,
+    };
     use crate::layout;
     use crate::mailbox::testing::game;
     use crate::mailbox::{COIN_ENTRIES, Mailbox, ObjectsOut, RingCoin};
+    use crate::pacing::SEND_INTERVAL;
     use crate::ram::N64Ram;
     use b3313_protocol::objects::object_id;
     use b3313_protocol::{
         MAX_OBJECTS_PER_PACKET, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, PlayerId,
     };
     use std::io;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     fn object(id: u16, marker: u8) -> ObjectState {
         let mut state = [marker; OBJECT_STATE_SIZE];
@@ -610,6 +625,33 @@ mod tests {
         let mut expected: Vec<u16> = (full + 1..=full + 5).collect();
         expected.push(1);
         assert_eq!(sent.get(..6).map(ids), Some(expected));
+    }
+
+    /// A still object among more moving ones than a packet holds: refreshed in time all the
+    /// same, before the server forgets a spawned enemy it has heard nothing of.
+    #[test]
+    fn a_still_object_is_refreshed_however_many_others_move() {
+        let start = Instant::now();
+        let mut sender = ObjectSender::default();
+        let full = u16::try_from(MAX_OBJECTS_PER_PACKET).unwrap_or(u16::MAX);
+        let still = full + 1;
+        assert_eq!(
+            ids(&sender.pick(&out(vec![object(still, 0)]), start)),
+            [still]
+        );
+        let mut refreshed = None;
+        for slot in 1..=150_u8 {
+            // Each of the others moves in every slot.
+            let mut states: Vec<ObjectState> = (1..=full).map(|id| object(id, slot)).collect();
+            states.push(object(still, 0));
+            let now = start + SEND_INTERVAL * u32::from(slot);
+            if ids(&sender.pick(&out(states), now)).contains(&still) {
+                refreshed = Some(now - start);
+                break;
+            }
+        }
+        let refreshed = refreshed.unwrap_or(Duration::MAX);
+        assert!(refreshed < CHILD_STATE_LIFETIME, "{refreshed:?}");
     }
 
     #[test]
