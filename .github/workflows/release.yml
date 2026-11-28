@@ -61,7 +61,8 @@ jobs:
 
   # Linked statically with musl, so each runs on any distribution whatever its C library, and
   # linked by Rust's own linker, so no C toolchain for musl is needed. Each is built on a runner
-  # of its own processor.
+  # of its own processor. Built in the runner's own folders, not release.py's, as only the
+  # server is in it: the paths it records name the runner's home, /home/runner, and no person.
   linux-server:
     needs: windows
     strategy:
@@ -79,6 +80,7 @@ jobs:
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install --no-self-update && rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked -p b3313-server --target ${{ matrix.target }}
       - run: |
@@ -86,7 +88,8 @@ jobs:
           mkdir "$name"
           cp target/${{ matrix.target }}/release/b3313-server server/server.example.conf \
             server/linux/* HOSTING.md LICENSE.txt NOTICE.md "$name/"
-          python3 scripts/release.py server-licenses "$name/THIRD-PARTY-LICENSES.txt"
+          uv run --no-project python scripts/release.py server-licenses \
+            "$name/THIRD-PARTY-LICENSES.txt" ${{ matrix.target }}
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           gh release upload "${{ github.ref_name }}" "$name.tar.gz" "$name.tar.gz.sha256"

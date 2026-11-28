@@ -6,7 +6,7 @@ from game_versions import VERSIONS, GameVersion, by_key
 
 _ROOT = Path(__file__).parent.parent
 _PROTOCOL = _ROOT / "protocol" / "src" / "game.rs"
-_PANEL = _ROOT / "bridge" / "src" / "game_setup.rs"
+_GAME_SETUP = _ROOT / "bridge" / "src" / "game_setup.rs"
 _ASSETS = _ROOT / "bridge" / "assets"
 _VERSION_FILES = _ROOT / "TrollEngine" / "Multiplayer" / "versions"
 
@@ -32,12 +32,12 @@ def test_the_bridge_and_server_name_the_same_versions() -> None:
     ]
 
 
-def test_the_panel_builds_the_same_versions() -> None:
+def test_the_game_setup_builds_the_same_versions() -> None:
     games = re.findall(
         r'name: "([^"]+)",.*?released_sha256: "(\w+)",\s+shifted: (true|false),\s+'
         r'base_sha256: "(\w+)",\s+patch: include_bytes!\("\.\./assets/(\w+)\.bps"\),\s+'
         r'multiplayer_sha256: include_str!\("\.\./assets/(\w+)\.bps\.sha256"\),',
-        _PANEL.read_text(),
+        _GAME_SETUP.read_text(),
         re.DOTALL,
     )
     assert games == [

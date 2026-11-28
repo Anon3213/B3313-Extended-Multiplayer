@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Write the patches the panel carries: what turns each version of B3313 into its multiplayer ROM.
+"""Write the patches the bridge carries: what turns each version of B3313 into its multiplayer ROM.
 
 Usage: make_patch.py [version]...    (default: every version in game_versions.py)
 
 For each version, reads Bee/<version>.z64 and Bee/<version>-multiplayer.z64 and writes
 bridge/assets/<version>.bps and <version>.bps.sha256, the SHA-256 of the ROM the patch makes,
-which the panel checks after patching. Run it after every multiplayer ROM build that is to be
-released, and commit the files: the panel, its bridge and these ROMs must stay one version.
+which the game setup checks after patching (bridge/src/game_setup.rs, for the panel and
+b3313-bridge setup alike). Run it after every multiplayer ROM build that is to be released, and
+commit the files: the programs and these ROMs must stay one version.
 """
 
 import hashlib

@@ -37,6 +37,12 @@ Each bot plays its own game, in its own emulator, joined to the session like any
   .\b3313-bridge.exe play <server address or join code> --bots 2 --follow
   ```
 
+  On Linux, in the folder unpacked or anywhere once `install.sh` has run:
+
+  ```bash
+  b3313-bridge play <server address or join code> --bots 2 --follow
+  ```
+
   To start a bot's game by hand instead, start its emulator with a copy of the multiplayer ROM
   under a name of its own, as `bot1.z64`, or the emulators all write one save, and give its
   bridge a port of its own:
@@ -44,6 +50,15 @@ Each bot plays its own game, in its own emulator, joined to the session like any
   ```powershell
   $env:B3313_NAME = "Bot1"; $env:B3313_BOT_PORT = "33131"; .\b3313-bridge.exe "<multiplayer ROM>" <emulator PID> <server address>
   ```
+
+  ```bash
+  B3313_NAME=Bot1 B3313_BOT_PORT=33131 b3313-bridge "<multiplayer ROM>" <emulator PID> <server address>
+  ```
+
+  On Linux, most systems let a program read only the memory of programs it started (Yama's
+  `ptrace_scope` 1), and the bridge must read the emulator's. An emulator the panel or
+  `b3313-bridge play` started lets any bridge read it; one you started by hand does not, and
+  this form then fails with that reason, unless `ptrace_scope` is 0.
 
 The port is open to programs on this PC alone, and only while the session is. One bot at a time
 plays a game; a second one that connects is told so and let go. This has been tried with

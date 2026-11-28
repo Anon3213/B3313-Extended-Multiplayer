@@ -13,9 +13,10 @@ This is an unofficial fan project. It is not affiliated with Nintendo or the B33
 it does not contain any ROM.
 
 **[Download the latest release](https://github.com/Anon3213/B3313-Extended-Multiplayer/releases/latest)**:
-on Windows, the `windows-x64` zip; unzip it anywhere, and start
-**`B3313 Extended Multiplayer.exe`**. On Linux, the `linux-x64` archive; see
-[On Linux](#on-linux). You'll also need the files listed under [What you need](#what-you-need).
+on Windows, `B3313-Extended-Multiplayer-<version>-windows-x64.zip`; unzip it anywhere, and
+start **`B3313 Extended Multiplayer.exe`**. On Linux,
+`B3313-Extended-Multiplayer-<version>-linux-x64.tar.gz`; see [On Linux](#on-linux). (The
+`b3313-server-…` downloads are the server alone, for hosting on a Linux server.) You'll also need the files listed under [What you need](#what-you-need).
 
 > [!WARNING]
 > **Still experimental.** It has been tested mostly by programs that run two games side by
@@ -39,7 +40,8 @@ on Windows, the `windows-x64` zip; unzip it anywhere, and start
 
 ## On Linux
 
-Unpack the `linux-x64` archive wherever you will keep it, and run `./install.sh` in its folder.
+Unpack `B3313-Extended-Multiplayer-<version>-linux-x64.tar.gz` wherever you will keep it, and
+run `./install.sh` in its folder.
 It adds **B3313 Extended Multiplayer** to your app menu, and `b3313-panel`, `b3313-bridge` and
 `b3313-server` to `~/.local/bin`. Nothing is copied, so keep the folder where it is, and run
 `./install.sh` again if you move it; `./install.sh --remove` takes it all away again. You can

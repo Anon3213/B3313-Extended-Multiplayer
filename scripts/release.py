@@ -3,7 +3,7 @@
 the system this runs on.
 
 Usage: release.py
-       release.py server-licenses <file>
+       release.py server-licenses <file> <target>
 
 Builds both workspaces in release mode, in C:/b3313-release or /var/tmp/b3313-release (see
 RELEASE_DIR), and writes, under dist/, on Windows:
@@ -17,9 +17,9 @@ player's desktop:
     B3313-Extended-Multiplayer-<version>-linux-x64.tar.gz
     B3313-Extended-Multiplayer-<version>-linux-x64.tar.gz.sha256
 
-The version is the panel's, in panel/Cargo.toml. Neither holds a ROM: the panel carries only
-this project's own patches (run make_patch.py first if a ROM changed) and builds the game on
-the player's PC.
+The version is the panel's, in panel/Cargo.toml. Neither holds a ROM: the panel and the bridge
+carry only this project's own patches (run make_patch.py first if a ROM changed) and build the
+game on the player's PC.
 
 The second form writes the license texts of the crates the server alone is built from, and of
 the C library it is linked with, for the Linux server's downloads, which GitHub builds
@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -43,7 +44,6 @@ DIST = ROOT / "dist"
 _ON_WINDOWS = sys.platform == "win32"
 # What a release is built for: the system it is built on.
 _PLATFORM = "x86_64-pc-windows-msvc" if _ON_WINDOWS else "x86_64-unknown-linux-gnu"
-_SERVER_PLATFORM = "x86_64-unknown-linux-gnu"
 # The programs released from each workspace: a release answers for the crates in those.
 _TOOLS = ("b3313-server", "b3313-bridge")
 _PANEL = ("b3313-panel",)
@@ -105,13 +105,27 @@ def _copy_sources() -> None:
     subprocess.run(export, cwd=ROOT, check=True)
 
 
+def _readable_bytes(file: Path) -> bytes:
+    """`file`'s bytes, and for a Linux program those of its debug sections decompressed: the
+    panel keeps its file and line tables, the paths it was built from among them, compressed
+    (panel/.cargo/config.toml), where no search of the file's bytes would find them."""
+    contents = file.read_bytes()
+    if not contents.startswith(b"\x7fELF"):
+        return contents
+    with tempfile.TemporaryDirectory() as folder:
+        plain = Path(folder) / file.name
+        decompress = ("objcopy", "--decompress-debug-sections", str(file), str(plain))
+        subprocess.run(decompress, check=True)
+        return plain.read_bytes()
+
+
 def names_home(file: Path) -> bool:
     """Whether `file` holds the path of the builder's home folder, in either way of writing
     a path and in either of the encodings a program keeps text in."""
     home = str(Path.home())
     # Lowered as bytes on both sides, which changes only plain letters: lowering the name as
     # text would change an accented capital too, which the file's bytes still have.
-    contents = file.read_bytes().lower()
+    contents = _readable_bytes(file).lower()
     spellings = (home, home.replace("\\", "/"))
     return any(
         spelling.encode(encoding).lower() in contents
@@ -299,11 +313,16 @@ def _archive(folder: Path, name: str) -> Path:
                 zipped.write(file, f"{name}/{file.name}")
         return archive
     archive = DIST / f"{name}.tar.gz"
+    runnable = {"b3313-panel", "b3313-bridge", "b3313-server", "install.sh"}
 
     def plain(entry: tarfile.TarInfo) -> tarfile.TarInfo:
         # Owned by nobody in particular: the builder's name is no player's business.
         entry.uid = entry.gid = 0
         entry.uname = entry.gname = ""
+        # The programs runnable and the rest not, whatever the folder built in says: a
+        # Windows drive under WSL says every file is runnable.
+        is_runnable = entry.isdir() or Path(entry.name).name in runnable
+        entry.mode = 0o755 if is_runnable else 0o644
         return entry
 
     with tarfile.open(archive, "w:gz", compresslevel=9) as packed:
@@ -356,9 +375,10 @@ def build_release() -> None:
 
 
 def main() -> None:
-    if len(sys.argv) == 3 and sys.argv[1] == "server-licenses":
-        licenses = third_party_licenses(((ROOT, ("b3313-server",)),), _SERVER_PLATFORM)
-        _write_text(Path(sys.argv[2]), licenses + MUSL_NOTICE)
+    if len(sys.argv) == 4 and sys.argv[1] == "server-licenses":
+        _, _, file, target = sys.argv
+        licenses = third_party_licenses(((ROOT, ("b3313-server",)),), target)
+        _write_text(Path(file), licenses + MUSL_NOTICE)
     elif len(sys.argv) == 1:
         build_release()
     else:

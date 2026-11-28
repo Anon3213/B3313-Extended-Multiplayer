@@ -1,3 +1,6 @@
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +62,25 @@ def test_a_file_that_names_the_builders_home_folder_is_found(tmp_path: Path) -> 
     clean = tmp_path / "clean.exe"
     clean.write_bytes(b"C:\\b3313-release\\src\\panel")
     assert not names_home(clean)
+
+
+@pytest.mark.skipif(
+    not (shutil.which("cc") and shutil.which("objcopy")) or sys.platform == "win32",
+    reason="needs a Linux C compiler and objcopy",
+)
+def test_the_home_folder_is_found_in_compressed_debug_sections(tmp_path: Path) -> None:
+    # As the Linux panel keeps its file and line tables, compressed. The home folder is named
+    # only in the macros' strings, which -g3 keeps, as many as make that section worth
+    # compressing: objcopy leaves as it is a section that compressing would not make smaller.
+    home = str(Path.home())
+    defines = "".join(f'#define FOLDER_{n} "{home}/{n}"\n' for n in range(500))
+    (tmp_path / "main.c").write_text(defines + "int main(void) { return 0; }\n")
+    program = tmp_path / "program"
+    subprocess.run(("cc", "-g3", "main.c", "-o", str(program)), cwd=tmp_path, check=True)
+    compress = ("objcopy", "--compress-debug-sections=zlib", str(program))
+    subprocess.run(compress, check=True)
+    assert home.encode() not in program.read_bytes()
+    assert names_home(program)
 
 
 def test_a_link_to_a_license_is_not_its_text(tmp_path: Path) -> None:

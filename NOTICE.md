@@ -11,7 +11,7 @@ Two things it is built from are other people's work, under their own terms.
 The multiplayer ROM patches are built with Troll Engine, B3313's engine, which this repository
 fetches (`scripts/engine.py`) and does not contain. The multiplayer code is compiled against
 its headers, and `TrollEngine/Multiplayer/world.c` restates a few lines of two of its
-functions, which the patches the panel carries hold compiled. Those are covered by Troll
+functions, which the patches the panel and `b3313-bridge` carry hold compiled. Those are covered by Troll
 Engine's license:
 
 > Copyright © 2022-2025 Chlorobyte
@@ -47,10 +47,12 @@ None of the hooked files is among them.
 
 ## Rust crates and icons
 
-The programs link crates under the MIT, Apache-2.0, BSD, ISC, Zlib, CC0 and Unicode licenses;
+The programs link crates under the MIT, Apache-2.0, BSD, ISC, Zlib, CC0 and Unicode licenses,
+and the Linux panel one crate, `option-ext`, under the Mozilla Public License 2.0, unchanged;
 `deny.toml` and `panel/deny.toml` hold the lists the build enforces, and a release carries each
-crate's license text in `THIRD-PARTY-LICENSES.txt` (see `scripts/release.py`). The Linux
-server is linked with musl libc, under the MIT license, whose notice its
-`THIRD-PARTY-LICENSES.txt` carries too. The panel's
-icons are Lucide's, under the ISC license in `panel/assets/icons/LICENSE`, which a release
-carries as `LUCIDE-LICENSE.txt`.
+crate's license text in `THIRD-PARTY-LICENSES.txt` (see `scripts/release.py`), which also says
+where each crate's source is. The Linux servers downloaded on their own (`b3313-server-…`) are
+linked statically with musl libc, under the MIT license, whose notice their
+`THIRD-PARTY-LICENSES.txt` carries too; the players' Linux download uses the system's own C
+library. The panel's icons are Lucide's, under the ISC license in `panel/assets/icons/LICENSE`,
+which a release carries as `LUCIDE-LICENSE.txt`.

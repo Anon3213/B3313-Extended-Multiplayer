@@ -22,14 +22,12 @@ ENGINE = "TrollEngine"
 SETUP_MARKER = Path(ENGINE) / "Makefile"
 
 
-def git(*arguments: str, cwd: Path) -> bytes:
-    """Run git and return its output as bytes: some engine files have CRLF lines, which a
-    patch must keep, and reading the output as text would turn them into LF."""
+def git(*arguments: str, cwd: Path) -> None:
+    """Run git, stopping with what it said if it fails."""
     result = subprocess.run(("git", *arguments), cwd=cwd, check=False, capture_output=True)
     if result.returncode:
         message = result.stderr.decode("utf-8", errors="replace").strip()
         raise SystemExit(f"git {' '.join(arguments)} failed:\n{message}")
-    return result.stdout
 
 
 def has_commit(clone: Path) -> bool:

@@ -12,8 +12,10 @@ on Debian and Ubuntu:
 
 ```bash
 sudo apt-get install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
-  libwayland-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev
+  libwayland-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev xvfb
 ```
+
+(`xvfb` is for the X11 tests below.)
 
 ```bash
 uv sync
@@ -23,8 +25,8 @@ uv sync
 uv run --no-sync python scripts/check.py
 ```
 
-The second command runs every lint and test, for both Rust workspaces and the scripts, on
-either system. The panel is a workspace of its own:
+`check.py` runs every lint and test, for both Rust workspaces and the scripts, on either
+system. The panel is a workspace of its own:
 
 ```bash
 cargo run --manifest-path panel/Cargo.toml

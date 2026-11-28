@@ -3,9 +3,9 @@
 A version is one released ROM: two patches that make different ROMs are two versions, whatever
 their names say, since players can only share a session if their games are the same. To add
 one, give it a row here, read its addresses out of its ROM with find_engine_symbols.py, build
-it (build_game.py), make its patch (make_patch.py), and give the panel its row
-(bridge/src/game_setup.rs) and the bridge and server its name (protocol/src/game.rs); tests keep
-those two in step with this file.
+it (build_game.py), make its patch (make_patch.py), and give the game setup its row
+(bridge/src/game_setup.rs, which the panel and b3313-bridge setup build the ROM with) and the
+bridge and server its name (protocol/src/game.rs); tests keep those two in step with this file.
 """
 
 from dataclasses import dataclass

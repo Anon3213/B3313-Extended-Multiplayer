@@ -27,8 +27,9 @@ It plays with 0.4.1 to 0.4.3: neither the game nor what the programs tell each o
   `open_port`, `log_file` and `reports` (the 10-second reports are no longer logged unless
   asked for). `--init` writes a settings file, `--check` checks one, and `--version` says
   which version it is.
-- **Linux servers for any distribution, and for ARM.** The Linux download now runs on any
-  distribution, and there is one for ARM servers too. Each comes with `install.sh`, which sets
+- **Linux servers for any distribution, and for ARM.** The server's own Linux download
+  (`b3313-server-…-linux-x64.tar.gz`) now runs on any distribution, and there is one for ARM
+  servers too (`-linux-arm64`). Each comes with `install.sh`, which sets
   the server up as a systemd service, and `b3313-server-console`, which gives it commands;
   [HOSTING.md](HOSTING.md#on-a-linux-server-as-a-service) says how.
 - **`b3313-bridge` joins as the panel does.** `b3313-bridge setup` builds the game from your
