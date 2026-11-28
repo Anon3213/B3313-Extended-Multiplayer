@@ -152,7 +152,7 @@ fn warp_command(words: &[&str]) -> Result<Order, String> {
 }
 
 /// Whether a level and area are ones a warp may name.
-fn check_place(level: i16, area: Option<u8>) -> Result<(), String> {
+pub(crate) fn check_place(level: i16, area: Option<u8>) -> Result<(), String> {
     if !LEVELS.contains(&level) {
         return Err(format!(
             "There is no level {level}: levels go from {} to {}.",

@@ -10,7 +10,7 @@ use crate::interpolation::Interpolator;
 use crate::mailbox::{HeldPad, Mailbox};
 use crate::people::People;
 use crate::ram::ProcessMemory;
-use crate::travel::{GameMoves, Order, Origin, Other, Report, Seen, Travel};
+use crate::travel::{self, GameMoves, Order, Origin, Other, Report, Seen, Travel};
 use b3313_protocol::{Message, PlayerId, PlayerState, Whereabouts};
 use std::io;
 use std::net::SocketAddr;
@@ -330,8 +330,11 @@ pub(crate) fn named(
         .filter(|(player, _)| *player != me)
         .filter_map(|(player, state)| {
             let whereabouts = Whereabouts::of(state);
-            let in_level =
-                whereabouts.level > 0 && whereabouts.position.iter().all(|value| value.is_finite());
+            // Somewhere a warp may go, as `/warp` checks: another's word is all that says where
+            // they are, and `/goto` or `/follow` would warp this game there, to a menu's level
+            // or one there is none of, which stops the game.
+            let in_level = travel::check_place(whereabouts.level, Some(whereabouts.area)).is_ok()
+                && whereabouts.position.iter().all(|value| value.is_finite());
             // The yaw is the second of the state's three angles (`MpPlayerSlot`'s `angle`).
             let yaw_at = crate::layout::len::PLAYER_SLOT_ANGLE_OFFSET + 2;
             let yaw = state
@@ -366,6 +369,28 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_player_said_to_be_somewhere_no_warp_may_go_is_in_no_level() -> io::Result<()> {
+        let people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let id = |n| PlayerId::new(n).ok_or_else(|| io::Error::other("no such player"));
+        // MpPlayerSlot: active, area, level, then the position, which is 0 here.
+        let at = |level: i16| {
+            let mut state = [0; b3313_protocol::PLAYER_STATE_SIZE];
+            state[..2].copy_from_slice(&[1, 1]);
+            state[2..4].copy_from_slice(&level.to_be_bytes());
+            state
+        };
+        let states = [(id(1)?, at(9)), (id(2)?, at(2)), (id(3)?, at(300))];
+        let places: Vec<(i16, u8)> = super::named(&people, id(0)?, &states)
+            .iter()
+            .map(|other| other.place)
+            .collect();
+        // Level 2 is the file select, and there is no level 300: a warp to either stops the
+        // game of whoever goes after them.
+        assert_eq!(places, [(9, 1)]);
+        Ok(())
+    }
 
     /// Has `people` hear the server say `words`.
     fn hear(people: &mut People, me: PlayerId, id: u16, words: &str) -> io::Result<()> {
