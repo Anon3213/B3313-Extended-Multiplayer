@@ -25,14 +25,28 @@ so the panel builds it again by itself the next time you play.
   closed, so it cannot keep a real bot out.
 - `/follow` and `/goto` keep going after the same player when the server restarts and
   everyone joins again with new numbers.
-- **Names:** a name that reads as a player's number, such as `5` or `Player 7`, is no longer
-  given, as commands would take it for that number; a player the server named for saying
+- **Names:** a name that reads as a player's number or an address, such as `5`, `Player 7` or
+  `10.0.0.1`, is no longer given, as commands would take it for one; a player the server named for saying
   nothing can no longer take the name of someone whose game went quiet.
 - **The server** keeps a ban typed just before `restart`, writes its ban file whole so that a
   crash cannot leave it empty, counts a jump made by stepping through another area, and stops
   waiting on a router that answers slowly.
-- **The panel** keeps a crash report whole when two parts of it fail at once, and no longer
-  writes its settings file for every letter typed in the invite name.
+- **Your passwords stay with their server.** A server's passwords the panel filled in are
+  emptied when you type another server's address, so they are never sent to it or saved under
+  its name; and turning **Remember the password** off forgets them at once.
+- **You stay host of your own server** after Stop and Start, after a restart that could not
+  start at once, and when you join it with your own invite.
+- **The chat:** keys that type an accent, such as ' and " on US-International, now type it;
+  the chat opens with its key on a layout of another alphabet, such as Russian; the `/` key of
+  Brazilian keyboards types; and the panel's own lines in another language are cut into rows
+  right.
+- A minimap left on screen by a bridge that was closed is hidden when the next session starts
+  with the minimap off.
+- **The panel** keeps a crash report whole when two parts of it fail at once, no longer
+  writes its settings file for every letter typed in the invite name, offers bot games only
+  once you are in the session, has them join your server by its key, restarts nothing if the
+  server stopped while you were asked, and Undo after resetting the preferences no longer
+  undoes what you changed since.
 - **`b3313-bridge play`** uses the password the panel remembered for a server given by its
   address, and `B3313_CHAT_HOVER=off` and `B3313_MINIMAP=on` now override the panel's setting.
 - Joining again with a mistyped password no longer makes a new save backup each time, which

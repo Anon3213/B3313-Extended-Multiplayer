@@ -129,8 +129,8 @@ Under **Preferences → Chat and minimap in the game** you can change:
   shows or hides it (M, or none if you play Mario with that key; `/map` always works).
 
 Your name can be up to 16 plain characters. If someone already has your name, you get a number
-after it. A name that reads as a player's number, such as `5` or `Player 7`, is not given,
-since commands would take it for that number. Type `/name` and a new name to change it.
+after it. A name that reads as a player's number or an address, such as `5`, `Player 7` or
+`10.0.0.1`, is not given, since commands would take it for one. Type `/name` and a new name to change it.
 
 ### Your save file
 
