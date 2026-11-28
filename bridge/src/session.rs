@@ -832,7 +832,10 @@ impl Session {
         }
         connection.ping_if_due(now)?;
         // Only into a game that has marked its mailbox: any other uses that RAM as its own.
-        if ready && self.frames.is_due(now) {
+        // The frames are counted off either way: their next is how long `poll` waits, and one
+        // left in the past would have the loop spin while the game is not ready.
+        let frame_due = self.frames.is_due(now);
+        if ready && frame_due {
             mailbox.renew_lease()?;
             let players = self.interpolator.sample(now);
             apply_snapshot(mailbox, connection.player(), &players, &mut self.shown)?;
@@ -1508,6 +1511,45 @@ mod tests {
 
         assert!(process.bytes.borrow().iter().all(|&byte| byte == 0));
         Ok(())
+    }
+
+    #[test]
+    fn a_game_not_ready_still_paces_the_loop() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            // Never made ready, as a game being reset is for a moment, or another ROM for good.
+            let process = game();
+            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut people = People::new(&options(server));
+            let mut connection = Connection::join(server, "", 0)?;
+            let mut session = Session::new(Instant::now());
+
+            let span = Duration::from_millis(300);
+            let deadline = Instant::now() + span;
+            let mut steps = 0_u32;
+            while Instant::now() < deadline {
+                session.step(
+                    &mailbox,
+                    &mut connection,
+                    Instant::now(),
+                    &mut people,
+                    &mut |_| {},
+                    false,
+                )?;
+                steps += 1;
+            }
+            // Each step waits for the next send or frame, as it does with the game ready; a
+            // loop that did not would take a whole core and read the game's RAM thousands of
+            // times a second.
+            // The frames are the shorter of the two; a few times as many steps is still paced.
+            let paced = span.as_millis() / super::FRAME_INTERVAL.as_millis();
+            assert!(u128::from(steps) <= paced * 3, "{steps} steps in {span:?}");
+            Ok(())
+        })
     }
 
     #[test]
