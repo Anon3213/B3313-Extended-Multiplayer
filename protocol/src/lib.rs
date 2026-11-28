@@ -742,6 +742,8 @@ impl Packet {
             return Err(DecodeError::WrongVersion(version));
         }
         let packet = match reader.byte()? {
+            // Unpadded, a stranger's Hello would draw a larger answer than itself.
+            KIND_HELLO if data.len() < HELLO_MIN_SIZE => return Err(DecodeError::Malformed),
             KIND_HELLO => reader.hello()?,
             KIND_CHALLENGE => Self::Challenge {
                 cookie: u64::from_be_bytes(reader.array()?),
@@ -1658,6 +1660,16 @@ mod tests {
             *last = 1;
         }
         assert_eq!(Packet::decode(&hello), Err(DecodeError::Malformed));
+
+        // Unpadded, it would draw a larger answer than itself to whatever address it names.
+        let short = Packet::Hello {
+            cookie: 1,
+            game: 1,
+            handshake: vec![],
+        }
+        .encode();
+        let unpadded = short.get(..super::HEADER_SIZE + 10).unwrap_or_default();
+        assert_eq!(Packet::decode(unpadded), Err(DecodeError::Malformed));
 
         let tagless = Packet::Sealed {
             nonce: 0,
