@@ -136,7 +136,9 @@ impl Bridge {
     /// a second while waiting for the game or for the server to answer, or once the game is
     /// built if it is building it; `drain` then reports the end.
     pub fn ask_to_leave(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        // In one order with the session's look at it after it says its game started: either
+        // the notice is there to be drained after this, or the session sees the stop.
+        self.stop.store(true, Ordering::SeqCst);
     }
 
     fn shut_down(&mut self) {
@@ -467,14 +469,15 @@ impl Request {
         let (pid, started) = self
             .emulator()
             .map_err(failed(headline::EMULATOR_NOT_STARTED))?;
-        // A bot game stopped while its emulator was starting, which can take seconds: whoever
-        // stopped it no longer hears GameStarted, so nobody else would ever close it.
-        if started && self.bot_of.is_some() && stop.load(Ordering::Relaxed) {
-            let _ = crate::emulator::close(pid);
-            return Err((headline::LEFT, "You left the session.".to_owned()));
-        }
         if started {
             let _ = notify.send(Notice::GameStarted(pid));
+            // A bot game stopped while its emulator was starting, which can take seconds:
+            // stopped before that notice, nobody hears it to close the emulator, so it is
+            // closed here; stopped after, whoever stopped it hears it and closes it too.
+            if self.bot_of.is_some() && stop.load(Ordering::SeqCst) {
+                let _ = crate::emulator::close(pid);
+                return Err((headline::LEFT, "You left the session.".to_owned()));
+            }
         }
         let own = self
             .hosting
