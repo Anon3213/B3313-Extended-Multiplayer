@@ -413,8 +413,13 @@ impl Warping {
     }
 }
 
+/// The first warp node id of a level's own: those from it on are the level script's ways out,
+/// after a star or a death, which have no object, and Mario arriving by one stops the game
+/// (`init_mario_after_warp` reads the node's object unchecked).
+const FIRST_SPECIAL_NODE: u8 = 0xF0;
+
 /// The warp node of `area` to arrive by, of the areas of `level`, which is loaded: the one
-/// paintings enter by, which most areas have, or else the first it has.
+/// paintings enter by, which most areas have, or else the first it has with an object.
 fn node_into(areas: &[Area], level: i16, area: u8) -> Result<u8, String> {
     let Some(found) = areas.iter().find(|found| found.index == area) else {
         let have: Vec<String> = areas.iter().map(|found| found.index.to_string()).collect();
@@ -428,7 +433,7 @@ fn node_into(areas: &[Area], level: i16, area: u8) -> Result<u8, String> {
         .iter()
         .find(|node| node.id == PAINTING_ENTRY_NODE);
     entry
-        .or_else(|| found.nodes.first())
+        .or_else(|| found.nodes.iter().find(|node| node.id < FIRST_SPECIAL_NODE))
         .map(|node| node.id)
         .ok_or_else(|| format!("Area {area} of level {level} has no way in to warp to."))
 }
@@ -1172,13 +1177,14 @@ mod tests {
         travel.step(&seen(start, (6, 1), 3, here, &[]), &mut record)?;
         assert_eq!(record.done, ["start 9"]);
         // The game is in level 9, area 1, where it starts: area 2 has no painting's way in, so
-        // its first node.
+        // its first node with an object to arrive at; 0xF0, the level's way out after a star,
+        // has none, and arriving by it stops the game.
         let then = start + Duration::from_secs(2);
         assert_eq!(
             travel.step(&seen(then, (9, 1), 4, here, &[]), &mut record)?,
             []
         );
-        assert_eq!(record.done, ["start 9", "warp 9-2 node 0xf0"]);
+        assert_eq!(record.done, ["start 9", "warp 9-2 node 0xb"]);
         let reports = travel.step(&seen(then, (9, 2), 5, here, &[]), &mut record)?;
         assert_eq!(
             reports,

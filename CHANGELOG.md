@@ -38,8 +38,8 @@ so the panel builds it again by itself the next time you play.
   start at once, and when you join it with your own invite.
 - **The chat:** keys that type an accent, such as ' and " on US-International, now type it;
   the chat opens with its key on a layout of another alphabet, such as Russian; the `/` key of
-  Brazilian keyboards types; and the panel's own lines in another language are cut into rows
-  right.
+  Brazilian keyboards types; and messages your system gives in another language, such as why
+  a session ended, are cut into rows right in the game's chat.
 - A minimap left on screen by a bridge that was closed is hidden when the next session starts
   with the minimap off.
 - **The panel** keeps a crash report whole when two parts of it fail at once, no longer
