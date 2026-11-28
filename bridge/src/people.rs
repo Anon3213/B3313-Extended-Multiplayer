@@ -255,11 +255,12 @@ impl People {
         self.rows.drain(..over);
     }
 
-    /// The commands the player sent for their own game since the last call.
+    /// Whether the player sent a command for their own game that `take_orders` has not taken.
     pub(crate) fn has_orders(&self) -> bool {
         !self.orders.is_empty()
     }
 
+    /// The commands the player sent for their own game since the last call.
     pub(crate) fn take_orders(&mut self) -> Vec<Result<Order, String>> {
         std::mem::take(&mut self.orders)
     }

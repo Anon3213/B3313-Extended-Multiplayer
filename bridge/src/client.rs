@@ -141,7 +141,7 @@ pub fn clear_all<M: ProcessMemory>(
     Ok(())
 }
 
-/// Every other player's state at one server tick, the newest that arrived.
+/// Every other player's state at one server tick.
 #[derive(Debug)]
 pub struct Snapshot {
     pub arrived: Instant,
@@ -681,8 +681,8 @@ impl Connection {
         self.meter.report_if_due(now)
     }
 
-    /// Waits until `until` and returns what arrived (`Received`): the newest snapshot, the
-    /// world, and what else the server sent.
+    /// Waits until `until` and returns what arrived (`Received`): the snapshots, the world, and
+    /// what else the server sent.
     ///
     /// It checks the socket every `POLL_STEP` while waiting, so each Pong is timed within that of
     /// its arrival. When `until` has passed, it still takes what is already waiting.

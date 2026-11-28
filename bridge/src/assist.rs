@@ -126,6 +126,10 @@ impl Assist {
             && self
                 .looked
                 .is_none_or(|looked| now.saturating_duration_since(looked) >= WATCH_EVERY);
+        if !watching {
+            // For no bot: one that says hello later is not to be told what was said before.
+            people.take_heard();
+        }
         // The chat heard meanwhile waits in `people` for the next look.
         if is_idle && !is_look_due {
             return Ok(());
@@ -347,7 +351,7 @@ pub(crate) fn named(
 
 #[cfg(test)]
 mod tests {
-    use super::Assist;
+    use super::{Assist, BotNotice, Bots};
     use crate::client::{Connection, Received};
     use crate::interpolation::Interpolator;
     use crate::mailbox::Mailbox;
@@ -355,15 +359,29 @@ mod tests {
     use crate::people::People;
     use crate::ram::N64Ram;
     use crate::session::testing::options;
-    use b3313_protocol::{ChatLine, Message};
+    use b3313_protocol::{ChatLine, Message, PlayerId};
     use b3313_server::{Config, StopOnDrop, serve};
-    use std::io;
-    use std::net::{Ipv4Addr, UdpSocket};
+    use std::io::{self, Write as _};
+    use std::net::{Ipv4Addr, TcpStream, UdpSocket};
     use std::sync::atomic::AtomicBool;
     use std::thread;
+    use std::time::{Duration, Instant};
+
+    /// Has `people` hear the server say `words`.
+    fn hear(people: &mut People, me: PlayerId, id: u16, words: &str) -> io::Result<()> {
+        let text = Message::new(words).ok_or_else(|| io::Error::other("not a line"))?;
+        let mut received = Received::default();
+        received.said.push(ChatLine {
+            id,
+            from: None,
+            text,
+        });
+        people.receive(me, &mut received, &mut |_| {});
+        Ok(())
+    }
 
     #[test]
-    fn chat_heard_on_an_idle_turn_waits_for_the_next_look() -> io::Result<()> {
+    fn chat_waits_between_a_watching_bots_looks_and_for_no_bot_is_dropped() -> io::Result<()> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         let server = socket.local_addr()?;
         let stop = AtomicBool::new(false);
@@ -374,27 +392,43 @@ mod tests {
             make_ready(&process)?;
             let mailbox = Mailbox::new(N64Ram::new(&process, 0));
             let mut connection = Connection::join(server, "", 0)?;
+            let me = connection.player();
             let mut people = People::new(&options(server));
-            let text = Message::new("hello").ok_or_else(|| io::Error::other("not a line"))?;
-            let mut received = Received::default();
-            received.said.push(ChatLine {
-                id: 1,
-                from: None,
-                text,
+            let mut port = None;
+            let mut assist = Assist::new(Some(0), &mut |notice| {
+                if let BotNotice::Listening(address) = notice {
+                    port = Some(address);
+                }
             });
-            people.receive(connection.player(), &mut received, &mut |_| {});
-
-            // Nothing asked and no look due, as on most turns between a watching bot's looks.
-            let mut assist = Assist::default();
+            let port = port.ok_or_else(|| io::Error::other("no bot port"))?;
             let drawn = Interpolator::default();
-            assist.turn(
-                &mailbox,
-                &mut connection,
-                &mut people,
-                (&drawn, true),
-                &mut |_| {},
-            )?;
+            let mut turn = |assist: &mut Assist, people: &mut People| {
+                assist.turn(
+                    &mailbox,
+                    &mut connection,
+                    people,
+                    (&drawn, true),
+                    &mut |_| {},
+                )
+            };
 
+            // No bot: what is said goes, or a bot that comes later would be told it.
+            hear(&mut people, me, 1, "before")?;
+            turn(&mut assist, &mut people)?;
+            assert_eq!(people.take_heard(), []);
+
+            let mut bot = TcpStream::connect(port)?;
+            writeln!(bot, "{{\"type\":\"hello\"}}")?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !assist.bots.as_ref().is_some_and(Bots::has_bot) && Instant::now() < deadline {
+                turn(&mut assist, &mut people)?;
+            }
+            assert!(assist.bots.as_ref().is_some_and(Bots::has_bot));
+
+            // Its look was just now: the turns before the next have nothing to do, and the chat
+            // waits for it.
+            hear(&mut people, me, 2, "hello")?;
+            turn(&mut assist, &mut people)?;
             assert_eq!(people.take_heard(), [(None, "hello".to_owned())]);
             Ok(())
         })
