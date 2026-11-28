@@ -766,6 +766,15 @@ impl Preferences {
     /// Overview's layout, which its own Reset restores, and the other pages'.
     #[must_use]
     pub fn reset(&self) -> Self {
+        self.keeping_own(Self::default())
+    }
+
+    /// `base`, with what a reset of the Preferences page leaves as it is taken from these: the
+    /// player's files, servers, name and the like, which they made and did not choose there.
+    /// Undoing a reset is `keeping_own` of the preferences from before it, so that what changed
+    /// since, a server joined or streamer mode turned on, is not undone with it.
+    #[must_use]
+    pub fn keeping_own(&self, base: Self) -> Self {
         Self {
             window: self.window,
             recent_files: self.recent_files.clone(),
@@ -784,7 +793,7 @@ impl Preferences {
             // Never turned off as a side effect: what it hides would show at once, to
             // whoever is watching, the listen address on this very page among it.
             streamer_mode: self.streamer_mode,
-            ..Self::default()
+            ..base
         }
     }
 
@@ -1271,6 +1280,17 @@ mod tests {
         assert_eq!(reset.overview, preferences.overview);
         // A message with Undo stays six seconds longer.
         assert_eq!(reset.message_duration(true).as_secs(), 12);
+
+        // Undone after a server was joined and streamer mode turned off: the look comes back,
+        // and the server and streamer mode stay as they are now.
+        let mut now = reset;
+        now.remember_server("a:1", None);
+        now.streamer_mode = false;
+        let undone = now.keeping_own(preferences);
+        assert_eq!(undone.theme, ThemeName::Sepia);
+        assert!(undone.compact);
+        assert!(!undone.streamer_mode);
+        assert_eq!(undone.servers, now.servers);
     }
 
     #[test]

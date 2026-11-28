@@ -171,7 +171,7 @@ impl Panel {
             Undo::RestorePanel(at, panel) => self.restore_panel(at, panel, cx),
             Undo::RestoreLayout(layout) => self.restore_layout(layout),
             Undo::RestorePreferences(preferences) => {
-                self.preferences = *preferences;
+                self.preferences = self.preferences.keeping_own(*preferences);
                 self.apply_preferences(window, cx);
                 self.save_preferences();
             }
