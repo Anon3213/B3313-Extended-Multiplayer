@@ -256,6 +256,11 @@ impl Panel {
             "Restart the server?",
             "Restart",
             |this, window, cx| {
+                // Not if it stopped while the question was asked, as for a host's /end: the
+                // players' games, joining again, would find a new server.
+                if this.running.is_none() {
+                    return;
+                }
                 this.stop_server(true, cx);
                 this.start(window, cx);
             },
