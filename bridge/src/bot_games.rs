@@ -141,6 +141,9 @@ impl BotGame {
     fn stop(&mut self) {
         if let Some(bridge) = self.bridge.take() {
             bridge.ask_to_leave();
+            // Pairs with the one after the session sends GameStarted: either that notice is
+            // drained here, or the session sees the stop and closes the emulator itself.
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             // An emulator started since the last look is closed too.
             for notice in bridge.drain() {
                 if let Notice::GameStarted(pid) = notice {

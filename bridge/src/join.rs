@@ -471,6 +471,8 @@ impl Request {
             .map_err(failed(headline::EMULATOR_NOT_STARTED))?;
         if started {
             let _ = notify.send(Notice::GameStarted(pid));
+            // Pairs with the fence in `BotGame::stop` between its stop and its drain.
+            std::sync::atomic::fence(Ordering::SeqCst);
             // A bot game stopped while its emulator was starting, which can take seconds:
             // stopped before that notice, nobody hears it to close the emulator, so it is
             // closed here; stopped after, whoever stopped it hears it and closes it too.
