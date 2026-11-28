@@ -155,6 +155,10 @@ pub(super) struct Play {
     /// The passwords to keep with the server being joined, once it is joined, if the player
     /// asked for them to be remembered: the session's, then the host's.
     kept_passwords: Option<(String, String)>,
+    /// The address the password fields were filled in with, from an invite or a recent server:
+    /// once another is typed, they are emptied, so that one server's passwords are never sent
+    /// to another, nor kept under its name.
+    passwords_for: Option<String>,
     password: SecretField,
     /// The server's host password, which its owner gives to whoever is to be the host; most
     /// players have none. It is the field's for whatever server is joined next, so it is
@@ -246,15 +250,23 @@ impl Play {
             }
         }));
         // Whether the server's key is known is said under the field, for the address in it.
-        subscriptions.push(cx.subscribe(&address, |_: &mut Panel, _, event, cx| {
-            if *event == InputEvent::Changed {
-                cx.notify();
-            }
-        }));
+        subscriptions.push(
+            cx.subscribe(&address, |this: &mut Panel, input, event, cx| {
+                if *event == InputEvent::Changed {
+                    let typed = input.read(cx).text().trim().to_owned();
+                    this.forget_passwords_unless_for(&typed, cx);
+                    cx.notify();
+                }
+            }),
+        );
+        let passwords_for = last
+            .filter(|server| server.keeps_a_password())
+            .map(|_| place.to_owned());
         Self {
             address,
             key,
             kept_passwords: None,
+            passwords_for,
             password,
             host_password,
             advanced_open: last.is_some_and(|server| server.host_password.is_some()),
@@ -707,6 +719,8 @@ impl Panel {
         // An invite carries no host password, and one typed for another server is not this
         // server's to be sent.
         self.fill_passwords(&password, "", cx);
+        self.play.passwords_for =
+            (!password.is_empty()).then(|| server_parts(&invite.address).0.to_owned());
         let message = match (self.play.key.is_some(), password.is_empty()) {
             (true, true) => "Invite pasted, with the server's key",
             (true, false) => "Invite pasted, with the server's key and its password",
@@ -751,6 +765,21 @@ impl Panel {
         }
     }
 
+    /// Empties the password fields, if they were filled in for another server than `typed`.
+    fn forget_passwords_unless_for(&mut self, typed: &str, cx: &mut Context<Self>) {
+        if self
+            .play
+            .passwords_for
+            .as_deref()
+            .is_none_or(|filled| filled == typed)
+        {
+            return;
+        }
+        self.play.passwords_for = None;
+        self.fill_passwords("", "", cx);
+        self.play.remember_password = false;
+    }
+
     /// Fills the fields from a recent server.
     fn use_saved_server(&mut self, saved: &SavedServer, cx: &mut Context<Self>) {
         self.fill_server(&saved.address, cx);
@@ -759,6 +788,9 @@ impl Panel {
             saved.host_password.as_deref().unwrap_or_default(),
             cx,
         );
+        self.play.passwords_for = saved
+            .keeps_a_password()
+            .then(|| server_parts(&saved.address).0.to_owned());
         self.play.remember_password = saved.keeps_a_password();
         // Left open once the field is emptied by hand, so it does not fold under the cursor.
         self.play.advanced_open |= saved.host_password.is_some();
