@@ -1079,13 +1079,26 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         if states.is_empty() {
             return Ok(count);
         }
-        for state in states {
+        // A write for each run of entries, up to the ring's end and on from its start, as each
+        // is a system call: the entries follow one another with no room between them.
+        let mut rest = states;
+        let mut bytes = Vec::with_capacity(states.len() * MAILBOX_OBJECT_SIZE);
+        while !rest.is_empty() {
+            let index = count % OBJECTS_IN_ENTRIES;
+            let room = usize::try_from(OBJECTS_IN_ENTRIES - index).unwrap_or(usize::MAX);
+            let (run, later) = rest.split_at(rest.len().min(room));
+            bytes.clear();
+            for state in run {
+                bytes.extend_from_slice(&mailbox_object(place, state));
+            }
             let entry = OBJECTS_IN_ADDRESS
                 + layout::OBJECTS_IN_ENTRIES_OFFSET
-                + (count % OBJECTS_IN_ENTRIES) * MAILBOX_OBJECT_STRIDE;
-            self.ram.write(entry, &mailbox_object(place, state))?;
-            count = count.wrapping_add(1);
+                + index * MAILBOX_OBJECT_STRIDE;
+            self.ram.write(entry, &bytes)?;
+            count = count.wrapping_add(u32::try_from(run.len()).unwrap_or(OBJECTS_IN_ENTRIES));
+            rest = later;
         }
+        // The count last: the game takes every entry it covers.
         self.ram.write(OBJECTS_IN_ADDRESS, &count.to_be_bytes())?;
         Ok(count)
     }
@@ -1149,7 +1162,8 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{game, make_ready, publish, raw, written};
     use super::{
-        Mailbox, ObjectsOut, Outfit, Person, Progress, RemoteSlot, RingCoin, Role, VERSION,
+        Mailbox, OBJECTS_IN_ENTRIES, ObjectsOut, Outfit, Person, Progress, RemoteSlot, RingCoin,
+        Role, VERSION,
     };
     use crate::layout::len;
     use crate::ram::N64Ram;
@@ -1551,6 +1565,27 @@ mod tests {
         assert_eq!(raw(&process, 0xBAC, 8)?, [0, 16, 1, 0, 0, 65, 3, 3]);
         assert_eq!(raw(&process, 0xBAC + 0x38, 8)?, [0, 16, 1, 0, 0, 2, 3, 3]);
         assert_eq!(target.objects_in_count()?, 65);
+        Ok(())
+    }
+
+    #[test]
+    fn states_in_are_written_a_run_at_a_time() -> io::Result<()> {
+        let process = game();
+        let target = mailbox(&process);
+        let states: Vec<_> = (1..=40).map(|id| object(id, 3)).collect();
+        let start = OBJECTS_IN_ENTRIES - 10;
+        written(&process);
+        let count = target.write_objects_in(start, (16, 1), &states)?;
+        assert_eq!(count, start + 40);
+        // Up to the ring's end, from its start, and the count last: a write each.
+        let ring = usize::try_from(OBJECTS_IN_ENTRIES).map_err(io::Error::other)?;
+        let entry = |index: usize| 0xBAC + index * 0x38;
+        assert_eq!(written(&process), [entry(ring - 10), entry(0), 0xBA8]);
+        let first = |index| raw(&process, entry(index), 8);
+        assert_eq!(first(ring - 10)?, [0, 16, 1, 0, 0, 1, 3, 3]);
+        assert_eq!(first(ring - 1)?, [0, 16, 1, 0, 0, 10, 3, 3]);
+        assert_eq!(first(0)?, [0, 16, 1, 0, 0, 11, 3, 3]);
+        assert_eq!(first(29)?, [0, 16, 1, 0, 0, 40, 3, 3]);
         Ok(())
     }
 
