@@ -244,8 +244,15 @@ impl People {
     /// Says `words` in the game's chat, to this player alone, as the bridge's own: for what a
     /// command for their own game did.
     pub(crate) fn say_here(&mut self, words: &str) {
-        self.rows
-            .extend(text::rows(&format!("- {words}"), self.size));
+        self.queue_rows(text::rows(&format!("- {words}"), self.size));
+    }
+
+    /// Adds chat rows for `show` to give the game. While the game is not ready to take them,
+    /// as through a reset or with another ROM, no more are kept than scrolling back reaches.
+    fn queue_rows(&mut self, rows: impl IntoIterator<Item = [u8; ROW_BYTES]>) {
+        self.rows.extend(rows);
+        let over = self.rows.len().saturating_sub(HISTORY_ROWS);
+        self.rows.drain(..over);
     }
 
     /// The commands the player sent for their own game since the last call.
@@ -346,7 +353,7 @@ impl People {
                 self.hide_at = Some(now + self.shown_for);
             }
             // The first time, a row like any other, which `show` writes.
-            _ => self.rows.push(row),
+            _ => self.queue_rows([row]),
         }
         self.told_left = Some(left);
         Ok(())
@@ -590,7 +597,7 @@ impl People {
                 Some(name) => format!("{name}: {}", line.text.as_str()),
                 None => format!("- {}", line.text.as_str()),
             };
-            self.rows.extend(text::rows(&shown, self.size));
+            self.queue_rows(text::rows(&shown, self.size));
             self.heard
                 .push((name.clone(), line.text.as_str().to_owned()));
             // A bot that is never asked for them is no reason to keep them without end.
@@ -742,6 +749,18 @@ mod tests {
         people.show(&mailbox, me, later, false)?;
         assert_eq!(shown()?, Some(0));
         Ok(())
+    }
+
+    #[test]
+    fn rows_waiting_for_a_game_not_ready_are_kept_no_further_back_than_scrolling_reaches() {
+        let server = (Ipv4Addr::LOCALHOST, 9).into();
+        let mut people = People::new(&options(server));
+        for n in 0..300 {
+            people.say_here(&format!("line {n}"));
+        }
+        assert_eq!(people.rows.len(), super::HISTORY_ROWS);
+        let newest = text::rows("- line 299", ChatSize::Normal);
+        assert_eq!(people.rows.last(), newest.last());
     }
 
     #[test]
