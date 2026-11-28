@@ -145,6 +145,13 @@ pub fn ending<'a>(text: &'a str, before: &str, after: &str, size: ChatSize) -> &
 /// returns the first `ChatSize::rows_per_line` of them, oldest first.
 #[must_use]
 pub fn rows(line: &str, size: ChatSize) -> Vec<[u8; ROW_BYTES]> {
+    // As the game will draw it: a mark for each letter that is not ASCII, as the bridge's own
+    // lines may have, a system's error message in another language among them. Measured and
+    // cut as the bytes of anything else, they were a mark for each byte, and rows cut wrong.
+    let line: String = line
+        .chars()
+        .map(|character| if character.is_ascii() { character } else { '?' })
+        .collect();
     let mut rows = Vec::new();
     let mut rest = line.trim();
     while !rest.is_empty() && rows.len() < size.rows_per_line() {
@@ -157,7 +164,6 @@ pub fn rows(line: &str, size: ChatSize) -> Vec<[u8; ROW_BYTES]> {
             let within = rest.get(..=fits).unwrap_or(rest);
             within.rfind(' ').filter(|&at| at > 0).unwrap_or(fits)
         };
-        // A line is ASCII by the time it is here; one that is not is cut where it can be.
         let (row, after) = rest.split_at_checked(cut.max(1)).unwrap_or((rest, ""));
         rows.push(field(row));
         rest = after.trim_start();
@@ -186,6 +192,23 @@ mod tests {
         let name: [u8; NAME_BYTES] = field("Az_09 #!\u{7f}\t");
         assert_eq!(name.get(..10), Some(&b"Az_09 #!??"[..]));
         assert!(name.iter().skip(10).all(|&byte| byte == TEXT_END));
+    }
+
+    /// A line the bridge says itself may hold what is not ASCII, as a system's error message in
+    /// another language does: cut into rows as the game will draw it, a mark for each letter.
+    #[test]
+    fn a_line_that_is_not_ascii_is_cut_as_it_is_drawn() {
+        let line = "Une connexion existante a dû être fermée par l'hôte distant, à nouveau";
+        let cut = rows(line, NORMAL);
+        assert!(cut.len() > 1);
+        for row in &cut {
+            assert!(width(text(row)) <= ROW_PIXELS + 1, "{}", text(row));
+        }
+        let first = text(cut.first().unwrap_or(&[TEXT_END; ROW_BYTES])).to_owned();
+        assert!(
+            first.starts_with("Une connexion existante a d? ?tre"),
+            "{first}"
+        );
     }
 
     #[test]
