@@ -3,6 +3,7 @@
 
 use crate::Event;
 use crate::config::ConfigError;
+use crate::saving::replace_file_bytes;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -125,12 +126,12 @@ impl BanList {
     }
 
     fn write(&self) -> Result<(), String> {
-        match &self.path {
-            Some(path) => std::fs::write(path, format_bans(&self.bans)).map_err(|error| {
-                format!("could not save the ban list to {}: {error}", path.display())
-            }),
-            None => Ok(()),
-        }
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        // Whole or not at all: a ban file cut short by a crash would read back as fewer bans.
+        replace_file_bytes(path, format_bans(&self.bans).as_bytes())
+            .map_err(|error| format!("could not save the ban list to {}: {error}", path.display()))
     }
 }
 
@@ -235,8 +236,11 @@ mod tests {
 
     #[test]
     fn a_ban_file_that_cannot_be_written_is_reported() {
-        let directory = std::env::temp_dir();
-        let mut list = BanList::new(Some(directory), Vec::new());
+        // In a folder that is not there, which writing the file does not make.
+        let path = std::env::temp_dir()
+            .join("b3313-no-such-folder")
+            .join("bans.txt");
+        let mut list = BanList::new(Some(path), Vec::new());
         let ip = IpAddr::from(Ipv4Addr::new(10, 0, 0, 3));
         assert!(list.update(&Event::AddressBanned(ip)).is_err());
         assert_eq!(list.bans(), [ip], "the ban holds anyway");
