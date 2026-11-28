@@ -57,7 +57,7 @@ pub const INTERACTION_REACH: f32 = 1000.0;
 /// what they left behind. A host who is heard keeps the role from anyone else who has the
 /// password.
 const HOST_SILENT_AFTER: Duration = Duration::from_secs(2);
-/// How many addresses' progress allowances are kept after their players leave.
+/// How many addresses' progress allowances are kept, with their players or after they leave.
 const ALLOWANCES_KEPT: usize = 64;
 
 /// What a line in the chat from the server's owner is marked as, typed at the console or in
@@ -95,9 +95,8 @@ struct Player {
     movement: Movement,
     /// Which of this player's interactions have been taken, so repeats are dropped.
     interactions: Inbox,
-    /// How much new progress this player may still add, and the session's progress version this
-    /// player was last sent.
-    progress_allowance: Allowance,
+    /// The session's progress version this player was last sent. How much they may add is
+    /// their address's (`Session::allowances`).
     progress_sent: u64,
     /// The send slot of the newest report on objects taken from this player.
     objects_reported: Option<u32>,
@@ -167,10 +166,10 @@ pub struct Session {
     /// The named coins collected where players are, for games that come there later.
     collected: CollectedCoins,
     progress: SessionProgress,
-    /// What was left of the progress allowance of players who left, by address, newest last,
-    /// for whoever joins from there: leaving and joining again is no way to a full one, and
-    /// progress shared can never be taken back.
-    allowances_left: Vec<(IpAddr, Allowance)>,
+    /// The progress allowance of each address players play from, shared by all of them and
+    /// kept after they leave, the one used last last: leaving and joining again, or joining
+    /// twice, is no way to a full one, and progress shared can never be taken back.
+    allowances: Vec<(IpAddr, Allowance)>,
     people: People,
     /// Removals the host or a moderator asked for in the chat, for `serve` to carry out: it
     /// holds the socket and the bans. A removal is with the place in the order of joining
@@ -224,30 +223,6 @@ impl Session {
 
     fn id(index: usize) -> Option<PlayerId> {
         PlayerId::new(u8::try_from(index).ok()?)
-    }
-
-    /// Keeps what a player who left from `ip` had left of their progress allowance.
-    fn keep_allowance(&mut self, ip: IpAddr, allowance: Allowance) {
-        let ip = ip.to_canonical();
-        self.allowances_left.retain(|&(kept, _)| kept != ip);
-        if self.allowances_left.len() >= ALLOWANCES_KEPT {
-            self.allowances_left.remove(0);
-        }
-        self.allowances_left.push((ip, allowance));
-    }
-
-    /// The progress allowance of a player joining from `ip`: what one who left from there had
-    /// left, or a full one.
-    fn allowance_for(&mut self, ip: IpAddr, now: Instant) -> Allowance {
-        let ip = ip.to_canonical();
-        let kept = self
-            .allowances_left
-            .iter()
-            .position(|&(kept, _)| kept == ip);
-        match kept {
-            Some(index) => self.allowances_left.remove(index).1,
-            None => Allowance::new(now),
-        }
     }
 
     /// The world owner: the longest-present player, whose world the session adopts. Not the
@@ -457,7 +432,6 @@ impl Session {
             }
             self.kept_for_game = Some(game);
         }
-        let progress_allowance = self.allowance_for(address.ip(), now);
         if let Some(slot) = self.players.get_mut(index) {
             *slot = Some(Player {
                 address,
@@ -474,7 +448,6 @@ impl Session {
                 hurts: Outbox::default(),
                 movement: Movement::default(),
                 interactions: Inbox::default(),
-                progress_allowance,
                 objects_reported: None,
                 progress_refusals: LogLimit::default(),
                 hit_rejections: LogLimit::default(),
@@ -853,9 +826,8 @@ impl Session {
     /// Removes a player, and tells the others `how` they went, as "left".
     fn remove(&mut self, index: usize, event: fn(PlayerId) -> Event, how: &str) {
         if let (Some(slot), Some(id)) = (self.players.get_mut(index), Self::id(index))
-            && let Some(gone) = slot.take()
+            && slot.take().is_some()
         {
-            self.keep_allowance(gone.address.ip(), gone.progress_allowance);
             self.objects.forget(id);
             self.people.leave(id, how);
             self.events.push(event(id));
@@ -1078,10 +1050,8 @@ impl Session {
         ) else {
             return;
         };
-        match self
-            .progress
-            .receive(report, &mut player.progress_allowance, now)
-        {
+        let allowance = shared_allowance(&mut self.allowances, player.address.ip(), now);
+        match self.progress.receive(report, allowance, now) {
             Outcome::Added(count) => self.events.push(Event::ProgressAdded(id, count)),
             // Reported again every second until it is taken; said only now and then.
             Outcome::Refused(count) if player.progress_refusals.allow(now) => {
@@ -1285,6 +1255,29 @@ fn states_present(players: &[Option<Player>]) -> u16 {
 }
 
 /// A state's level and area, which decide whether its player is near the receiver.
+/// The progress allowance of address `ip`, from `allowances`, where it is made full if it is not
+/// there yet, and moved last as the one used last; the one used longest ago goes to make room.
+fn shared_allowance(
+    allowances: &mut Vec<(IpAddr, Allowance)>,
+    ip: IpAddr,
+    now: Instant,
+) -> &mut Allowance {
+    let ip = ip.to_canonical();
+    let kept = if let Some(index) = allowances.iter().position(|&(kept, _)| kept == ip) {
+        allowances.remove(index).1
+    } else {
+        if allowances.len() >= ALLOWANCES_KEPT {
+            allowances.remove(0);
+        }
+        Allowance::new(now)
+    };
+    allowances.push((ip, kept));
+    let (_, allowance) = allowances
+        .last_mut()
+        .unwrap_or_else(|| unreachable!("one was just pushed"));
+    allowance
+}
+
 fn place_of(state: &PlayerState) -> (i16, u8) {
     let whereabouts = Whereabouts::of(state);
     (whereabouts.level, whereabouts.area)
@@ -2401,6 +2394,17 @@ mod tests {
         send(&mut session, again, &hello(), now);
         session.take_events();
         send(&mut session, again, &everything, now);
+        assert_eq!(added(&mut session), 0);
+
+        // Nor by a second connection from there while the first is still in.
+        let also = SocketAddr::from((client(1).ip(), 9001));
+        let welcomed = send(&mut session, also, &hello(), now);
+        assert!(
+            matches!(welcomed, Some(Packet::Welcome { .. })),
+            "{welcomed:?}"
+        );
+        session.take_events();
+        send(&mut session, also, &everything, now);
         assert_eq!(added(&mut session), 0);
     }
 
