@@ -694,6 +694,19 @@ impl Preferences {
         self.servers.truncate(RECENT_SERVERS);
     }
 
+    /// Forgets the passwords kept with the server at `address`, which stays among the recent
+    /// ones where it was. The same server is known with or without its key.
+    pub fn forget_passwords(&mut self, address: &str) {
+        let (place, key) = server_parts(address);
+        for server in &mut self.servers {
+            let (kept_place, kept_key) = server_parts(&server.address);
+            if kept_place == place && (key.is_none() || kept_key.is_none() || kept_key == key) {
+                server.password = None;
+                server.host_password = None;
+            }
+        }
+    }
+
     pub fn forget_server(&mut self, address: &str) {
         self.servers.retain(|server| server.address != address);
     }
@@ -1185,6 +1198,24 @@ mod tests {
             preferences.servers.first().map(|s| s.address.as_str()),
             Some("host8:1")
         );
+    }
+
+    #[test]
+    fn passwords_are_forgotten_where_their_server_stands() {
+        let mut preferences = Preferences::default();
+        let both = Passwords {
+            session: "in",
+            host: "crown",
+        };
+        preferences.remember_server("a:1", Some(both));
+        preferences.remember_server("b:2", Some(both));
+        preferences.forget_passwords("a:1");
+        let kept: Vec<(&str, bool)> = preferences
+            .servers
+            .iter()
+            .map(|server| (server.address.as_str(), server.keeps_a_password()))
+            .collect();
+        assert_eq!(kept, [("b:2", true), ("a:1", false)]);
     }
 
     #[test]

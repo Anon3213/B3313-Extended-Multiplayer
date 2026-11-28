@@ -765,6 +765,19 @@ impl Panel {
         }
     }
 
+    /// Forgets the passwords kept for the server in the field and the one joined, at once and
+    /// not at the next join, which may never come, nor when joining again saves them anew.
+    fn forget_kept_passwords(&mut self, cx: &Context<Self>) {
+        self.play.kept_passwords = None;
+        let typed = self.play.address.read(cx).text().trim().to_owned();
+        self.preferences.forget_passwords(&typed);
+        let joined = self.play.server.clone();
+        if !joined.is_empty() {
+            self.preferences.forget_passwords(&joined);
+        }
+        self.save_preferences();
+    }
+
     /// Empties the password fields, if they were filled in for another server than `typed`.
     fn forget_passwords_unless_for(&mut self, typed: &str, cx: &mut Context<Self>) {
         if self
@@ -1364,6 +1377,9 @@ impl Panel {
                 self.play.remember_password,
                 cx.listener(|this, _, _, cx| {
                     this.play.remember_password = !this.play.remember_password;
+                    if !this.play.remember_password {
+                        this.forget_kept_passwords(cx);
+                    }
                     cx.notify();
                 }),
             ))
