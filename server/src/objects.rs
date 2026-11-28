@@ -251,9 +251,9 @@ impl Objects {
             .iter()
             .filter(|&(&id, _)| area.owner_of(id) != Some(player))
             // Nor its own last state of one it has handed over to another: its game would follow
-            // that until the new owner's first. One nobody runs now is sent, as to a player who
-            // took the number of one who left.
-            .filter(|&(&id, stored)| stored.update.owner != player || area.owner_of(id).is_none())
+            // that until the new owner's first. One who took the number of a player who left
+            // waits so for the new owner's first state too, which replaces the old one.
+            .filter(|&(_, stored)| stored.update.owner != player)
             .filter_map(|(&id, stored)| {
                 let seen = sent.versions.get(&id).copied().unwrap_or(0);
                 (seen < stored.version).then_some((seen, stored.version, stored.update))
@@ -663,6 +663,23 @@ mod tests {
         objects.claim(HALL, 1, id(1), start);
         objects.assign(&players, start + CLAIM_HOLD);
         assert!(updates(&mut objects, 0).0.contains(&1));
+    }
+
+    /// A player who takes the number of one who left is a newcomer: sent the objects' states as
+    /// their new owner sends them, not kept from them as their own.
+    #[test]
+    fn a_newcomer_with_a_departed_players_number_is_sent_the_objects_states() {
+        let mut objects = Objects::default();
+        let both = [at(0, 0.0, 0), at(1, 5000.0, 1)];
+        assign(&mut objects, &both);
+        receive(&mut objects, 0, &none(), &[state(1, 0.0, 1)]);
+        // Player 0 leaves; player 1 runs the object now.
+        objects.forget(id(0));
+        assign(&mut objects, &both[1..]);
+        receive(&mut objects, 1, &none(), &[state(1, 0.0, 2)]);
+        // Another joins as player 0, further from the object than player 1.
+        assign(&mut objects, &[at(0, 9000.0, 2), at(1, 5000.0, 1)]);
+        assert_eq!(updates(&mut objects, 0).1, [(1, 2)]);
     }
 
     #[test]
