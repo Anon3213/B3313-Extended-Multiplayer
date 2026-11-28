@@ -19,7 +19,6 @@ use b3313_bridge::typing::{
 use b3313_protocol::Outfit;
 use b3313_protocol::secure::{PublicKey, join_code, split_join_code};
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Settings files listed as recent.
@@ -819,45 +818,13 @@ impl Preferences {
     }
 }
 
-/// Writes `text` as the whole of the file at `path`, which keeps what it had until all of
-/// `text` is on the disk: a crash or a power cut half way leaves the old file, not half a new
-/// one. It is written beside the file under a name of the panel's own, then moved into place.
-///
-/// # Errors
-/// Fails if the file cannot be written or put in place.
-pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
-    replace_file_bytes(path, text.as_bytes())
-}
+pub use b3313_bridge::files::replace_file;
 
-/// As `replace_file`, for a file that is not text.
-///
-/// # Errors
-/// Fails if the file cannot be written or put in place.
-pub fn replace_file_bytes(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".b3313-saving");
-    let beside = PathBuf::from(beside);
-    let written = std::fs::File::create(&beside).and_then(|mut file| {
-        file.write_all(contents)?;
-        file.sync_all()
-    });
-    written
-        .and_then(|()| std::fs::rename(&beside, path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&beside);
-        })
-}
-
-/// Where the panel keeps its preferences: the user's roaming application data on Windows.
-/// None where there is no such folder; they are then forgotten when the panel closes.
+/// Where the panel keeps its preferences: in its folder, the user's roaming application data on
+/// Windows. None where there is no such folder; they are then forgotten when the panel closes.
 #[must_use]
 pub fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA")?;
-    Some(
-        PathBuf::from(base)
-            .join("B3313 Extended Multiplayer")
-            .join("panel.conf"),
-    )
+    Some(b3313_bridge::files::folder()?.join("panel.conf"))
 }
 
 #[cfg(test)]

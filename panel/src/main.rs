@@ -8,18 +8,13 @@
 
 mod alert;
 mod app;
-mod bot_games;
 mod chart;
 mod columns;
 mod crash;
 mod dashboard;
 mod edit_buffer;
-mod emulator;
 mod format;
-mod game_setup;
-mod host;
 mod icons;
-mod join;
 mod overview_layout;
 mod page_layout;
 mod preferences;
@@ -33,6 +28,9 @@ mod widgets;
 mod zoom;
 
 use app::Panel;
+// The bridge's, which `b3313-bridge` runs the same way: setting the game up, starting the
+// emulator, joining, bot games and the server hosted in this process.
+use b3313_bridge::{bot_games, emulator, game_setup, host, join};
 use b3313_server::Config;
 use gpui::{
     App, AppContext, Application, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowOptions,

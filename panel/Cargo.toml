@@ -17,9 +17,6 @@ b3313-protocol = { path = "../protocol", version = "0.1.0" }
 b3313-server = { path = "../server", version = "0.1.0" }
 # Zed's own crate. Without default features it leaves out Linux's Wayland and X11 support.
 gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
-# Checks the player's ROM, the B3313 patch and the ROM built from them (src/game_setup.rs). The
-# version GPUI already uses, so it adds no crate.
-sha2 = "0.10"
 # The window handle GPUI exposes, to flash the taskbar button (src/alert.rs).
 raw-window-handle = "0.6"
 

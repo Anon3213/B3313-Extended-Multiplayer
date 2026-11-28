@@ -4,7 +4,7 @@ A version is one released ROM: two patches that make different ROMs are two vers
 their names say, since players can only share a session if their games are the same. To add
 one, give it a row here, read its addresses out of its ROM with find_engine_symbols.py, build
 it (build_game.py), make its patch (make_patch.py), and give the panel its row
-(panel/src/game_setup.rs) and the bridge and server its name (protocol/src/game.rs); tests keep
+(bridge/src/game_setup.rs) and the bridge and server its name (protocol/src/game.rs); tests keep
 those two in step with this file.
 """
 
@@ -16,7 +16,7 @@ BEE_DIR = Path(__file__).resolve().parent.parent / "Bee"
 
 @dataclass(frozen=True)
 class GameVersion:
-    # Names its files: Bee/<key>.z64, Multiplayer/versions/<key>.asm, panel/assets/<key>.bps.
+    # Names its files: Bee/<key>.z64, Multiplayer/versions/<key>.asm, bridge/assets/<key>.bps.
     key: str
     # What the game tells its bridge it is, and the server keeps sessions apart by. Never give
     # a number that was once another version's to a new one.

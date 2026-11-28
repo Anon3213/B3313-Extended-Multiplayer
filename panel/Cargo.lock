@@ -437,6 +437,8 @@ name = "b3313-bridge"
 version = "0.1.0"
 dependencies = [
  "b3313-protocol",
+ "b3313-server",
+ "sha2 0.10.9",
  "windows-sys 0.61.2",
 ]
 
@@ -449,7 +451,6 @@ dependencies = [
  "b3313-server",
  "gpui",
  "raw-window-handle",
- "sha2 0.10.9",
  "windows",
 ]
 

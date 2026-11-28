@@ -1,11 +1,22 @@
-//! Connects a running B3313 emulator to multiplayer sessions.
+//! Connects a running B3313 emulator to multiplayer sessions, and readies the player's game
+//! for one: builds its ROM, starts the emulator and joins, as the panel's Play page and
+//! `b3313-bridge` both do.
 
 #[cfg(windows)]
 pub mod assist;
+#[cfg(windows)]
+pub mod bot_games;
 pub mod bots;
 pub mod client;
+#[cfg(windows)]
+pub mod emulator;
+pub mod files;
 pub mod game;
+pub mod game_setup;
+pub mod host;
 pub mod interpolation;
+#[cfg(windows)]
+pub mod join;
 pub mod json;
 pub mod keyboard;
 pub mod layout;

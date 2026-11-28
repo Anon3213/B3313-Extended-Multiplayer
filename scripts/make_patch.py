@@ -4,7 +4,7 @@
 Usage: make_patch.py [version]...    (default: every version in game_versions.py)
 
 For each version, reads Bee/<version>.z64 and Bee/<version>-multiplayer.z64 and writes
-panel/assets/<version>.bps and <version>.bps.sha256, the SHA-256 of the ROM the patch makes,
+bridge/assets/<version>.bps and <version>.bps.sha256, the SHA-256 of the ROM the patch makes,
 which the panel checks after patching. Run it after every multiplayer ROM build that is to be
 released, and commit the files: the panel, its bridge and these ROMs must stay one version.
 """
@@ -18,7 +18,7 @@ from pathlib import Path
 from game_versions import VERSIONS, GameVersion, by_key
 from setup_base_rom import apply_bps, require_sha256
 
-ASSETS = Path(__file__).resolve().parent.parent / "panel" / "assets"
+ASSETS = Path(__file__).resolve().parent.parent / "bridge" / "assets"
 _SOURCE_READ, _TARGET_READ = 0, 1
 
 

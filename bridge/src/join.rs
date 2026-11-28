@@ -1,13 +1,13 @@
-//! Runs a bridge session on a thread of its own, as `b3313-bridge` does in its process, so the
-//! Play page can join a server without a command line.
+//! Readies the player's game and runs a bridge session with it on a thread of its own: the
+//! panel's Play page and `b3313-bridge play` both join this way.
 //!
-//! The panel reads back what the session reports; neither side waits on the other.
+//! The caller reads back what the session reports; neither side waits on the other.
 
+use crate::client::{WrongServer, resolve, wrong_server};
 use crate::emulator::Install;
 use crate::game_setup::{self, Built, Game};
-use b3313_bridge::client::{WrongServer, resolve, wrong_server};
-use b3313_bridge::session::{self, Event, Input, Options};
-use b3313_bridge::text::ChatSize;
+use crate::session::{self, Event, Input, Options};
+use crate::text::ChatSize;
 use b3313_protocol::Outfit;
 use b3313_protocol::secure::{PublicKey, split_join_code};
 use std::io;
@@ -38,7 +38,7 @@ pub enum Notice {
 }
 
 /// What happened to a session that the panel itself ended or never started, in the few
-/// words the sidebar has room for; `b3313_bridge::session::End::headline` has the bridge's.
+/// words the sidebar has room for; `crate::session::End::headline` has the bridge's.
 mod headline {
     pub const PANEL_FAULT: &str = "Panel fault";
     pub const DID_NOT_JOIN: &str = "Did not join";
@@ -502,7 +502,7 @@ mod tests {
         Hosting, copy_rom, current_rom, headline, host_password_for, is_own_server, not_joined,
     };
     use crate::game_setup::{Built, GAMES, Game};
-    use b3313_bridge::session::HEADLINE_MOST;
+    use crate::session::HEADLINE_MOST;
     use b3313_protocol::secure::{SecureError, ServerKey};
     use std::io;
     use std::net::SocketAddr;

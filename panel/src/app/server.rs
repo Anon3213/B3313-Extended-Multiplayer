@@ -6,10 +6,10 @@ use super::{Page, Panel, chat};
 use crate::dashboard::Kind;
 use crate::host::{self, Host, Notice};
 use crate::icons::IconName;
-use crate::preferences;
 use crate::settings::SettingsForm;
 use crate::system;
 use crate::widgets::{Button, Tone};
+use b3313_bridge::files;
 use b3313_server::address::{self, Reach};
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::port_map::{self, PortMap};
@@ -89,7 +89,7 @@ impl Panel {
         };
         // The key players know this server by, the same at every start. Not kept with the
         // settings shown as running, which are compared with those in the form.
-        let key = match host::server_key(&config, preferences::path().as_deref()) {
+        let key = match host::server_key(&config, files::folder().as_deref()) {
             Ok(key) => key,
             Err(message) => {
                 self.report_problem(message);
@@ -230,7 +230,7 @@ impl Panel {
         let Some(config) = self.settings_to_serve(cx) else {
             return;
         };
-        if let Err(message) = host::server_key(&config, preferences::path().as_deref()) {
+        if let Err(message) = host::server_key(&config, files::folder().as_deref()) {
             self.report_problem(message);
             cx.notify();
             return;

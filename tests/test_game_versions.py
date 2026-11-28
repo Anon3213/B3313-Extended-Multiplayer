@@ -6,8 +6,8 @@ from game_versions import VERSIONS, GameVersion, by_key
 
 _ROOT = Path(__file__).parent.parent
 _PROTOCOL = _ROOT / "protocol" / "src" / "game.rs"
-_PANEL = _ROOT / "panel" / "src" / "game_setup.rs"
-_ASSETS = _ROOT / "panel" / "assets"
+_PANEL = _ROOT / "bridge" / "src" / "game_setup.rs"
+_ASSETS = _ROOT / "bridge" / "assets"
 _VERSION_FILES = _ROOT / "TrollEngine" / "Multiplayer" / "versions"
 
 

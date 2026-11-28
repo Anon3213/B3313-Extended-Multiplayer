@@ -1,16 +1,16 @@
 //! Games beside the player's own for bots on this PC to play, each a player of its own in the
-//! player's session: started from the Play page while the player is in one, and closed with
-//! it. Each is a copy of the player's ROM in a muted emulator of its own (`Install::start_bot`)
-//! with a bridge on a thread of its own (`join::Bridge`), whose bot API (`b3313_bridge::bots`)
+//! player's session: started from the panel's Bots page, or by `b3313-bridge play --bots`,
+//! while the player is in one, and closed with it. Each is a copy of the player's ROM in a muted emulator of its own (`Install::start_bot`)
+//! with a bridge on a thread of its own (`join::Bridge`), whose bot API (`crate::bots`)
 //! a bot connects to, at a port of its own.
 
+use crate::assist::BotNotice;
+use crate::bots;
 use crate::emulator;
 use crate::join::{Bridge, Hosting, Notice, Request};
-use b3313_bridge::assist::BotNotice;
-use b3313_bridge::bots;
-use b3313_bridge::session::Event;
-use b3313_bridge::text::ChatSize;
-use b3313_bridge::typing::{DEFAULT_CHAT_LINES, DEFAULT_CHAT_SECONDS};
+use crate::session::Event;
+use crate::text::ChatSize;
+use crate::typing::{DEFAULT_CHAT_LINES, DEFAULT_CHAT_SECONDS};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -201,8 +201,8 @@ fn request(joined: &Request, number: u8, port: u16) -> Request {
 /// Where bot game number `number` keeps its copy of `rom`, which the emulator names its save
 /// after: among the panel's own files, or beside `rom` where the panel has no folder.
 fn rom_copy(rom: &Path, number: u8) -> PathBuf {
-    let folder = crate::preferences::path()
-        .and_then(|preferences| Some(preferences.parent()?.join("bot-games")))
+    let folder = crate::files::folder()
+        .map(|folder| folder.join("bot-games"))
         .or_else(|| Some(rom.parent()?.join("bot-games")))
         .unwrap_or_default();
     let stem = rom.file_stem().unwrap_or_default().to_string_lossy();
@@ -239,7 +239,7 @@ mod tests {
             chat_seconds: 8,
             chat_lines: 6,
             chat_on_hover: true,
-            chat_size: b3313_bridge::text::ChatSize::Large,
+            chat_size: crate::text::ChatSize::Large,
             minimap: true,
             map_key: Some('m'),
             bot_port: Some(40000),
@@ -301,15 +301,15 @@ mod tests {
         fn wait_for(
             &mut self,
             seconds: u64,
-            wanted: impl Fn(&b3313_bridge::json::Value) -> bool,
-        ) -> Option<b3313_bridge::json::Value> {
+            wanted: impl Fn(&crate::json::Value) -> bool,
+        ) -> Option<crate::json::Value> {
             use std::io::BufRead as _;
             let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
             let mut line = String::new();
             while std::time::Instant::now() < until {
                 line.clear();
                 if self.reader.read_line(&mut line).is_ok_and(|read| read > 0)
-                    && let Ok(value) = b3313_bridge::json::parse(&line)
+                    && let Ok(value) = crate::json::parse(&line)
                     && wanted(&value)
                 {
                     return Some(value);
@@ -387,7 +387,7 @@ mod tests {
         let arrived = done
             .as_ref()
             .and_then(|done| done.get("ok"))
-            .and_then(b3313_bridge::json::Value::as_bool);
+            .and_then(crate::json::Value::as_bool);
         assert_eq!(arrived, Some(true), "the warp ended: {done:?}");
 
         // A second, told to follow the first, gets into the game by itself and after it.
@@ -410,14 +410,8 @@ mod tests {
             .map_err(|error| error.to_string())?;
         let following = watcher.wait_for(240, |value| {
             value.get("type").and_then(|kind| kind.as_str()) == Some("state")
-                && value
-                    .get("playing")
-                    .and_then(b3313_bridge::json::Value::as_bool)
-                    == Some(true)
-                && value
-                    .get("level")
-                    .and_then(b3313_bridge::json::Value::as_f64)
-                    == Some(6.0)
+                && value.get("playing").and_then(crate::json::Value::as_bool) == Some(true)
+                && value.get("level").and_then(crate::json::Value::as_f64) == Some(6.0)
         });
         assert!(following.is_some(), "the second never reached level 6");
         drop(watcher);
@@ -432,7 +426,7 @@ mod tests {
         // A process killed ends a moment after it is told to.
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let running = b3313_bridge::process::find_processes(b3313_bridge::process::EMULATOR)
+            let running = crate::process::find_processes(crate::process::EMULATOR)
                 .map_err(|error| error.to_string())?;
             if emulators.iter().all(|pid| !running.contains(pid)) {
                 return Ok(());
@@ -448,7 +442,7 @@ mod tests {
         let (first, second) = (rom_copy(rom, 1), rom_copy(rom, 2));
         assert_ne!(first, second);
         assert!(first.ends_with("a2ae-multiplayer-bot1.z64"));
-        assert_eq!(port(None, 1), Some(b3313_bridge::bots::DEFAULT_PORT + 1));
+        assert_eq!(port(None, 1), Some(crate::bots::DEFAULT_PORT + 1));
         assert_eq!(port(Some(40000), 3), Some(40003));
         assert_eq!(port(Some(u16::MAX), 1), None);
     }

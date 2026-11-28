@@ -1,5 +1,6 @@
 //! Starts the game in the `RetroArch` that Parallel Launcher installed, with the player's own
-//! settings and controls, so joining needs no second program opened by hand.
+//! settings and controls, so joining needs no second program opened by hand: for the panel's
+//! Play page and `b3313-bridge play` alike.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -214,7 +215,7 @@ fn bot_picture_change(path: &Path) -> Change {
 /// which Windows allows a program started by the one in front. It does nothing unless the
 /// panel is in front, and a click or the Alt key anywhere ends it.
 pub fn hold_focus(held: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
         LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow,
     };
     let code = if held { LSFW_LOCK } else { LSFW_UNLOCK };
@@ -523,7 +524,7 @@ pub fn close(pid: u32) -> io::Result<()> {
     use std::os::windows::process::CommandExt as _;
     /// Runs a console program without opening a window for it.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    if !b3313_bridge::process::find_processes(b3313_bridge::process::EMULATOR)?.contains(&pid) {
+    if !crate::process::find_processes(crate::process::EMULATOR)?.contains(&pid) {
         return Ok(());
     }
     // Ended at once: nobody plays a bot's game, and what it saved is the session's.
@@ -544,9 +545,7 @@ pub fn close(pid: u32) -> io::Result<()> {
 /// files, not in a folder of the player's that a ROM they chose may be in; beside `rom` only
 /// where the panel has no folder.
 fn panel_file(rom: &Path, file: &str) -> PathBuf {
-    crate::preferences::path()
-        .and_then(|preferences| Some(preferences.parent()?.join(file)))
-        .unwrap_or_else(|| rom.with_file_name(file))
+    crate::files::folder().map_or_else(|| rom.with_file_name(file), |folder| folder.join(file))
 }
 
 fn write_creating_folder(path: &Path, text: &str) -> io::Result<()> {

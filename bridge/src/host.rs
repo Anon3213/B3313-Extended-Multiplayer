@@ -1,7 +1,8 @@
-//! Runs a session server on a thread of its own, as `b3313-server` does in its process.
+//! Runs a session server on a thread of its own, as `b3313-server` does in its process, for the
+//! panel and `b3313-bridge host`, which join it as its host.
 //!
-//! The panel sends it console commands and reads back what it reports; neither side waits on the
-//! other.
+//! The caller sends it console commands and reads back what it reports; neither side waits on
+//! the other.
 
 use b3313_protocol::secure::{PublicKey, ServerKey};
 use b3313_server::address::listen_error;
@@ -31,19 +32,19 @@ pub enum Notice {
     Ended,
 }
 
-/// The name of the file the panel keeps its server's key in, beside its preferences, when
-/// the server's settings name no other.
+/// The name of the file the panel keeps its server's key in, in its folder, when the server's
+/// settings name no other.
 const KEY_FILE: &str = "server.key";
 
-/// The key the panel's server is known by: kept in the file its settings name, or else in
-/// the panel's own folder, `beside` its preferences, and made there the first time. None
-/// where there is no such folder: the server then has a key for one run, and its invites
-/// stop working when it stops.
+/// The key a server hosted here is known by: kept in the file its settings name, or else in
+/// `folder`, the panel's own (`files::folder`), and made there the first time. None where there
+/// is no such folder: the server then has a key for one run, and its invites stop working when
+/// it stops.
 ///
 /// # Errors
 /// Fails, with a message for the user, if the file cannot be read or made, or is not a key.
-pub fn server_key(config: &Config, beside: Option<&Path>) -> Result<Option<ServerKey>, String> {
-    let ours = beside.map(|preferences| preferences.with_file_name(KEY_FILE));
+pub fn server_key(config: &Config, folder: Option<&Path>) -> Result<Option<ServerKey>, String> {
+    let ours = folder.map(|folder| folder.join(KEY_FILE));
     let Some(path) = config.key_file.clone().or(ours) else {
         return Ok(None);
     };
@@ -141,6 +142,7 @@ impl Host {
 
     /// Stops the server and waits for its thread, which takes at most a few milliseconds.
     /// It tells every bridge that the session has ended as it goes.
+    #[must_use]
     pub fn stop(mut self) -> Vec<Notice> {
         self.shut_down();
         self.drain()
@@ -148,6 +150,7 @@ impl Host {
 
     /// Stops the server to start it again: it tells every bridge so, and each then joins the
     /// new one by itself, where `stop` would have ended their sessions.
+    #[must_use]
     pub fn stop_to_restart(mut self) -> Vec<Notice> {
         self.send(Command::Restart);
         // It stops at its next look at its commands, a few milliseconds off; if it does not,
@@ -225,7 +228,7 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::{Host, Notice, server_key};
-    use b3313_bridge::client::Connection;
+    use crate::client::Connection;
     use b3313_protocol::{RemoveReason, Role};
     use b3313_server::{Command, Config, Event};
     use std::net::{IpAddr, Ipv4Addr};
@@ -272,9 +275,8 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("b3313-host-key-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         // The panel's folder is not there yet, as before its preferences were ever saved.
-        let preferences = folder.join("panel.conf");
         let key_of_a_run = || {
-            let key = server_key(&Config::default(), Some(&preferences))?;
+            let key = server_key(&Config::default(), Some(&folder))?;
             let config = Config {
                 key,
                 ..Config::default()

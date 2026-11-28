@@ -1,6 +1,6 @@
 //! Builds the multiplayer ROM on the player's PC, from the two files only they can supply: their
-//! Super Mario 64 ROM and a B3313 patch, of any version in `GAMES`. The panel carries only this
-//! project's own patches, one for each version.
+//! Super Mario 64 ROM and a B3313 patch, of any version in `GAMES`. The panel and `b3313-bridge
+//! setup` carry only this project's own patches, one for each version.
 //!
 //! Every stage is checked by SHA-256, so a wrong or damaged file is named, never played. The
 //! patch files are read as untrusted data: nothing here indexes past what a file holds.
@@ -287,11 +287,11 @@ pub fn build_rom(
 }
 
 impl Game {
-    /// Where this game's built ROM is kept: beside the panel's preferences. None where there
-    /// is no such folder.
+    /// Where this game's built ROM is kept: in the panel's folder (`files::folder`). None where
+    /// there is no such folder.
     #[must_use]
     pub fn rom_path(&self) -> Option<PathBuf> {
-        let folder = crate::preferences::path()?.parent()?.join("game");
+        let folder = crate::files::folder()?.join("game");
         Some(folder.join(self.rom_name))
     }
 
@@ -311,7 +311,18 @@ pub fn built_at(rom: &Path) -> Option<&'static Game> {
         .find(|game| game.rom_path().is_some_and(|built| built == rom))
 }
 
+/// Names the game; its patch is too long to show.
+impl fmt::Debug for Game {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Game")
+            .field("name", &self.name)
+            .field("rom_name", &self.rom_name)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A ROM the panel built: where it is, and which version of the game.
+#[derive(Debug)]
 pub struct Built {
     pub rom: PathBuf,
     pub game: &'static Game,
@@ -321,7 +332,7 @@ pub struct Built {
 /// such folder.
 #[must_use]
 pub fn backups_path() -> Option<PathBuf> {
-    Some(crate::preferences::path()?.parent()?.join("save-backups"))
+    Some(crate::files::folder()?.join("save-backups"))
 }
 
 /// Builds the ROM from the two files and writes it to its game's `rom_path`.
@@ -338,7 +349,7 @@ pub fn set_up(vanilla: &Path, b3313_patch: &Path) -> Result<Built, String> {
     // then taken for a game an older panel built.
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| crate::preferences::replace_file_bytes(&path, &rom))
+        .and_then(|()| crate::files::replace_file_bytes(&path, &rom))
         .map_err(|error| format!("Could not write {}: {error}.", path.display()))?;
     Ok(Built { rom: path, game })
 }
