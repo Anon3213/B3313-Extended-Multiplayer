@@ -250,6 +250,9 @@ impl Objects {
             .states
             .iter()
             .filter(|&(&id, _)| area.owner_of(id) != Some(player))
+            // Nor its own last state of one it has handed over: its game would follow that
+            // until the new owner's first.
+            .filter(|&(_, stored)| stored.update.owner != player)
             .filter_map(|(&id, stored)| {
                 let seen = sent.versions.get(&id).copied().unwrap_or(0);
                 (seen < stored.version).then_some((seen, stored.version, stored.update))
@@ -639,7 +642,11 @@ mod tests {
         // Player 1 attacks it: theirs at once, and their states are the ones that count.
         objects.claim(HALL, 1, id(1), start);
         assert!(updates(&mut objects, 1).0.contains(&1));
-        assert!(!updates(&mut objects, 0).0.contains(&1));
+        let (owned, states, _) = updates(&mut objects, 0);
+        assert!(!owned.contains(&1));
+        // Player 0 is not sent back the state it sent, which its game would follow until
+        // player 1's first.
+        assert_eq!(states, []);
         receive(&mut objects, 0, &none(), &[state(1, 0.0, 2)]);
         receive(&mut objects, 1, &none(), &[state(1, 0.0, 3)]);
         assert_eq!(updates(&mut objects, 0).1, [(1, 3)]);
