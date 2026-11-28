@@ -47,7 +47,7 @@ fn first_snapshot(
 ) -> io::Result<Option<Vec<PlayerUpdate>>> {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
-        let snapshot = connection.poll(Instant::now())?.snapshot;
+        let snapshot = connection.poll(Instant::now())?.snapshots.pop();
         if let Some(snapshot) = snapshot.filter(|snapshot| !snapshot.players.is_empty()) {
             return Ok(Some(snapshot.players));
         }
@@ -84,6 +84,28 @@ fn a_join_that_names_the_servers_key_joins_that_server_and_no_other() -> io::Res
 
         let joined = join(key.public())?;
         assert_eq!(joined.server_key(), key.public());
+        Ok(())
+    })
+}
+
+/// A bridge held up, as by a slow look at the game, finds several ticks waiting: each is kept,
+/// for a player elsewhere may be in only one of them.
+#[test]
+fn every_snapshot_that_waited_is_given_oldest_first() -> io::Result<()> {
+    with_server(|server| {
+        let mut waiting = Connection::join(server, "", 0)?;
+        let mut moving = Connection::join(server, "", 0)?;
+        let until = Instant::now() + Duration::from_millis(400);
+        let mut sequence = 0_u8;
+        while Instant::now() < until {
+            sequence = sequence.wrapping_add(1);
+            moving.send_state([sequence; PLAYER_STATE_SIZE])?;
+            moving.poll(Instant::now() + Duration::from_millis(33))?;
+        }
+        let received = waiting.poll(Instant::now())?;
+        assert!(received.snapshots.len() >= 2, "{}", received.snapshots.len());
+        let arrived: Vec<Instant> = received.snapshots.iter().map(|s| s.arrived).collect();
+        assert!(arrived.is_sorted(), "oldest first");
         Ok(())
     })
 }
@@ -467,8 +489,8 @@ fn a_kicked_bridge_is_told_and_the_others_stay() -> io::Result<()> {
         let mut present = u16::MAX;
         let deadline = Instant::now() + Duration::from_secs(2);
         while present != 0 && Instant::now() < deadline {
-            let received = stayer.poll(Instant::now() + Duration::from_millis(33))?;
-            if let Some(snapshot) = received.snapshot {
+            let mut received = stayer.poll(Instant::now() + Duration::from_millis(33))?;
+            if let Some(snapshot) = received.snapshots.pop() {
                 present = snapshot.present;
             }
         }
@@ -514,8 +536,8 @@ fn a_bridge_with_nothing_to_send_stays_in_the_session() -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut shown = None;
         while shown.is_none() && Instant::now() < deadline {
-            let received = newcomer.poll(Instant::now() + Duration::from_millis(33))?;
-            shown = received.snapshot.map(|snapshot| snapshot.present);
+            let mut received = newcomer.poll(Instant::now() + Duration::from_millis(33))?;
+            shown = received.snapshots.pop().map(|snapshot| snapshot.present);
         }
         // Still in the session, as their number shows, and not shown to anyone: a game at a
         // menu has no Mario.

@@ -84,7 +84,7 @@ fn simulate_client(
             motion.frame(now, &interpolator.sample(now));
         }
         let received = connection.poll(sends.next().min(frames.next()))?;
-        if let Some(snapshot) = received.snapshot {
+        for snapshot in &received.snapshots {
             interpolator.receive(snapshot.arrived, snapshot.present, &snapshot.players);
         }
         if received.world.is_some() && !has_world {

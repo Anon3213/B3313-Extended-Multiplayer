@@ -28,8 +28,8 @@ fn await_snapshot(
 ) -> io::Result<Vec<PlayerUpdate>> {
     let deadline = Instant::now() + DEADLINE;
     while Instant::now() < deadline {
-        let received = connection.poll(Instant::now() + Duration::from_millis(33))?;
-        if let Some(snapshot) = received.snapshot
+        let mut received = connection.poll(Instant::now() + Duration::from_millis(33))?;
+        if let Some(snapshot) = received.snapshots.pop()
             && done(snapshot.present, &snapshot.players)
         {
             return Ok(snapshot.players);

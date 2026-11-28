@@ -843,7 +843,7 @@ impl Session {
         }
         // Waiting in `poll` paces the loop, and times pongs as they arrive.
         let mut received = connection.poll(self.sends.next().min(self.frames.next()))?;
-        if let Some(snapshot) = received.snapshot.take() {
+        for snapshot in received.snapshots.drain(..) {
             self.interpolator
                 .receive(snapshot.arrived, snapshot.present, &snapshot.players);
         }

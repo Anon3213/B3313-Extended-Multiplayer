@@ -153,8 +153,10 @@ pub struct Snapshot {
 /// What the server sent since the last poll.
 #[derive(Debug, Default)]
 pub struct Received {
-    /// The newest snapshot of everyone else, if it is newer than any before it.
-    pub snapshot: Option<Snapshot>,
+    /// Snapshots of everyone else newer than any before them, oldest first. Each is given to
+    /// the interpolator, not only the newest: a player elsewhere is in one only now and then,
+    /// and a burst after a delay would leave gaps in everyone's path.
+    pub snapshots: Vec<Snapshot>,
     /// The session's world, once it has one.
     pub world: Option<Box<WorldInputs>>,
     /// Hits on this player that the server accepted, each once, oldest first.
@@ -741,7 +743,7 @@ impl Connection {
                 players,
             } => {
                 if self.meter.arrived(tick, arrived) {
-                    received.snapshot = Some(Snapshot {
+                    received.snapshots.push(Snapshot {
                         arrived,
                         present,
                         players,
