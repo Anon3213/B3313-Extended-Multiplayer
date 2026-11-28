@@ -334,7 +334,9 @@ impl Canvas {
         }
     }
 
-    /// An arrow at `at` pointing along `facing`, a step of one pixel.
+    /// An arrow at `at` pointing along `facing`, a step of one pixel. About five pixels long
+    /// and four wide, so that two players 300 units apart are two arrows and not one blob; a
+    /// smaller one no longer shows which way it points at every angle.
     fn arrow(&mut self, at: [f32; 2], facing: [f32; 2], ink: u8) {
         let [fx, fy] = facing;
         let [px, py] = [-fy, fx];
@@ -344,7 +346,7 @@ impl Canvas {
                 at[1] + fy * ahead + py * aside,
             ]
         };
-        let mut filled = self.triangle([point(4.0, 0.0), point(-2.5, 3.0), point(-2.5, -3.0)], ink);
+        let mut filled = self.triangle([point(3.0, 0.0), point(-2.0, 2.0), point(-2.0, -2.0)], ink);
         // However it is turned, the pixel it stands on is part of it.
         let middle = [pixel_of(at[0]), pixel_of(at[1])];
         if !filled.contains(&middle) {
@@ -678,6 +680,36 @@ mod tests {
             Some(color(green.cap()))
         );
         assert_eq!(pixel(&picture, half, bottom + 3), Some(OUTLINE));
+        Ok(())
+    }
+
+    #[test]
+    fn two_players_300_units_apart_are_two_arrows() -> Result<(), &'static str> {
+        let view = looking_north([0.0, 0.0, 0.0]);
+        let (Some(red), Some(green)) = (Outfit::named("red"), Outfit::named("green")) else {
+            return Err("red and green are outfits");
+        };
+        let aside = 3.0 * UNITS_PER_PIXEL;
+        let player = |x: f32, outfit| Mark::Player {
+            position: [x, 0.0, 0.0],
+            yaw: 0,
+            outfit,
+        };
+        let picture = draw(
+            &Terrain::default(),
+            &view,
+            &[player(aside, red), player(-aside, green)],
+        );
+        // Three pixels either side of the middle: the two columns between are neither's.
+        let half = SIDE / 2;
+        for row in half - 6..half + 6 {
+            for column in [half - 1, half] {
+                let ink = pixel(&picture, column, row);
+                assert!(ink != Some(FIRST_PLAYER) && ink != Some(FIRST_PLAYER + 1));
+            }
+        }
+        assert_eq!(pixel(&picture, half - 3, half), Some(FIRST_PLAYER));
+        assert_eq!(pixel(&picture, half + 3, half), Some(FIRST_PLAYER + 1));
         Ok(())
     }
 
