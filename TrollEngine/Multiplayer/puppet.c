@@ -523,17 +523,13 @@ static struct Object *live_puppet(struct PuppetRuntime *runtime) {
 
 // The puppet in remote slot `slot` if it is drawn here. Hidden puppets are in another area or hold
 // invalid data, so they have nowhere to be.
-static struct Object *visible_puppet(s32 slot) {
+struct Object *mp_visible_puppet(s32 slot) {
     struct Object *puppet = live_puppet(&sPrivate->puppets[slot]);
 
     if (puppet == NULL || !(puppet->header.gfx.node.flags & GRAPH_RENDER_ACTIVE)) {
         return NULL;
     }
     return puppet;
-}
-
-struct Object *mp_visible_puppet(s32 slot) {
-    return visible_puppet(slot);
 }
 
 f32 mp_camera_fov(void) {
@@ -619,7 +615,6 @@ static Gfx *with_player_colors(Gfx *gfx) {
     s32 who = gMpMailbox->people.localRole;
     Gfx *list;
     u8 *lights;
-    s32 slot;
 
     if (gfx == NULL) {
         return NULL;
@@ -628,11 +623,10 @@ static Gfx *with_player_colors(Gfx *gfx) {
     if (list == NULL) {
         return gfx;
     }
-    for (slot = 0; slot < MP_PUPPETS; slot++) {
-        if (sPrivate->puppets[slot].object == drawn) {
-            who = gMpMailbox->people.roles[slot];
-            break;
-        }
+    // A puppet knows its own slot, which it is spawned with; the slots' object pointers may
+    // still name an object since freed and taken by another puppet, or by the local Mario.
+    if (is_drawing_puppet()) {
+        who = gMpMailbox->people.roles[drawn->oBehParams2ndByte];
     }
     if (who & MP_PERSON_DRESSED) {
         red = green = sPlayerColors[who >> MP_PERSON_OUTFIT_SHIFT];
@@ -694,7 +688,7 @@ static void push_out_of_puppets(void) {
         return;
     }
     for (i = 0; i < MP_PUPPETS; i++) {
-        puppet = visible_puppet(i);
+        puppet = mp_visible_puppet(i);
         if (puppet != NULL && overlaps_in_height(m, puppet)) {
             // Moves Mario sideways to the edge of the puppet, unless a wall or the lack of a
             // floor forbids it.
@@ -741,7 +735,7 @@ static void land_hits(void) {
             sPrivate->swingLanded[i] = FALSE;
             continue;
         }
-        puppet = visible_puppet(i);
+        puppet = mp_visible_puppet(i);
         if (puppet == NULL || sPrivate->swingLanded[i] || !overlaps_in_height(m, puppet)) {
             continue;
         }
@@ -768,7 +762,7 @@ static void take_hit(u32 slot, u32 kind) {
     if (slot >= MP_PUPPETS || kind < MP_HIT_PUNCH || kind > MP_HIT_TRIP) {
         return;
     }
-    attacker = visible_puppet(slot);
+    attacker = mp_visible_puppet(slot);
     if (attacker == NULL || m->invincTimer != 0
         || (m->action & (ACT_FLAG_INTANGIBLE | ACT_FLAG_INVULNERABLE))
         || (m->flags & MARIO_VANISH_CAP)) {

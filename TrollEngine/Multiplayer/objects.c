@@ -676,37 +676,45 @@ static s32 is_ram_pointer(void *pointer) {
     return (u32) pointer >= RAM_START && (u32) pointer < RAM_END;
 }
 
-// Whether `index` names one of the object's own animations. Animation lists have no length, so
-// every entry up to it must be a real pointer; the owner's game never sends anything else.
-static s32 is_anim_index(struct Object *obj, s32 index) {
-    struct Animation **anims = obj->oAnimations;
-    s32 i;
+// Entry `i` of the object's animation list, where it is in RAM, or NULL past the list's end.
+// Behavior scripts give the list and its entries as segmented addresses, which the game turns
+// into RAM ones only as it plays one, as this does; the animation playing is a RAM address.
+static struct Animation *anim_entry(struct Object *obj, s32 i) {
+    struct Animation **anims = segmented_to_virtual(obj->oAnimations);
+    struct Animation *entry;
 
-    if (index < 0 || index >= MAX_ANIM_INDEX || !is_ram_pointer(anims)) {
-        return FALSE;
+    // NULL would turn into the start of RAM, which passes for a list.
+    if (obj->oAnimations == NULL || !is_ram_pointer(anims) || anims[i] == NULL) {
+        return NULL;
     }
-    for (i = 0; i <= index; i++) {
-        if (!is_ram_pointer(anims[i])) {
-            return FALSE;
-        }
-    }
-    return TRUE;
+    entry = segmented_to_virtual(anims[i]);
+    return is_ram_pointer(entry) ? entry : NULL;
 }
 
-// Where the object's current animation is in its own list, or -1.
-static s8 anim_index_of(struct Object *obj) {
-    struct Animation **anims = obj->oAnimations;
+// Walks the object's animation list to the entry that is `wanted`, or to the one at `last`,
+// and says where it stopped; -1 if the list ends first. Animation lists have no length, so
+// every entry on the way must be a real one.
+static s32 walk_anims(struct Object *obj, struct Animation *wanted, s32 last) {
+    struct Animation *entry;
     s32 i;
 
-    if (!is_ram_pointer(anims)) {
-        return -1;
-    }
-    for (i = 0; i < MAX_ANIM_INDEX && is_ram_pointer(anims[i]); i++) {
-        if (anims[i] == obj->header.gfx.animInfo.curAnim) {
+    for (i = 0; i < MAX_ANIM_INDEX && (entry = anim_entry(obj, i)) != NULL; i++) {
+        if (entry == wanted || i == last) {
             return i;
         }
     }
     return -1;
+}
+
+// Whether `index` names one of the object's own animations; the owner's game never sends
+// anything else.
+static s32 is_anim_index(struct Object *obj, s32 index) {
+    return index >= 0 && walk_anims(obj, NULL, index) == index;
+}
+
+// Where the object's current animation is in its own list, or -1.
+static s8 anim_index_of(struct Object *obj) {
+    return walk_anims(obj, obj->header.gfx.animInfo.curAnim, -1);
 }
 
 static void copy_state(struct MpObjectState *to, volatile struct MpObjectState *from) {
