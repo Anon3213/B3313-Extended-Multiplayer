@@ -19,7 +19,7 @@
 
 // What the other players are to this one on screen: a name over each Mario in view, the newest
 // lines of the chat, the minimap the bridge draws (Multiplayer/map.c), and, while the D-pad is
-// held down, the list of everyone with where they are, in place of the minimap. While the
+// held down, the list of everyone with where they are, in place of all three. While the
 // player types a line of chat, the chat is a box with that line under it.
 //
 // The bridge writes all text as plain characters. The game draws it in a font of this
@@ -33,9 +33,10 @@
 //
 // The whole font is one texture (Multiplayer/font.h), loaded once a frame, and a glyph is one
 // rectangle of it: 24 bytes of the frame's display list pool, where the game's dialog routine
-// took about 100. Everything here is still counted against the room left before it is drawn,
-// and left out if there is not enough: a frame without a name is nothing, and a pool overrun
-// is a crash.
+// took about 100. Every glyph is still counted against the room left before it is drawn, and
+// left out if there is not enough: a frame without a name is nothing, and a pool overrun is a
+// crash. The few commands around the text, its colors, the shade behind a line being typed and
+// the calls of display lists, are not counted: POOL_MARGIN leaves room for them.
 
 // What one glyph costs of the display list pool, and what must stay free after any text, for
 // whatever the game still draws this frame.
@@ -49,7 +50,8 @@
 // How near the screen's edge text may come.
 #define SCREEN_EDGE 2
 
-// Names are drawn for the nearest few Marios in view, within this many units of the camera.
+// Names are drawn for the first NAMES_MOST Marios in view by slot, not the nearest, within this
+// many units of the camera.
 #define NAME_RANGE 4000.0f
 #define NAMES_MOST 6
 // How far above a Mario's feet his name sits, at his own scale: just over his head, which is

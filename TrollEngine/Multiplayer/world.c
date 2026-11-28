@@ -312,7 +312,7 @@ void mp_area_geo_load_intercept(u8 areaId, u32 *areaGeoLayout) {
     MP_WORLD_CALL(area_geo_load_intercept(areaId, areaGeoLayout));
 }
 
-void mp_addMoreObjects(void) {
+void mp_add_more_objects(void) {
     MP_WORLD_CALL(addMoreObjects());
 }
 

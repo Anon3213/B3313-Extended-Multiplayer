@@ -23,7 +23,8 @@ void mp_setup(void) {
     // The DMA wrote around the CPU's caches, and this range now holds instructions.
     osInvalICache((void *) MP_CODE_ADDR, MP_CODE_END - MP_CODE_ADDR);
     // The second segment, which follows the first in the ROM. It holds no instructions, only
-    // the font and its display lists; code put there would need its range cleared as above.
+    // the font and the display lists of the text and the minimap; code put there would need
+    // its range cleared as above.
     dma_read((u8 *) MP_CODE2_ADDR, mpseg2_romstart, mpseg2_romend);
     troll_setup();
     gMpMailbox->magic = MP_MAILBOX_MAGIC;

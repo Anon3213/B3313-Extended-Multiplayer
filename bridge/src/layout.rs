@@ -35,7 +35,9 @@ pub const NAME_ENTRIES: u32 = 0x20;
 pub const LIVE_CHILDREN: u32 = 0x30;
 pub const LIVE_UNKNOWN: u32 = 0xFF;
 pub const STAR_BYTES: u32 = 0x3A;
+pub const SHARED_SAVE_FLAGS: u32 = 0x1F10_FFFE;
 pub const COIN_ENTRIES: u32 = 0x10;
+pub const MAX_COIN_VALUE: u32 = 0xA;
 pub const TEXT_END: u32 = 0;
 pub const NAME_BYTES: u32 = 0x14;
 pub const ROLE_PLAYER: u32 = 0;
@@ -238,7 +240,9 @@ pub mod len {
     pub const LIVE_CHILDREN: usize = 0x30;
     pub const LIVE_UNKNOWN: usize = 0xFF;
     pub const STAR_BYTES: usize = 0x3A;
+    pub const SHARED_SAVE_FLAGS: usize = 0x1F10_FFFE;
     pub const COIN_ENTRIES: usize = 0x10;
+    pub const MAX_COIN_VALUE: usize = 0xA;
     pub const TEXT_END: usize = 0;
     pub const NAME_BYTES: usize = 0x14;
     pub const ROLE_PLAYER: usize = 0;
@@ -428,6 +432,7 @@ pub mod byte {
     pub const LIVE_UNKNOWN: u8 = 0xFF;
     pub const STAR_BYTES: u8 = 0x3A;
     pub const COIN_ENTRIES: u8 = 0x10;
+    pub const MAX_COIN_VALUE: u8 = 0xA;
     pub const TEXT_END: u8 = 0;
     pub const NAME_BYTES: u8 = 0x14;
     pub const ROLE_PLAYER: u8 = 0;

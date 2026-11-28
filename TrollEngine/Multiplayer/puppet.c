@@ -595,7 +595,8 @@ static const u8 sPlayerColors[MP_PLAYER_SLOTS][6] = {
 #define COLOR_LIGHTS 3
 
 // Writes the game's `Lights1` for a part of `color`: its shade, the color, and where the
-// light comes from, as the model's own.
+// light comes from, the same for every model. That is the first two models' own direction; the
+// third's own is 0x41, 0x59, 0x3D, so its colored parts are lit from another side than the rest.
 static void put_light(u8 *light, const u8 *color) {
     s32 i;
 
@@ -805,8 +806,8 @@ static void take_hits(void) {
 // each frame it runs, and nothing in the game ever sets them again. It then crashes on purpose;
 // should the game go on, as one in a session did, after a death took the player elsewhere, the
 // controllers are never read again, and Mario does forever what the last reading said. So the
-// bits are put back here, in every frame: before the level's objects run, so the jumpscare
-// clears them again for as long as it is there.
+// bits are put back here, in every frame, as Mario's update runs, and the jumpscare clears them
+// again for as long as it is there.
 //
 // The read the game started before the bits were cleared was never taken, and its message
 // would wait in the queue the save routines wait on too: the next save then ran out of step
@@ -822,7 +823,9 @@ static void restore_controllers(void) {
 }
 
 // Runs as Mario's behavior, so it only runs when objects do: never while paused or between areas.
-// Mario's object list updates before the puppets', so this runs first in every frame.
+// Mario's object list updates before the puppets' and most others, so this runs early in every
+// frame, though not first: in vanilla's order the lists of spawners, surfaces and poles update
+// before Mario's, and B3313's order has not been checked.
 void mp_mario_update(void) {
     s32 i;
 

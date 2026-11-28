@@ -14,6 +14,7 @@
 
 #include "Multiplayer/mailbox.h"
 #include "Multiplayer/objects.h"
+#include "Multiplayer/people.h"
 
 // Object sync needs every game to name each object the same way. Pool slots cannot, since puppets
 // and runtime spawns take them at different times in different games, and an object's behavior,
@@ -32,8 +33,6 @@
 extern const BehaviorScript bhvMpPuppet[];
 extern void cur_obj_update(void);
 extern void cur_obj_init_animation(s32 animIndex);
-// Multiplayer/puppet.c: the puppet in remote slot `slot`, if that player is drawn here.
-extern struct Object *mp_visible_puppet(s32 slot);
 // Checks the free object list first, where spawn_object hangs; see Multiplayer/segment.asm.
 extern struct Object *try_to_spawn_object(s16 offsetY, f32 scale, struct Object *parent, s32 model,
                                           const BehaviorScript *behavior);
@@ -317,9 +316,10 @@ struct Object *mp_numbered_object(u32 id) {
     return &gObjectPool[slot];
 }
 
-// Notes each numbered slot whose object is gone, before anything can be spawned into it: the
-// game frees an object at the end of the frame it goes in, and this runs first in the next.
-// A coin spawned there later is then not taken for the one that was numbered.
+// Notes each numbered slot whose object is gone, before most things can be spawned into it: the
+// game frees an object at the end of the frame it goes in, and this runs early in the next, as
+// Mario's update (mp_mario_update), after only the lists updated before his. A coin spawned
+// there later is then not taken for the one that was numbered.
 static void note_slots_left(void) {
     struct MpObjectId *entry;
     struct Object *obj;
@@ -435,8 +435,10 @@ static s32 mask_has(volatile u8 *mask, u32 id) {
 // enemy, so the coin can be named: by the time it is collected its parent is long gone, and its
 // slot may hold something else. Every game drops such coins for itself, the owner's by the
 // enemy's own behavior and the others' by drop_loot, and names them alike, so one collected in
-// any game goes from all. Runs first in a frame, while the names of the frame before still
-// stand and the enemy's slot, freed at that frame's end, cannot have been filled again.
+// any game goes from all. Runs early in a frame, as Mario's update, while the names of the
+// frame before still stand. The enemy's slot, freed at that frame's end, can have been filled
+// again only by an object of a list updated before Mario's (spawners, in vanilla's order),
+// which nothing here checks.
 static void note_loot(void) {
     struct MpObjectId *entry;
     struct Object *obj;
@@ -1184,8 +1186,6 @@ static void post_interaction(u16 id, u32 status) {
 
 // Coins are shared: one any player collects goes, and counts, in every game in the level.
 
-// The most a coin is worth, a blue coin's 5 with room to spare; anything more is not a coin.
-#define MAX_COIN_VALUE 10
 #define MAX_COINS 999
 
 static s32 is_coin(struct Object *obj) {
@@ -1240,7 +1240,7 @@ void mp_report_coins(void) {
         }
         if (!(sCopies->slotFlags[slot] & SLOT_COIN_TOLD)) {
             sCopies->slotFlags[slot] |= SLOT_COIN_TOLD;
-            if (obj->oDamageOrCoinValue > 0 && obj->oDamageOrCoinValue <= MAX_COIN_VALUE) {
+            if (obj->oDamageOrCoinValue > 0 && obj->oDamageOrCoinValue <= MP_MAX_COIN_VALUE) {
                 post_coin(coin_name(obj), obj->oDamageOrCoinValue);
             }
         }
@@ -1288,7 +1288,7 @@ static void take_coins(void) {
         entry = &in->entries[sCopies->coinsInTaken % MP_COIN_ENTRIES];
         sCopies->coinsInTaken++;
         value = entry->value;
-        if (entry->levelNum != gCurrLevelNum || value > MAX_COIN_VALUE) {
+        if (entry->levelNum != gCurrLevelNum || value > MP_MAX_COIN_VALUE) {
             continue;
         }
         // Worth nothing: one collected before this game came to the area, which only goes.

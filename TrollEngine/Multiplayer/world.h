@@ -15,7 +15,7 @@ void mp_world_end(void);
 void mp_post_object_load_pass(void);
 void mp_level_init_intercept(void);
 void mp_area_geo_load_intercept(u8 areaId, u32 *areaGeoLayout);
-void mp_addMoreObjects(void);
+void mp_add_more_objects(void);
 void mp_load_stuff_in_level_pool(void);
 void mp_intercept_bg_seg_load(u8 **segStart, u8 **segEnd);
 // Called where troll_geo_layout called save_file_get_total_star_count.

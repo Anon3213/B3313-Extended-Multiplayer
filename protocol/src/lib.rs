@@ -225,7 +225,8 @@ pub struct Coin {
     pub id: u16,
 }
 
-/// The most a coin is worth: a blue coin's 5, with room to spare.
+/// The most a coin is worth: a blue coin's 5, with room to spare. The game's
+/// `MP_MAX_COIN_VALUE`, which the bridge checks.
 pub const MAX_COIN_VALUE: u8 = 10;
 /// The most coins one packet carries; more wait for the next.
 pub const MAX_COINS_PER_PACKET: usize = 8;

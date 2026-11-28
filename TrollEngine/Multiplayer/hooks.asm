@@ -1,8 +1,9 @@
 ; Points the game's calls at the multiplayer code; included by Multiplayer/overlay.asm.
 ;
-; The game's own code is not built again, so each hook changes one instruction of it, and first
-; checks that the ROM holds the instruction it expects there: a version file that does not fit
-; the ROM stops the build instead of making a ROM that crashes. Names that begin `mp_site_`, and
+; The game's own code is not built again, so each hook changes one instruction of it, or the
+; first two of a function it jumps out of, and first checks that the ROM holds what it expects
+; there: a version file that does not fit the ROM stops the build instead of making a ROM that
+; crashes. Names that begin `mp_site_`, and
 ; the engine functions named here, come from the version's file in Multiplayer/versions/.
 
 ; The four ranges of game code hooked here, and what must be taken from an address in each to
@@ -60,13 +61,14 @@ mp_call 0x8027AF30, postObjectLoadPass, mp_post_object_load_pass             ; l
 mp_call 0x8037EE68, level_init_intercept, mp_level_init_intercept            ; level_cmd_init_level
 mp_call 0x8037EF78, load_stuff_in_level_pool, mp_load_stuff_in_level_pool    ; level_cmd_free_level_pool
 mp_call 0x8037F02C, area_geo_load_intercept, mp_area_geo_load_intercept      ; level_cmd_begin_area
-mp_call 0x8029D12C, addMoreObjects, mp_addMoreObjects                        ; spawn_objects_from_info
+mp_call 0x8029D12C, addMoreObjects, mp_add_more_objects                      ; spawn_objects_from_info
 mp_call mp_site_bg_seg_load, interceptBgSegLoad, mp_intercept_bg_seg_load    ; interceptSegLoad
 mp_call mp_site_geo_total_stars, save_file_get_total_star_count, mp_geo_total_stars ; troll_geo_layout
 
 ; get_red_star_count gives the session's count while a level generates: the whole function is
-; replaced by mp_get_red_star_count. The check is of its first instructions, which make room on
-; the stack and keep the return address, and its first call.
+; replaced by mp_get_red_star_count. The check is of its first instruction, which makes room on
+; the stack, and of its first call; the second instruction, which the jump's NOP covers, is not
+; checked.
 mp_at get_red_star_count
 .if MP_WORD_HERE != 0x27BDFFE0
     .error "get_red_star_count does not begin as expected: the version file does not fit the ROM"

@@ -249,6 +249,10 @@ struct MpObjectsOut {
 // The bytes of a save file that hold stars: courseStars through extraStars. B3313's later courses
 // run on past courseStars into courseCoinScores, which it never uses for coins.
 #define MP_STAR_BYTES 58
+// The save flags that are progress: the caps, keys, doors, DDD, the moat, the 50-star door and the
+// castle's secret stars. The rest belong to the player, such as where their lost cap is, or are not
+// known to be progress. The protocol keeps the same (SHARED_SAVE_FLAGS), which the bridge checks.
+#define MP_SHARED_SAVE_FLAGS 0x1F10FFFE
 
 // A save file's progress, which players share (Multiplayer/progress.c). In `progressOut`, the game
 // publishes its current file's; in `progressIn`, the bridge writes the session's, which the game
@@ -259,7 +263,7 @@ struct MpProgress {
     /*0x04*/ u8 stars[MP_STAR_BYTES];
     /*0x3E*/ u16 keyFlags;
     /*0x40*/ u16 betaKeys; // B3313's beta keys, which it keeps outside the save file.
-    /*0x42*/ u8 saveFile;  // In `progressOut`: the file played, 1 to 4, or 0 outside a level.
+    /*0x42*/ u8 saveFile;  // In `progressOut`: the file last played in, 1 to 4; 0 before one is.
     /*0x43*/ u8 pad;
     /*0x44*/ u32 sequence;
 };
@@ -269,6 +273,9 @@ struct MpProgress {
 // a coin worth nothing is one collected before this game came to the area: it goes, uncounted.
 // Readers validate every field.
 #define MP_COIN_ENTRIES 16
+// The most a coin is worth, a blue coin's 5 with room to spare; anything more is not a coin. The
+// protocol keeps the same (MAX_COIN_VALUE), which the bridge checks.
+#define MP_MAX_COIN_VALUE 10
 struct MpCoin {
     /*0x0*/ s16 levelNum;
     /*0x2*/ u8 areaIndex;
@@ -364,7 +371,8 @@ struct MpPadIn {
 // where the players are, and the game only shows (Multiplayer/map.c): a square picture of
 // MP_MAP_SIDE pixels, 4 bits each, which are colors of `palette`, and the palette, in the
 // game's 16-bit colors. Neither is in the mailbox, which has no room left, but at MP_MAP_ADDR.
-// The game shows it while `shown` is not 0 and the bridge's lease lasts.
+// The game shows it while `shown` is not 0, the bridge's lease lasts and `people` has been
+// written whole (its `sequence` even and not 0), and not while the player list is held.
 #define MP_MAP_SIDE 64
 #define MP_MAP_COLORS 16
 struct MpMap {
@@ -387,7 +395,8 @@ struct MpMailbox {
     // Frames left before the game takes its bridge for gone. The bridge sets it to
     // MP_BRIDGE_LEASE each time it draws the other players, and the game counts it down each
     // frame, paused or not; at 0 it removes what the session left for it to act on (mp_read_pads),
-    // as a bridge does when it leaves, since one that was killed could not. 0 before any bridge.
+    // as a bridge does when it leaves, since one that was killed could not. It keeps, on purpose,
+    // `sessionWorld`, which it goes on generating levels from. 0 before any bridge.
     /*0x0008*/ u32 bridgeLease;
     // Which version of B3313 this is, by its number in scripts/game_versions.py: players can
     // share a session only if their games are the same. Set at boot, with the magic.

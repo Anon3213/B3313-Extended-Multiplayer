@@ -7,9 +7,9 @@
 /// The network part of the game's `struct MpProgress`, through `betaKeys`.
 pub const PROGRESS_SIZE: usize = 0x42;
 
-/// The save flags that are progress, as `MP_SHARED_SAVE_FLAGS` in `Multiplayer/progress.c`. Any
-/// other bit in a block's flags word is dropped.
-const SHARED_SAVE_FLAGS: u32 = 0x1F10_FFFE;
+/// The save flags that are progress, as `MP_SHARED_SAVE_FLAGS` in `Multiplayer/mailbox.h`, which
+/// the bridge checks. Any other bit in a block's flags word is dropped.
+pub const SHARED_SAVE_FLAGS: u32 = 0x1F10_FFFE;
 
 /// One player's or the session's progress, in the game's byte layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

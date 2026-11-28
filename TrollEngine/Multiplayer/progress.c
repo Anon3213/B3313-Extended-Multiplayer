@@ -22,11 +22,6 @@ extern u16 betaKeyFlags;
 // are for. It may also mark the current object, so that must be the star.
 extern u32 blue_star_check(s32 behParams);
 
-// The save flags that are progress: the caps, keys, doors, DDD, the moat, the 50-star door and the
-// castle's secret stars. The rest belong to the player, such as where their lost cap is, or are not
-// known to be progress.
-#define MP_SHARED_SAVE_FLAGS 0x1F10FFFE
-
 // The star bytes, courseStars through extraStars, run straight on to keyFlags with no gap, and are
 // exactly as many as the mailbox carries.
 #define SAVE_FILE_OFFSET(field) ((u32) &((struct SaveFile *) 0)->field)

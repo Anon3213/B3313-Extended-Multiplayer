@@ -25,7 +25,8 @@ const VERSION_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_VERSION_OFFSET;
 /// `game`: which version of B3313 the game is, written by it at boot.
 const GAME_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_GAME_OFFSET;
 /// `bridgeLease`: the frames the game still takes its bridge to be here for, which it counts
-/// down as it runs. At 0 it takes the session out of itself, as `end_session` does.
+/// down as it runs. At 0 it takes the session out of itself, as `end_session` does: both leave
+/// it the session's world, which it goes on generating levels from.
 const BRIDGE_LEASE_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_BRIDGE_LEASE_OFFSET;
 /// What the bridge sets the lease to each time it draws: about five seconds of the game.
 const BRIDGE_LEASE: u32 = layout::BRIDGE_LEASE;
@@ -198,6 +199,11 @@ const _: () = assert!(
         && Role::Host.code() == byte::ROLE_HOST
 );
 const _: () = assert!(b3313_protocol::MAX_PLAYERS == byte::PLAYER_SLOTS);
+const _: () = assert!(b3313_protocol::MAX_COIN_VALUE == byte::MAX_COIN_VALUE);
+const _: () = assert!(b3313_protocol::progress::SHARED_SAVE_FLAGS == layout::SHARED_SAVE_FLAGS);
+const _: () = assert!(
+    b3313_protocol::WORLD_INPUTS_SIZE == len::WORLD_TRACKERS_OFFSET + 4 * len::TRACKER_FLOATS
+);
 const _: () = assert!(
     Whereabouts::AREA_AT == len::PLAYER_SLOT_AREA_INDEX_OFFSET
         && Whereabouts::LEVEL_AT == len::PLAYER_SLOT_LEVEL_NUM_OFFSET
@@ -663,9 +669,11 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         Ok(count)
     }
 
-    /// Reads the progress of the save file the game is playing, with the file's number, 1 to 4.
+    /// Reads the progress of the save file the game last played in, with the file's number, 1
+    /// to 4: the game publishes it as Mario updates, so it still stands outside a level.
     ///
-    /// Returns `None` outside a level, or if the game was writing it on every attempt.
+    /// Returns `None` before any file has been played, or if the game was writing it on every
+    /// attempt.
     ///
     /// # Errors
     /// Fails if the game's memory cannot be read.
