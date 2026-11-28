@@ -309,14 +309,17 @@ fn wrong_server_reason(wrong: &WrongServer) -> (String, Option<String>) {
     (reason, Some(keys))
 }
 
-/// Whether `server` is the one this panel hosts at `hosting`: the same port, on this PC. Any
-/// other server must never be sent the host password, which would let its owner join as host.
-fn is_own_server(server: SocketAddr, hosting: SocketAddr) -> bool {
+/// Whether `server`, joined with `key` if one was given, is the one this panel hosts as
+/// `hosting`: the same port on this PC, or the server's own key, as the player's own invite
+/// gives it at the address others reach it at, which is not this PC's. Any other server must
+/// never be sent the host password, which would let its owner join as host; the handshake
+/// proves the key, so none can have it by naming the key.
+fn is_own_server(server: SocketAddr, key: Option<PublicKey>, hosting: &Hosting) -> bool {
     // Only an address of this PC can be bound to.
     let is_this_pc = server.ip().is_loopback()
-        || server.ip() == hosting.ip()
+        || server.ip() == hosting.address.ip()
         || UdpSocket::bind((server.ip(), 0)).is_ok();
-    server.port() == hosting.port() && is_this_pc
+    key == Some(hosting.key) || server.port() == hosting.address.port() && is_this_pc
 }
 
 /// The host password to join with: the one this panel's own server was started with, if that
@@ -487,7 +490,7 @@ impl Request {
         }
         let own = self
             .hosting
-            .filter(|hosting| is_own_server(server, hosting.address));
+            .filter(|hosting| is_own_server(server, key, hosting));
         // This panel's own server is known by the key the panel runs it with, whatever key
         // was kept for its address: one kept from before the server was set up anew would
         // refuse its own owner.
@@ -666,14 +669,24 @@ mod tests {
     }
 
     #[test]
-    fn only_this_pcs_own_server_is_sent_the_host_password() {
-        let hosting = address("0.0.0.0:41313");
-        assert!(is_own_server(address("127.0.0.1:41313"), hosting));
-        assert!(is_own_server(address("[::1]:41313"), hosting));
+    fn only_this_pcs_own_server_is_sent_the_host_password() -> Result<(), SecureError> {
+        let hosting = Hosting {
+            address: address("0.0.0.0:41313"),
+            key: ServerKey::generate()?.public(),
+            host_password: String::new(),
+        };
+        assert!(is_own_server(address("127.0.0.1:41313"), None, &hosting));
+        assert!(is_own_server(address("[::1]:41313"), None, &hosting));
         // Another server on this PC, and one on another PC at the same port: 203.0.113.0/24 is
         // kept for documentation, so it is no address of this PC.
-        assert!(!is_own_server(address("127.0.0.1:41314"), hosting));
-        assert!(!is_own_server(address("203.0.113.7:41313"), hosting));
+        assert!(!is_own_server(address("127.0.0.1:41314"), None, &hosting));
+        assert!(!is_own_server(address("203.0.113.7:41313"), None, &hosting));
+        // The player's own invite: the address others reach the server at, with its key.
+        let public = address("203.0.113.7:41313");
+        assert!(is_own_server(public, Some(hosting.key), &hosting));
+        let another = ServerKey::generate()?.public();
+        assert!(!is_own_server(public, Some(another), &hosting));
+        Ok(())
     }
 
     #[test]
