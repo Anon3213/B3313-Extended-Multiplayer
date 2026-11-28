@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Build the download players get: one zip with the panel, the server and the licenses.
+"""Build the download players get: the panel, the bridge, the server and the licenses, for
+the system this runs on.
 
 Usage: release.py
        release.py server-licenses <file>
 
-Builds both workspaces in release mode, in C:/b3313-release (see RELEASE_DIR), and writes,
-under dist/:
+Builds both workspaces in release mode, in C:/b3313-release or /var/tmp/b3313-release (see
+RELEASE_DIR), and writes, under dist/, on Windows:
 
     B3313-Extended-Multiplayer-<version>-windows-x64.zip
     B3313-Extended-Multiplayer-<version>-windows-x64.zip.sha256
 
-The version is the panel's, in panel/Cargo.toml. The zip holds no ROM: the panel carries only
+and on Linux, with the panel's desktop entry, its icon and install.sh, which adds them to the
+player's desktop:
+
+    B3313-Extended-Multiplayer-<version>-linux-x64.tar.gz
+    B3313-Extended-Multiplayer-<version>-linux-x64.tar.gz.sha256
+
+The version is the panel's, in panel/Cargo.toml. Neither holds a ROM: the panel carries only
 this project's own patches (run make_patch.py first if a ROM changed) and builds the game on
 the player's PC.
 
@@ -25,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -32,7 +40,9 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-_PLATFORM = "x86_64-pc-windows-msvc"
+_ON_WINDOWS = sys.platform == "win32"
+# What a release is built for: the system it is built on.
+_PLATFORM = "x86_64-pc-windows-msvc" if _ON_WINDOWS else "x86_64-unknown-linux-gnu"
 _SERVER_PLATFORM = "x86_64-unknown-linux-gnu"
 # The programs released from each workspace: a release answers for the crates in those.
 _TOOLS = ("b3313-server", "b3313-bridge")
@@ -47,8 +57,10 @@ _LICENSE_FILES = ("LICENSE*", "LICENCE*", "COPYING*", "NOTICE*", "UNLICENSE*")
 # .pdb the folder it ran in, where its object files and the toolchain's libraries were, where
 # the crates with C in them were compiled from, and its temporary file. So the release folder
 # has its own copy of the sources (src), build output (target), toolchain (rustup), crates
-# (cargo) and temporary files (tmp). B3313_RELEASE_DIR names another folder.
-RELEASE_DIR = Path(os.environ.get("B3313_RELEASE_DIR", "C:/b3313-release"))
+# (cargo) and temporary files (tmp). B3313_RELEASE_DIR names another folder. On Linux, one in
+# /var/tmp, which outlasts a restart; even a GitHub runner's checkout is in its home.
+_DEFAULT_RELEASE_DIR = "C:/b3313-release" if _ON_WINDOWS else "/var/tmp/b3313-release"
+RELEASE_DIR = Path(os.environ.get("B3313_RELEASE_DIR", _DEFAULT_RELEASE_DIR))
 SOURCES = RELEASE_DIR / "src"
 
 
@@ -80,6 +92,7 @@ def _build_environment() -> dict[str, str]:
         "CARGO_HOME": str(RELEASE_DIR / "cargo"),
         "TMP": str(temporary),
         "TEMP": str(temporary),
+        "TMPDIR": str(temporary),
     }
 
 
@@ -189,7 +202,8 @@ def third_party_licenses(
         "Third-party software in B3313 Extended Multiplayer",
         "",
         "The programs are built from the Rust crates below, each under the license named.",
-        "The license texts their authors ship follow the list.",
+        "The license texts their authors ship follow the list. Each crate's source, as it",
+        "was built, is at https://crates.io/crates/<name>/<version>.",
         "",
     ]
     lines += [f"{name}: {license_}" for name, (license_, _) in sorted(crates.items())]
@@ -242,13 +256,69 @@ def _write_text(file: Path, text: str) -> None:
     file.write_text(text, encoding="utf-8", newline="\n")
 
 
-def build_zip() -> None:
+def _release_files(tools: Path, app: Path) -> dict[Path, str]:
+    """What a release holds, from where, under what name: the programs and what goes with
+    them on this system, then what goes in every release."""
+    panel = SOURCES / "panel"
+    if _ON_WINDOWS:
+        programs = {
+            # The crash reporter reads the .pdb by the name the program was built with.
+            app / "b3313-panel.exe": "B3313 Extended Multiplayer.exe",
+            app / "b3313_panel.pdb": "b3313_panel.pdb",
+            tools / "b3313-server.exe": "b3313-server.exe",
+            tools / "b3313-bridge.exe": "b3313-bridge.exe",
+        }
+    else:
+        programs = {
+            app / "b3313-panel": "b3313-panel",
+            tools / "b3313-server": "b3313-server",
+            tools / "b3313-bridge": "b3313-bridge",
+            panel / "linux" / "install.sh": "install.sh",
+            panel / "linux" / "b3313-panel.desktop": "b3313-panel.desktop",
+            SOURCES / "icons" / "panel.png": "b3313-panel.png",
+        }
+    return programs | {
+        SOURCES / "server" / "server.example.conf": "server.example.conf",
+        SOURCES / "README.md": "README.md",
+        SOURCES / "HOSTING.md": "HOSTING.md",
+        SOURCES / "BOTS.md": "BOTS.md",
+        SOURCES / "CHANGELOG.md": "CHANGELOG.md",
+        SOURCES / "LICENSE.txt": "LICENSE.txt",
+        SOURCES / "NOTICE.md": "NOTICE.md",
+        panel / "assets" / "icons" / "LICENSE": "LUCIDE-LICENSE.txt",
+    }
+
+
+def _archive(folder: Path, name: str) -> Path:
+    """`folder` packed as players on this system unpack a download: a zip on Windows, and on
+    Linux a .tar.gz, which keeps the programs runnable."""
+    if _ON_WINDOWS:
+        archive = DIST / f"{name}.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
+            for file in sorted(folder.iterdir()):
+                zipped.write(file, f"{name}/{file.name}")
+        return archive
+    archive = DIST / f"{name}.tar.gz"
+
+    def plain(entry: tarfile.TarInfo) -> tarfile.TarInfo:
+        # Owned by nobody in particular: the builder's name is no player's business.
+        entry.uid = entry.gid = 0
+        entry.uname = entry.gname = ""
+        return entry
+
+    with tarfile.open(archive, "w:gz", compresslevel=9) as packed:
+        packed.add(folder, name, filter=plain)
+    return archive
+
+
+def build_release() -> None:
     environment = _build_environment()
     _copy_sources()
     panel = SOURCES / "panel"
     with (panel / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
-    name = f"B3313-Extended-Multiplayer-{version}-windows-x64"
+    system = "windows" if _ON_WINDOWS else "linux"
+    name = f"B3313-Extended-Multiplayer-{version}-{system}-x64"
 
     # The toolchain rust-toolchain.toml names, into the release folder if it is not there.
     # Nothing else: left to itself, rustup would update itself too, for the whole PC.
@@ -267,33 +337,16 @@ def build_zip() -> None:
     folder.mkdir(parents=True)
     tools, app = (_target_dir(workspace) / "release" for workspace in built)
     # Everything is from the release folder's copy of the sources, as the programs are.
-    files = {
-        # The crash reporter reads the .pdb by the name the program was built with.
-        app / "b3313-panel.exe": "B3313 Extended Multiplayer.exe",
-        app / "b3313_panel.pdb": "b3313_panel.pdb",
-        tools / "b3313-server.exe": "b3313-server.exe",
-        tools / "b3313-bridge.exe": "b3313-bridge.exe",
-        SOURCES / "server" / "server.example.conf": "server.example.conf",
-        SOURCES / "README.md": "README.md",
-        SOURCES / "HOSTING.md": "HOSTING.md",
-        SOURCES / "BOTS.md": "BOTS.md",
-        SOURCES / "CHANGELOG.md": "CHANGELOG.md",
-        SOURCES / "LICENSE.txt": "LICENSE.txt",
-        SOURCES / "NOTICE.md": "NOTICE.md",
-        panel / "assets" / "icons" / "LICENSE": "LUCIDE-LICENSE.txt",
-    }
-    for source, target in files.items():
-        shutil.copy(source, folder / target)
+    for source, target in _release_files(tools, app).items():
+        # With its permissions, so the programs and install.sh stay runnable.
+        shutil.copy2(source, folder / target)
     licenses = third_party_licenses(((SOURCES, _TOOLS), (panel, _PANEL)), _PLATFORM, environment)
     _write_text(folder / "THIRD-PARTY-LICENSES.txt", licenses)
     named = [file.name for file in sorted(folder.iterdir()) if names_home(file)]
     if named:
         raise SystemExit(f"Not released: the builder's home folder is named in {named}")
 
-    archive = DIST / f"{name}.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
-        for file in sorted(folder.iterdir()):
-            zipped.write(file, f"{name}/{file.name}")
+    archive = _archive(folder, name)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     _write_text(archive.with_name(archive.name + ".sha256"), f"{digest}  {archive.name}\n")
     print(f"{archive} ({archive.stat().st_size / 1e6:.1f} MB)\nSHA-256 {digest}")
@@ -304,7 +357,7 @@ def main() -> None:
         licenses = third_party_licenses(((ROOT, ("b3313-server",)),), _SERVER_PLATFORM)
         _write_text(Path(sys.argv[2]), licenses + MUSL_NOTICE)
     elif len(sys.argv) == 1:
-        build_zip()
+        build_release()
     else:
         raise SystemExit(__doc__)
 

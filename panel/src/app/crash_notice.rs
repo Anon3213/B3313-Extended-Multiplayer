@@ -147,11 +147,15 @@ impl Panel {
             .child(
                 Button::new("crash-folder", "Show in folder")
                     .small()
-                    .tooltip(format!(
-                        "Shows the reports in File Explorer, with their minidumps (.dmp). The \
-                         reports can be shared. {}",
-                        crash::DUMP_WARNING
-                    ))
+                    .tooltip(if cfg!(windows) {
+                        format!(
+                            "Shows the reports in File Explorer, with their minidumps (.dmp). \
+                             The reports can be shared. {}",
+                            crash::DUMP_WARNING
+                        )
+                    } else {
+                        "Shows the reports in your file manager. They can be shared.".to_owned()
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.reveal_path(&reveal);
                         this.crash_reports_seen(cx);

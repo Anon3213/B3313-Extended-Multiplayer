@@ -4,16 +4,18 @@ Online multiplayer for **B3313**, the Super Mario 64 ROM hack. Up to 16 players 
 world: everyone sees each other's Mario, and enemies, coins, stars and doors are shared. There
 is a chat in the game, too.
 
-Each player runs the real game in an emulator on their own Windows PC. A small desktop app, the
-**panel**, sets everything up: it builds the multiplayer version of the game from files you
-already have, starts it, and connects you to a session. It can also host a session for others.
+Each player runs the real game in an emulator on their own PC, Windows or Linux, and players on
+either can play together. A small desktop app, the **panel**, sets everything up: it builds the
+multiplayer version of the game from files you already have, starts it, and connects you to a
+session. It can also host a session for others.
 
 This is an unofficial fan project. It is not affiliated with Nintendo or the B3313 team, and
 it does not contain any ROM.
 
-**[Download the latest release](https://github.com/Anon3213/B3313-Extended-Multiplayer/releases/latest)**,
-unzip it anywhere, and start **`B3313 Extended Multiplayer.exe`**. You'll also need the files
-listed under [What you need](#what-you-need).
+**[Download the latest release](https://github.com/Anon3213/B3313-Extended-Multiplayer/releases/latest)**:
+on Windows, the `windows-x64` zip; unzip it anywhere, and start
+**`B3313 Extended Multiplayer.exe`**. On Linux, the `linux-x64` archive; see
+[On Linux](#on-linux). You'll also need the files listed under [What you need](#what-you-need).
 
 > [!WARNING]
 > **Still experimental.** It has been tested mostly by programs that run two games side by
@@ -22,7 +24,7 @@ listed under [What you need](#what-you-need).
 
 ## What you need
 
-- **Windows 10 or 11.**
+- **Windows 10 or 11, or a 64-bit Linux desktop** (see [On Linux](#on-linux)).
 - **[Parallel Launcher](https://parallel-launcher.ca/)**, which installs the RetroArch
   emulator. Start any game in Parallel Launcher once so that it finishes setting RetroArch up.
   After that, the panel starts the game for you.
@@ -35,11 +37,37 @@ listed under [What you need](#what-you-need).
   Everyone in a session must play the same version. See
   [Versions of B3313](#versions-of-b3313).
 
+## On Linux
+
+Unpack the `linux-x64` archive wherever you will keep it, and run `./install.sh` in its folder.
+It adds **B3313 Extended Multiplayer** to your app menu, and `b3313-panel`, `b3313-bridge` and
+`b3313-server` to `~/.local/bin`. Nothing is copied, so keep the folder where it is, and run
+`./install.sh` again if you move it; `./install.sh --remove` takes it all away again. You can
+also start `./b3313-panel` from the folder without installing anything.
+
+- **Parallel Launcher** has packages for Debian and Ubuntu, for Fedora and other distributions
+  that use RPM, and for Arch (AUR), and a Flatpak on Flathub. The panel finds its RetroArch in
+  any of them. Parallel Launcher runs on x64 PCs only.
+- **Your desktop** can be X11, or Wayland with XWayland, as GNOME and KDE have. On Wayland the
+  panel starts the game as an X11 window through XWayland, because Wayland lets no program read
+  the keys typed into another's window, and the chat is typed in the game that way. Without
+  XWayland the game still plays; chat from the panel's **Play** page instead.
+- **Start the game from the panel** (or `b3313-bridge play`), not from Parallel Launcher. Most
+  distributions let a program read another's memory only if it started it, and the panel has to
+  read the game's. A game the panel started can be joined again after you close and reopen the
+  panel.
+- The panel keeps its settings, the games it builds and your save backups in
+  `~/.local/share/b3313-extended-multiplayer`. It draws with Vulkan, which current graphics
+  drivers have.
+
+Players on Windows and on Linux play together, and either can host.
+
 ## Getting started
 
 ### 1. Set up the game (once per version)
 
-1. Start **`B3313 Extended Multiplayer.exe`** and open the **Play** page.
+1. Start the panel (**`B3313 Extended Multiplayer.exe`**, or **B3313 Extended Multiplayer** in
+   your Linux app menu) and open the **Play** page.
 2. Under **Game**, choose your Super Mario 64 ROM and your B3313 patch.
 
 The panel checks both files, builds the multiplayer ROM and keeps it. Then it tells you which
@@ -107,8 +135,9 @@ Any stars, keys or doors that anyone collects during a session are added to ever
 save, permanently. Because of that:
 
 - The multiplayer game keeps its own save, separate from the one you use to play B3313 alone.
-- The panel copies your save aside each time you join, into
-  `%APPDATA%\B3313 Extended Multiplayer\save-backups`, so you can undo a session.
+- The panel copies your save aside each time you join, into the `save-backups` folder of its
+  own (`%APPDATA%\B3313 Extended Multiplayer` on Windows,
+  `~/.local/share/b3313-extended-multiplayer` on Linux), so you can undo a session.
 
 ### If the connection drops
 
@@ -217,6 +246,7 @@ your PC, open **Show what changes** under **Game** on the **Play** page.
 | Your hotkeys on keys you type with do nothing | Otherwise typing a chat message would trigger them (for example, P pauses and ~ resets). This applies only while typing in the game is on in **Preferences** |
 | RetroArch takes no commands over the network | It would accept them from any PC on your network |
 | RetroArch doesn't save its settings when it closes | So none of these changes reaches your own settings |
+| On a Linux desktop with Wayland, the game opens as an X11 window, through XWayland | Wayland lets no program read the keys typed into another's window. Through XWayland, the panel can read the keys you type the chat with in the game |
 
 If you start the emulator yourself instead, none of this is done, and you should chat from the
 panel or move the emulator's hotkeys off the typing keys first.
@@ -261,6 +291,10 @@ haven't been tried include:
 - **Opening the port automatically over the internet.** Only a router that refuses has been
   tested. Forwarding the port by hand is the fallback (see [HOSTING.md](HOSTING.md)).
 - **Non-US keyboards,** and the AltGr key, for typing in the game's chat.
+- **Linux on a real desktop.** The panel, the bridge and the server have been run on Linux only
+  inside a virtual display on Windows (WSL), where a Linux game and a Windows game shared a
+  session and the Linux player typed in the chat. Wayland, the Flatpak of Parallel Launcher,
+  and the panel's window on a real graphics card have not been tried.
 
 Every game in a session must be the same version of B3313, built by the same version of this
 program. The panel builds the game for you, and warns you if the game that's running is a

@@ -14,10 +14,18 @@ pub fn scaled(pixels: f32) -> Rems {
 /// The rem size in pixels at 100%.
 pub const BASE_REM: f32 = 16.0;
 
-/// Body text. Segoe UI is Windows' own interface font.
+/// Body text. Segoe UI is Windows' own interface font; on Linux, GPUI's name for the desktop's,
+/// which it finds among the usual ones, GNOME's, KDE's and the like.
+#[cfg(windows)]
 pub const FONT: &str = "Segoe UI";
-/// Addresses, numbers that line up, and the log.
+#[cfg(not(windows))]
+pub const FONT: &str = ".SystemUIFont";
+/// Addresses, numbers that line up, and the log: a monospaced font each system has. Where
+/// Linux lacks it, GPUI draws the body's.
+#[cfg(windows)]
 pub const MONO: &str = "Consolas";
+#[cfg(not(windows))]
+pub const MONO: &str = "DejaVu Sans Mono";
 
 /// The color schemes the user can pick from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,7 +47,7 @@ pub enum ThemeName {
 /// Whether the panel is light or dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// As Windows is set, changing when it does.
+    /// As the system is set, changing when it does.
     #[default]
     System,
     Light,
@@ -52,7 +60,10 @@ impl Mode {
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
+            #[cfg(windows)]
             Self::System => "As Windows",
+            #[cfg(not(windows))]
+            Self::System => "As the desktop",
             Self::Light => "Light",
             Self::Dark => "Dark",
         }

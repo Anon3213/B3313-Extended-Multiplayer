@@ -4,6 +4,7 @@
 //! so are the names of servers the player joins, which lead to their owner's IP; paths lose the
 //! user's folder, which names them.
 
+use crate::system::HOME_SHOWN_AS;
 use std::net::{IpAddr, SocketAddr};
 
 /// An IPv4 address's place in text, hidden.
@@ -111,6 +112,7 @@ fn replace_where(
 /// `text` with the user's folder, `home`, shown as `%USERPROFILE%`, however its letters'
 /// case and its slashes are written: Windows takes `c:/users/name` for the same folder, and a
 /// path typed by hand may be written so.
+#[cfg(windows)]
 fn hide_home(text: &str, home: &str) -> String {
     // Each of these keeps a character's length, so places in one are places in the other.
     let plain = |text: &str| text.to_ascii_lowercase().replace('/', "\\");
@@ -119,11 +121,18 @@ fn hide_home(text: &str, home: &str) -> String {
     let mut copied = 0;
     for (start, found) in plain_text.match_indices(&plain_home) {
         hidden.push_str(text.get(copied..start).unwrap_or_default());
-        hidden.push_str("%USERPROFILE%");
+        hidden.push_str(HOME_SHOWN_AS);
         copied = start + found.len();
     }
     hidden.push_str(text.get(copied..).unwrap_or_default());
     hidden
+}
+
+/// `text` with the user's folder, `home`, shown as `~`: as written, as Linux tells folders
+/// apart by their letters' case.
+#[cfg(not(windows))]
+fn hide_home(text: &str, home: &str) -> String {
+    text.replace(home.trim_end_matches('/'), HOME_SHOWN_AS)
 }
 
 /// An address's host and its port, if it ends in one.
@@ -138,7 +147,7 @@ fn split_port(address: &str) -> (&str, Option<u16>) {
 }
 
 /// `text` with every IP address in it hidden, alone or with a port, and the user's folder
-/// (`home`, such as `C:\Users\Name`) shown as `%USERPROFILE%`.
+/// (`home`, such as `C:\Users\Name` or `/home/name`) shown as the system writes it short.
 #[must_use]
 pub fn hide_in_text(text: &str, home: Option<&str>) -> String {
     let text = match home.filter(|home| !home.is_empty()) {
@@ -293,6 +302,18 @@ mod tests {
         assert_eq!(hide_server("gamingpc"), "••••••••");
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn the_users_folder_is_shown_as_linux_writes_it_short() {
+        let text = "could not save /home/name/bans.txt, not /home/Name/x";
+        assert_eq!(
+            hide_in_text(text, Some("/home/name")),
+            "could not save ~/bans.txt, not /home/Name/x"
+        );
+        assert_eq!(hide_in_text(text, None), text);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn the_users_folder_is_named_by_its_variable() {
         let text = r"could not save C:\Users\Name\bans.txt";

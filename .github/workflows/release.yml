@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds the players' zip and the Linux servers, for x64 and ARM64,
-# and attaches them to a draft release for a person to look over and publish.
+# Pushing a tag such as v0.1.0 builds the players' downloads for Windows and Linux, and the Linux
+# servers, for x64 and ARM64, and attaches them to a draft release for a person to look over and
+# publish.
 on:
   push:
     tags: ["v*"]
@@ -35,6 +36,26 @@ jobs:
             --title "B3313 Extended Multiplayer ${GITHUB_REF_NAME#v}" \
             --notes-file notes.md dist/*.zip dist/*.sha256
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # The players' download for Linux, as release.py builds it there: the panel, the bridge and
+  # the server, with the panel's desktop entry, icon and install.sh. Built on the oldest Ubuntu
+  # GitHub has, so they need no C library newer than its, which current distributions all have.
+  linux:
+    needs: windows
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The libraries GPUI draws the panel with.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv sync --locked
+      - run: uv run --no-sync python scripts/release.py
+      - run: gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256
         env:
           GH_TOKEN: ${{ github.token }}
 

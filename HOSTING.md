@@ -65,7 +65,9 @@ and refuses anything else that answers at that address. The password alone can't
 because every player knows it.
 
 - The key is kept in a file called `server.key`. The panel keeps it in
-  `%APPDATA%\B3313 Extended Multiplayer`. `b3313-server` keeps it beside its settings file, or
+  `%APPDATA%\B3313 Extended Multiplayer` on Windows and
+  `~/.local/share/b3313-extended-multiplayer` on Linux. `b3313-server` keeps it beside its
+  settings file, or
   in the folder it was started from; installed as a service on Linux, in
   `/var/lib/b3313-server`. The **Key file** setting, under **Advanced** in **Server settings**,
   chooses another place.
@@ -77,8 +79,9 @@ because every player knows it.
 ## Running a server without the panel
 
 `b3313-server` does everything the panel's hosting does, from a terminal or as a service: the
-same settings, commands, bans, key and invites. The release zip includes `b3313-server.exe`.
-Each release also has Linux versions for a machine players can reach, such as a rented server:
+same settings, commands, bans, key and invites. The players' downloads include it,
+`b3313-server.exe` on Windows and `b3313-server` on Linux. Each release also has Linux versions
+of it alone for a machine players can reach, such as a rented server:
 `b3313-server-v<version>-linux-x64.tar.gz`, and `-linux-arm64.tar.gz` for ARM servers. They are
 built to run on any distribution.
 

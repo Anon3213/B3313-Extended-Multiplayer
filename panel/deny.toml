@@ -17,9 +17,11 @@ ignore = [
     { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile, through GPUI's HTTP client" },
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz, GPUI's text shaping of local fonts" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser, GPUI's reading of installed fonts" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names, Linux D-Bus support not built on Windows" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant, Linux D-Bus support not built on Windows" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, Linux D-Bus support not built on Windows" },
+    # GPUI's talk with the desktop's portals over D-Bus on Linux (file dialogs, light or dark):
+    # local messages, from the user's own session.
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, D-Bus on Linux, local to the session" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, D-Bus on Linux, local to the session" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, D-Bus on Linux, a compile-time macro" },
 ]
 
 [licenses]
@@ -42,6 +44,13 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "cbindgen" },
     # LLVM's fuzzing runtime, linked only into fuzzing builds of an image codec.
     { allow = ["NCSA"], crate = "libfuzzer-sys" },
+    # Windows' font bindings, which font-kit names for Windows; the panel builds font-kit for
+    # Linux alone, so none of it is built anywhere.
+    { allow = ["MPL-2.0"], crate = "dwrote" },
+    # A few lines under GPUI's fonts on Linux (font-kit, dirs), built unchanged into the Linux
+    # panel. MPL-2.0 asks that whoever gets the program be told where its source is, which
+    # THIRD-PARTY-LICENSES.txt says of every crate (scripts/release.py).
+    { allow = ["MPL-2.0"], crate = "option-ext" },
 ]
 
 [bans]

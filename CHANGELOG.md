@@ -9,6 +9,12 @@ those from 0.1.0 to 0.1.4 join each other's servers, as do those from 0.2.0 to 0
 
 It plays with 0.4.1 to 0.4.3: neither the game nor what the programs tell each other changed.
 
+- **Play on Linux.** Each release now has a download for Linux players as well as Windows: the
+  panel, `b3313-bridge` and `b3313-server`, with `install.sh`, which adds the panel to your app
+  menu. Players on Linux and Windows play in the same sessions, and either can host. The panel
+  starts the game in Parallel Launcher's RetroArch, from its packages or its Flatpak; you can
+  type the chat in the game, and on a Wayland desktop the game opens through XWayland so that
+  you can. [README.md](README.md#on-linux) says what else differs.
 - **Smaller arrows on the minimap**, about half the size, so that players a few steps apart
   are separate arrows instead of one blob.
 - **`b3313-server` does everything hosting from the panel does.** `list` now shows names,

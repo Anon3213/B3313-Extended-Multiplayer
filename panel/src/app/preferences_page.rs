@@ -16,6 +16,32 @@ use crate::zoom::Zoom;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 use std::time::Duration;
 
+/// Where the preferences are kept, as the page says it.
+#[cfg(windows)]
+const KEPT_IN: &str = "%APPDATA%\\B3313 Extended Multiplayer\\panel.conf";
+#[cfg(not(windows))]
+const KEPT_IN: &str = "~/.local/share/b3313-extended-multiplayer/panel.conf";
+
+/// What light or dark "as the system" means, as a tip and as the setting's words.
+#[cfg(windows)]
+const AS_SYSTEM: (&str, &str) = (
+    "Light or dark as Windows is set, changing when it does",
+    "As Windows follows the app mode in Windows Settings, Personalization, Colors.",
+);
+#[cfg(not(windows))]
+const AS_SYSTEM: (&str, &str) = (
+    "Light or dark as your desktop is set, changing when it does",
+    "As the desktop follows the light or dark style in its appearance settings.",
+);
+
+/// What the clock is before the user chooses one.
+#[cfg(windows)]
+const UNTIL_CHOSEN: &str =
+    "For times of day in the log and activity lists; until chosen, as Windows writes them.";
+#[cfg(not(windows))]
+const UNTIL_CHOSEN: &str =
+    "For times of day in the log and activity lists; until chosen, as your desktop writes them.";
+
 impl Panel {
     pub(super) fn render_preferences(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
@@ -32,9 +58,10 @@ impl Panel {
         ];
         let body = self.arranged(&theme, ArrangedPage::Preferences, panels, cx);
         let actions = vec![self.arrange_button(ArrangedPage::Preferences, cx)];
-        let subtitle = "How this panel looks and behaves for you. Saved apart from the server's \
-                        settings, in %APPDATA%\\B3313 Extended Multiplayer\\panel.conf"
-            .to_owned();
+        let subtitle = format!(
+            "How this panel looks and behaves for you. Saved apart from the server's settings, \
+             in {KEPT_IN}"
+        );
         page_frame(&theme, "Preferences", subtitle, actions, body)
     }
 
@@ -168,14 +195,14 @@ impl Panel {
         cx.notify();
     }
 
-    /// Light, dark, or as Windows is set.
+    /// Light, dark, or as the system is set.
     fn render_mode_control(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let current = self.preferences.mode;
         let options: Vec<AnyElement> = Mode::ALL
             .into_iter()
             .map(|mode| {
                 let tooltip = match mode {
-                    Mode::System => "Light or dark as Windows is set, changing when it does",
+                    Mode::System => AS_SYSTEM.0,
                     Mode::Light => "Always light",
                     Mode::Dark => "Always dark",
                 };
@@ -188,12 +215,7 @@ impl Panel {
                 )
             })
             .collect();
-        setting_row(
-            theme,
-            "Light or dark",
-            "As Windows follows the app mode in Windows Settings, Personalization, Colors.",
-            options,
-        )
+        setting_row(theme, "Light or dark", AS_SYSTEM.1, options)
     }
 
     /// The sidebar in full, or only its icons.
@@ -363,7 +385,7 @@ impl Panel {
             ),
         ];
         let detail = if self.preferences.clock_24h.is_none() {
-            "For times of day in the log and activity lists; until chosen, as Windows writes them."
+            UNTIL_CHOSEN
         } else {
             "For times of day in the log and activity lists, and in exported logs."
         };

@@ -39,8 +39,8 @@ pub enum What {
         message: String,
         location: Option<String>,
     },
-    /// Windows stopped the panel, as for an access violation in a driver, which Rust cannot
-    /// catch.
+    /// The system stopped the panel, as for an access violation in a driver, which Rust cannot
+    /// catch: Windows, for an exception, or Linux, for a signal.
     Native { thread: String, exception: String },
 }
 
@@ -69,7 +69,8 @@ pub struct Report<'a> {
     pub opened_for: Duration,
     /// The program's version and commit.
     pub build: &'a str,
-    pub windows: Option<&'a str>,
+    /// The system and its version.
+    pub system: Option<&'a str>,
     pub memory: Option<Memory>,
     /// None if the panel was changing it as it crashed.
     pub state: Option<&'a State>,
@@ -100,8 +101,8 @@ impl Report<'_> {
         let _ = writeln!(text, "Build:     {}", self.build);
         let _ = writeln!(
             text,
-            "Windows:   {} ({})",
-            self.windows.unwrap_or("version unknown"),
+            "System:    {} ({})",
+            self.system.unwrap_or("version unknown"),
             std::env::consts::ARCH
         );
         if let Some(memory) = self.memory {
@@ -128,13 +129,7 @@ impl Report<'_> {
         }
         self.panel_state(&mut text);
         heading(&mut text, "Stack trace of the failing thread");
-        let _ = writeln!(
-            text,
-            "{}",
-            self.backtrace
-                .unwrap_or("(none: the thread had no stack left to take one; see the minidump)")
-                .trim_end()
-        );
+        let _ = writeln!(text, "{}", self.backtrace.unwrap_or(NO_TRACE).trim_end());
         heading(&mut text, "Recent activity, oldest first");
         match self.activity {
             Some([]) => text.push_str("(nothing yet)\n"),
@@ -234,7 +229,7 @@ fn describe(text: &mut String, what: &What) {
             }
         }
         What::Native { thread, exception } => {
-            let _ = writeln!(text, "Windows stopped the panel on thread '{thread}':");
+            let _ = writeln!(text, "{STOPPED_BY} stopped the panel on thread '{thread}':");
             let _ = writeln!(text, "    {exception}");
         }
     }
@@ -283,7 +278,42 @@ pub fn trim_backtrace(trace: &str) -> String {
     trimmed
 }
 
+/// What a report says in place of the failing thread's stack trace, where it has none.
+#[cfg(windows)]
+const NO_TRACE: &str = "(none: the thread had no stack left to take one; see the minidump)";
+/// What a report says in place of the failing thread's stack trace, where it has none: a
+/// signal's handler may not take one, as it may have stopped the thread inside the allocator.
+#[cfg(not(windows))]
+const NO_TRACE: &str = "(none: Linux stopped the thread where taking one is not safe)";
+
+/// What stops the panel where Rust cannot catch it, as a report names it.
+#[cfg(windows)]
+pub const STOPPED_BY: &str = "Windows";
+#[cfg(not(windows))]
+pub const STOPPED_BY: &str = "Linux";
+
+/// A signal Linux sent the panel for a fault, in words: its kind, and the address it touched.
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(dead_code, reason = "only Linux sends these")
+)]
+#[must_use]
+pub fn describe_signal(name: &str, address: usize) -> String {
+    let kind = match name {
+        "SIGSEGV" => "a memory access the panel may not make",
+        "SIGBUS" => "memory that could not be read in",
+        "SIGILL" => "an illegal instruction",
+        "SIGFPE" => "an arithmetic fault, such as a division by zero",
+        _ => "a fault",
+    };
+    format!("{kind} ({name}), touching address 0x{address:016X}")
+}
+
 /// An exception Windows raised, in words: its kind, what it touched, and where.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only Windows raises these")
+)]
 #[must_use]
 pub fn describe_exception(code: u32, address: usize, information: &[usize]) -> String {
     let kind = match code {
@@ -445,8 +475,9 @@ fn bytes(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DUMP_WARNING, Report, State, What, activity_line, another, describe_exception, file_stem,
-        for_sharing, stem_time, trim_backtrace, unread,
+        DUMP_WARNING, NO_TRACE, Report, STOPPED_BY, State, What, activity_line, another,
+        describe_exception, describe_signal, file_stem, for_sharing, stem_time, trim_backtrace,
+        unread,
     };
     use crate::preferences::{Passwords, Preferences};
     use crate::system::{LocalTime, Memory};
@@ -476,7 +507,7 @@ mod tests {
             when: WHEN,
             opened_for: Duration::from_secs(761),
             build: "b3313-panel 0.1.0, commit 97f43fe",
-            windows: Some("10.0.26100"),
+            system: Some("10.0.26100"),
             memory: Some(Memory {
                 panel: 142 * 1024 * 1024,
                 available: 10 * 1024 * 1024 * 1024,
@@ -543,13 +574,14 @@ mod tests {
         gathered.backtrace = None;
         gathered.dump = Some(Err("access is denied"));
         let text = gathered.text();
+        let stopped = format!("{STOPPED_BY} stopped the panel on thread '4812'");
         for expected in [
-            "Windows stopped the panel on thread '4812'",
+            stopped.as_str(),
             "a stack overflow",
             "could not be written: access is denied",
             "the panel was changing it as it crashed",
             "the panel was adding to it as it crashed",
-            "the thread had no stack left",
+            NO_TRACE,
             "the server was not running",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
@@ -610,6 +642,16 @@ mod tests {
         assert!(describe_exception(0x1234_5678, 0, &[]).starts_with("an exception (0x12345678)"));
         // An access violation without its details still says what it was.
         assert!(describe_exception(0xC000_0005, 0, &[]).ends_with("at 0x0000000000000000"));
+    }
+
+    #[test]
+    fn a_linux_signal_is_named_with_what_it_touched() {
+        assert_eq!(
+            describe_signal("SIGSEGV", 0x10),
+            "a memory access the panel may not make (SIGSEGV), touching address \
+             0x0000000000000010"
+        );
+        assert!(describe_signal("SIGXCPU", 0).starts_with("a fault (SIGXCPU)"));
     }
 
     #[test]

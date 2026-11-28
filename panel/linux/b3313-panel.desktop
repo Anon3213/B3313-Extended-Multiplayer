@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=B3313 Extended Multiplayer
+GenericName=Multiplayer control panel
+Comment=Join, host and moderate B3313 multiplayer sessions
+Exec=b3313-panel %f
+Icon=b3313-panel
+Terminal=false
+Categories=Game;
+Keywords=B3313;multiplayer;N64;
+StartupWMClass=b3313-panel

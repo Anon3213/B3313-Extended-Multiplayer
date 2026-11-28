@@ -1,13 +1,19 @@
 # Building B3313 Extended Multiplayer
 
-There are two halves: the programs (Rust, built on Windows) and the multiplayer ROM (C and
-assembly, built on Linux or under WSL). Most changes touch only the programs, which carry the
-ROM as a ready-made patch.
+There are two halves: the programs (Rust, built on Windows or Linux) and the multiplayer ROM
+(C and assembly, built on Linux or under WSL). Most changes touch only the programs, which
+carry the ROM as a ready-made patch.
 
 ## The programs
 
 You need Rust (the version in `rust-toolchain.toml`), [uv](https://docs.astral.sh/uv/),
-`cargo-nextest` and `cargo-deny`.
+`cargo-nextest` and `cargo-deny`. On Linux, the panel also needs the libraries GPUI draws with;
+on Debian and Ubuntu:
+
+```bash
+sudo apt-get install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+  libwayland-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev
+```
 
 ```bash
 uv sync
@@ -17,11 +23,19 @@ uv sync
 uv run --no-sync python scripts/check.py
 ```
 
-The second command runs every lint and test, for both Rust workspaces and the scripts. The
-panel is a workspace of its own:
+The second command runs every lint and test, for both Rust workspaces and the scripts, on
+either system. The panel is a workspace of its own:
 
 ```bash
 cargo run --manifest-path panel/Cargo.toml
+```
+
+The bridge's keyboard and mouse on Linux are read through X11; their tests need an X server,
+as under `xvfb-run`:
+
+```bash
+xvfb-run -a cargo nextest run -p b3313-bridge --run-ignored only \
+  -E 'test(keys_pressed_in_the_games_window) | test(the_pointer_over_the_games_window)'
 ```
 
 ## The ROMs
@@ -120,17 +134,20 @@ a release is built from what git has and as its lock files say, then:
 uv run --no-sync python scripts/release.py
 ```
 
-It writes the players' zip and its SHA-256 under `dist/`. Pushing a tag `v<version>` has
-GitHub build the same zip and the Linux servers, for x64 and ARM64, and attach them to a draft
+It writes the players' download for the system it runs on, and its SHA-256, under `dist/`:
+the zip on Windows, and on Linux a `.tar.gz` with the panel's desktop entry, its icon and
+`panel/linux/install.sh`, which adds them to a player's desktop. Pushing a tag `v<version>`
+has GitHub build both, the Linux one on the oldest Ubuntu it has so that it runs on older
+distributions too, and the Linux servers, for x64 and ARM64, and attach them to a draft
 release, whose text is that version's part of the changelog. The Linux servers are linked
 statically with musl, by Rust's own linker, so they run on any distribution; each carries
 `server/linux/`, the systemd service and its installer.
 
 A release is built from the files git has, committed or staged, in a folder of its own,
-`C:\b3313-release` unless `B3313_RELEASE_DIR` names another, with a Rust toolchain and crates
-fetched there the first time. What is released records where it was built, and a path in
-your home folder begins with your name; the script makes no zip if a file in it names that
-folder.
+`C:\b3313-release` or `/var/tmp/b3313-release` unless `B3313_RELEASE_DIR` names another, with
+a Rust toolchain and crates fetched there the first time. What is released records where it
+was built, and a path in your home folder begins with your name; the script makes no archive
+if a file in it names that folder.
 
 ## As is
 

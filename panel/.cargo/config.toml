@@ -1,0 +1,6 @@
+# The panel keeps its file and line tables so that a crash report can say where it failed. On
+# Windows they go in b3313_panel.pdb, beside the program; on Linux they stay in the program,
+# which they would make several times larger, so they are kept compressed there. Rust's own
+# stack traces read them so.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,--compress-debug-sections=zlib"]

@@ -1,4 +1,5 @@
 import struct
+import zlib
 
 from make_icons import (
     GROUP,
@@ -10,6 +11,7 @@ from make_icons import (
     build,
     ico,
     pictures,
+    png,
     render,
     res,
 )
@@ -17,15 +19,54 @@ from make_icons import (
 _PNG = b"\x89PNG\r\n\x1a\n"
 
 
+def _shown(picture: bytes) -> bytes:
+    """What a picture shows: a PNG's header and its rows, decompressed, as one build of zlib
+    compresses them otherwise than another; a bitmap as it is."""
+    if not picture.startswith(_PNG):
+        return picture
+    chunks: dict[bytes, bytes] = {}
+    at = len(_PNG)
+    while at < len(picture):
+        (length,) = struct.unpack_from(">I", picture, at)
+        chunks[picture[at + 4 : at + 8]] = picture[at + 8 : at + 8 + length]
+        at += 12 + length
+    return chunks[b"IHDR"] + zlib.decompress(chunks[b"IDAT"])
+
+
+def _ico_pictures(file: bytes) -> list[bytes]:
+    (count,) = struct.unpack_from("<H", file, 4)
+    entries = (struct.unpack_from("<II", file, 6 + 16 * index + 8) for index in range(count))
+    return [file[start : start + length] for length, start in entries]
+
+
+def _res_pictures(file: bytes) -> list[bytes]:
+    found: list[bytes] = []
+    at = 0
+    while at < len(file):
+        length, _ = struct.unpack_from("<II", file, at)
+        kind = struct.unpack_from("<H", file, at + 10)[0]
+        if kind == 3:
+            found.append(file[at + 32 : at + 32 + length])
+        at += 32 + length + -length % 4
+    return found
+
+
 def test_the_icons_the_programs_are_built_with_are_the_ones_drawn() -> None:
     # The files are built from the drawing and both are committed: a change to the drawing
-    # that was not built would leave the programs with the old icon.
-    for path, data in build().items():
-        assert path.read_bytes() == data, "run scripts/make_icons.py"
+    # that was not built would leave the programs with the old icon. They are compared by what
+    # they show, as zlib's output differs between its builds, Windows' Python's and Linux's.
+    for program, eyes in PROGRAMS.items():
+        drawn = [_shown(data) for _, data in pictures(eyes)]
+        for kind, read in (("ico", _ico_pictures), ("res", _res_pictures)):
+            kept = read((ICONS / f"{program}.{kind}").read_bytes())
+            assert [_shown(picture) for picture in kept] == drawn, "run scripts/make_icons.py"
+    largest = png(render(max(SIZES), PROGRAMS["panel"]))
+    assert _shown((ICONS / "panel.png").read_bytes()) == _shown(largest)
     assert {path.name for path in build()} == {
         f"{program}.{kind}" for program in PROGRAMS for kind in ("ico", "res")
-    }
-    assert ICONS.is_dir()
+    } | {"panel.png"}
+    # The Linux desktop's icon: the largest picture, as a PNG.
+    assert struct.unpack_from(">II", largest, 16) == (max(SIZES), max(SIZES))
 
 
 def test_each_pair_of_eyes_has_its_programs_color_on_a_tile_with_clear_corners() -> None:

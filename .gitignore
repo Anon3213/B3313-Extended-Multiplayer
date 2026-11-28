@@ -10,10 +10,10 @@
 ROM/
 Bee/*
 !Bee/.gitkeep
-# B3313's patches, wherever they were downloaded to. The multiplayer patches the panel carries
-# are this project's own and are the one exception.
+# B3313's patches, wherever they were downloaded to. The multiplayer patches the panel and
+# b3313-bridge carry are this project's own and are the one exception.
 *.bps
-!/panel/assets/*.bps
+!/bridge/assets/*.bps
 
 # Troll Engine is fetched by scripts/engine.py, not kept here: only Multiplayer/ is ours.
 /.engine/

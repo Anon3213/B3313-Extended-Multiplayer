@@ -1,8 +1,27 @@
-//! What the panel asks Windows about the user's settings: the time of day, how they like times
-//! written, and whether they turned on a contrast theme. Elsewhere it falls back to plain
-//! defaults.
+//! What the panel asks the system about the user's settings and the PC: the time of day, how
+//! they like times written, whether they turned on a contrast theme or turned animations off,
+//! memory, and which system it is. Windows is asked through its API; on Linux the C library
+//! gives the time, `/proc` the memory, and the desktop's own settings, GNOME's or KDE's, the
+//! rest, with plain defaults where neither says.
 
 use std::time::Duration;
+
+/// How the user's folder is shown where it is hidden, as streamer mode and crash reports do:
+/// as the system's own shorthand for it.
+#[cfg(windows)]
+pub const HOME_SHOWN_AS: &str = "%USERPROFILE%";
+#[cfg(not(windows))]
+pub const HOME_SHOWN_AS: &str = "~";
+
+/// The user's folder, which streamer mode and crash reports hide.
+#[must_use]
+pub fn home_folder() -> Option<String> {
+    #[cfg(windows)]
+    let variable = "USERPROFILE";
+    #[cfg(not(windows))]
+    let variable = "HOME";
+    std::env::var(variable).ok().filter(|home| !home.is_empty())
+}
 
 /// Seconds in a day.
 const DAY: u64 = 24 * 60 * 60;
@@ -16,12 +35,13 @@ pub fn local_time_of_day() -> Duration {
     }
     #[cfg(not(windows))]
     {
-        // Without the time zone, UTC.
         let since_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        Duration::from_secs(since_epoch.as_secs() % DAY)
-            + Duration::from_nanos(u64::from(since_epoch.subsec_nanos()))
+        let now = local_now();
+        Duration::from_secs(
+            u64::from(now.hour) * 3600 + u64::from(now.minute) * 60 + u64::from(now.second),
+        ) + Duration::from_nanos(u64::from(since_epoch.subsec_nanos()))
     }
 }
 
@@ -48,7 +68,11 @@ pub fn prefers_24_hour() -> bool {
     {
         windows_prefers_24_hour().unwrap_or(false)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::prefers_24_hour().unwrap_or(true)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         true
     }
@@ -69,14 +93,18 @@ fn windows_prefers_24_hour() -> Option<bool> {
     Some(text.contains('H'))
 }
 
-/// Whether one of Windows' contrast themes is on, which the panel then follows.
+/// Whether a contrast theme is on, Windows' or the desktop's, which the panel then follows.
 #[must_use]
 pub fn high_contrast_on() -> bool {
     #[cfg(windows)]
     {
         windows_high_contrast_on()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::high_contrast_on()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         false
     }
@@ -108,18 +136,30 @@ fn windows_high_contrast_on() -> bool {
     read.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 
-/// Whether Windows' "Animation effects" (Settings, Accessibility, Visual effects) is on. The
-/// panel's own motion follows it: off, everything changes at once.
+/// Whether the system's animations are on: Windows' "Animation effects" (Settings,
+/// Accessibility, Visual effects), or the desktop's. The panel's own motion follows it: off,
+/// everything changes at once.
 #[must_use]
 pub fn animations_on() -> bool {
     #[cfg(windows)]
     {
         windows_animations_on()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::animations_on()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         true
     }
+}
+
+/// Asks the system now what `animations_on` would later, where asking takes a while, so the
+/// first animation does not wait on it.
+pub fn look_ahead() {
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(linux::animations_on);
 }
 
 #[cfg(windows)]
@@ -154,7 +194,7 @@ pub struct LocalTime {
     pub second: u16,
 }
 
-/// The local date and time; elsewhere than Windows, UTC.
+/// The local date and time; UTC where the system will not say.
 #[must_use]
 pub fn local_now() -> LocalTime {
     #[cfg(windows)]
@@ -176,6 +216,10 @@ pub fn local_now() -> LocalTime {
         let since_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        if let Some(local) = linux::local(since_epoch.as_secs()) {
+            return local;
+        }
         utc_from_unix(since_epoch.as_secs())
     }
 }
@@ -219,14 +263,18 @@ pub struct Memory {
     pub total: u64,
 }
 
-/// The panel's and the PC's memory, where Windows tells it.
+/// The panel's and the PC's memory, where the system tells it.
 #[must_use]
 pub fn memory() -> Option<Memory> {
     #[cfg(windows)]
     {
         windows_memory()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::memory()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         None
     }
@@ -263,9 +311,10 @@ fn windows_memory() -> Option<Memory> {
     })
 }
 
-/// Windows' release and build, as `Windows 11 24H2, build 26100.4351`.
+/// The system and its version, for a crash report: as `Windows 11 24H2, build 26100.4351`, or
+/// `Ubuntu 24.04 LTS, Linux 6.8.0, on Wayland`.
 #[must_use]
-pub fn windows_version() -> Option<String> {
+pub fn system_version() -> Option<String> {
     #[cfg(windows)]
     {
         // Read from the registry: the version functions report Windows 8 to a program whose
@@ -278,7 +327,11 @@ pub fn windows_version() -> Option<String> {
         let release = windows_current_version("DisplayVersion");
         Some(describe_windows(build, revision, release.as_deref()))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::version()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         None
     }
@@ -350,6 +403,183 @@ fn windows_current_version(name: &str) -> Option<String> {
     read.is_ok().then(|| number.to_string())
 }
 
+/// What Linux and its desktop say. GNOME keeps its settings in dconf, which `gsettings` reads;
+/// KDE in `kdeglobals`, a plain file.
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::{LocalTime, Memory};
+    use std::mem::MaybeUninit;
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+
+    /// A GNOME setting, as `gsettings` prints it (a string in single quotes), if GNOME's
+    /// settings are there and have it.
+    fn gnome_setting(schema: &str, key: &str) -> Option<String> {
+        let output = Command::new("gsettings")
+            .args(["get", schema, key])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())?;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    /// A KDE setting from `kdeglobals`, under `[group]`, if it is there.
+    fn kde_setting(group: &str, key: &str) -> Option<String> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|folder| !folder.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config"))
+            })?;
+        let text = std::fs::read_to_string(config.join("kdeglobals")).ok()?;
+        setting_in(&text, group, key)
+    }
+
+    /// The value of `key` under `[group]` in an INI file's `text`.
+    pub(super) fn setting_in(text: &str, group: &str, key: &str) -> Option<String> {
+        let heading = format!("[{group}]");
+        let mut in_group = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_group = line == heading;
+            } else if in_group
+                && let Some((name, value)) = line.split_once('=')
+                && name.trim() == key
+            {
+                return Some(value.trim().to_owned());
+            }
+        }
+        None
+    }
+
+    /// Whether GNOME's high contrast is on, or the GTK theme is a contrast theme.
+    pub fn high_contrast_on() -> bool {
+        let theme = std::env::var("GTK_THEME").unwrap_or_default();
+        theme.to_ascii_lowercase().contains("highcontrast")
+            || gnome_setting("org.gnome.desktop.a11y.interface", "high-contrast").as_deref()
+                == Some("true")
+    }
+
+    /// Whether the desktop animates: GNOME's "Animations" switch, or KDE's animation speed,
+    /// which is 0 for none. Read once, as the panel asks before each animation.
+    pub fn animations_on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let gnome = gnome_setting("org.gnome.desktop.interface", "enable-animations");
+            let kde = kde_setting("KDE", "AnimationDurationFactor");
+            gnome.as_deref() != Some("false")
+                && kde.is_none_or(|factor| factor.parse::<f64>().is_ok_and(|factor| factor > 0.0))
+        })
+    }
+
+    /// Whether the user writes times with a 24-hour clock: GNOME's clock setting, or else the
+    /// time format of the region the user set (`LC_TIME`), where `%I`, `%l` and `%r` are the
+    /// 12-hour clock's.
+    pub fn prefers_24_hour() -> Option<bool> {
+        match gnome_setting("org.gnome.desktop.interface", "clock-format").as_deref() {
+            Some("'24h'") => return Some(true),
+            Some("'12h'") => return Some(false),
+            _ => {}
+        }
+        let format = time_format()?;
+        Some(
+            !["%I", "%l", "%r"]
+                .iter()
+                .any(|twelve| format.contains(twelve)),
+        )
+    }
+
+    /// The time format of the user's region, as `strftime` writes it.
+    fn time_format() -> Option<String> {
+        // SAFETY: the locale's name is a valid C string, empty for the user's own; a locale
+        // made here is freed below, and none is made on failure, which returns null.
+        let locale =
+            unsafe { libc::newlocale(libc::LC_TIME_MASK, c"".as_ptr(), std::ptr::null_mut()) };
+        if locale.is_null() {
+            return None;
+        }
+        // SAFETY: `locale` is valid until freed below; the text returned belongs to it.
+        let text = unsafe { libc::nl_langinfo_l(libc::T_FMT, locale) };
+        let format = (!text.is_null()).then(|| {
+            // SAFETY: nl_langinfo_l returns a string ending in zero, valid while the locale is.
+            unsafe { std::ffi::CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        // SAFETY: `locale` came from newlocale and is freed once, after its last use.
+        unsafe { libc::freelocale(locale) };
+        format
+    }
+
+    /// The local date and time `seconds` after 1970 began, by the C library's time zone.
+    pub fn local(seconds: u64) -> Option<LocalTime> {
+        let seconds = seconds.try_into().ok()?;
+        let mut fields = MaybeUninit::<libc::tm>::uninit();
+        // SAFETY: both pointers are valid for the call, which writes only `fields`; this is the
+        // thread-safe form, which keeps no state of its own.
+        let filled = unsafe { libc::localtime_r(&raw const seconds, fields.as_mut_ptr()) };
+        if filled.is_null() {
+            return None;
+        }
+        // SAFETY: localtime_r succeeded, so it filled every field.
+        let fields = unsafe { fields.assume_init() };
+        let part = |value: libc::c_int| u16::try_from(value).ok();
+        Some(LocalTime {
+            year: part(fields.tm_year.checked_add(1900)?)?,
+            month: part(fields.tm_mon.checked_add(1)?)?,
+            day: part(fields.tm_mday)?,
+            hour: part(fields.tm_hour)?,
+            minute: part(fields.tm_min)?,
+            second: part(fields.tm_sec.min(59))?,
+        })
+    }
+
+    /// The panel's memory, from `/proc/self/status`, and the PC's, from `/proc/meminfo`, which
+    /// both give kilobytes.
+    pub fn memory() -> Option<Memory> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kilobytes = |text: &str, key: &str| -> Option<u64> {
+            let line = text.lines().find(|line| line.starts_with(key))?;
+            line.get(key.len()..)?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()?
+                .checked_mul(1024)
+        };
+        Some(Memory {
+            panel: kilobytes(&status, "VmRSS:")?,
+            // What could be had without swapping, from Linux 3.14 on; before, as under WSL 1,
+            // only what is free.
+            available: kilobytes(&meminfo, "MemAvailable:")
+                .or_else(|| kilobytes(&meminfo, "MemFree:"))?,
+            total: kilobytes(&meminfo, "MemTotal:")?,
+        })
+    }
+
+    /// The distribution, the kernel and the kind of desktop session, as `Ubuntu 24.04 LTS,
+    /// Linux 6.8.0, on Wayland`.
+    pub fn version() -> Option<String> {
+        let release = std::fs::read_to_string("/etc/os-release")
+            .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+            .unwrap_or_default();
+        let name = release
+            .lines()
+            .find_map(|line| line.strip_prefix("PRETTY_NAME="))
+            .map_or("Linux", |name| name.trim_matches('"'));
+        let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+        let session = match std::env::var("XDG_SESSION_TYPE").as_deref() {
+            Ok("wayland") => ", on Wayland",
+            Ok("x11") => ", on X11",
+            _ => "",
+        };
+        Some(format!("{name}, Linux {}{session}", kernel.trim()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LocalTime, describe_windows, local_time_of_day, utc_from_unix, wrap_to_day};
@@ -390,6 +620,44 @@ mod tests {
         assert_eq!(
             wrap_to_day(Duration::from_secs(25 * 3600 + 5)),
             Duration::from_secs(3600 + 5)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kde_setting_is_found_under_its_group_only() {
+        let text = "[General]\nAnimationDurationFactor=1\n\n[KDE]\nAnimationDurationFactor = 0\n";
+        let setting = |group, key| super::linux::setting_in(text, group, key);
+        assert_eq!(
+            setting("KDE", "AnimationDurationFactor").as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            setting("General", "AnimationDurationFactor").as_deref(),
+            Some("1")
+        );
+        assert_eq!(setting("KDE", "ColorScheme"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_says_the_local_time_and_its_memory() {
+        let now = super::local_now();
+        assert!(
+            (1..=12).contains(&now.month) && (1..=31).contains(&now.day),
+            "{now:?}"
+        );
+        let memory = super::memory();
+        assert!(
+            memory.is_some_and(|memory| memory.panel > 0 && memory.available <= memory.total),
+            "{memory:?}"
+        );
+        let version = super::system_version();
+        assert!(
+            version
+                .as_deref()
+                .is_some_and(|version| version.contains("Linux")),
+            "{version:?}"
         );
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Draw the programs' icons and pack them for Windows.
+"""Draw the programs' icons and pack them for Windows and Linux.
 
-Usage: make_icons.py                  write icons/<program>.ico and icons/<program>.res
+Usage: make_icons.py                  write icons/<program>.ico, icons/<program>.res and
+                                      icons/panel.png
        make_icons.py --preview FILE   draw every icon into one PNG, to look at
 
 The icon is two pairs of eyes in the dark, a pair to a player: the panel's in two colors, the
@@ -11,7 +12,9 @@ drawn here, from the shapes below, and not kept as a picture.
 A .ico is what Explorer and a shortcut show. A .res is the same pictures as the linker takes
 them: each program's build script hands its own to the linker, which is all it takes to give a
 program an icon, with no resource compiler and no crate. The panel's window takes its icon
-from the program's too. Run this after changing the drawing and commit what it writes.
+from the program's too. On Linux a program has no icon of its own: the panel's desktop entry
+names panel.png, its largest picture, which its installer puts among the desktop's icons. Run
+this after changing the drawing and commit what it writes.
 """
 
 import math
@@ -201,6 +204,7 @@ def build() -> dict[Path, bytes]:
         images = pictures(eyes)
         files[ICONS / f"{program}.ico"] = ico(images)
         files[ICONS / f"{program}.res"] = res(images)
+    files[ICONS / "panel.png"] = png(render(max(SIZES), PROGRAMS["panel"]))
     return files
 
 

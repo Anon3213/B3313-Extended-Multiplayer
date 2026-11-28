@@ -423,7 +423,7 @@ impl Panel {
             ban_order: preferences.ban_order,
             hour24: preferences.uses_24_hour(),
             high_contrast: system::high_contrast_on(),
-            home: std::env::var("USERPROFILE").ok(),
+            home: system::home_folder(),
             sidebar_drag: None,
             column_drag: None,
             sidebar_slide: None,

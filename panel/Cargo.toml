@@ -20,6 +20,18 @@ gpui = { version = "=0.2.2", default-features = false, features = ["windows-mani
 # The window handle GPUI exposes, to flash the taskbar button (src/alert.rs).
 raw-window-handle = "0.6"
 
+# GPUI's windows on Linux: on Wayland, and on X11, where a game under XWayland is too.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
+# The versions GPUI and the bridge already use, so these add no crates: the local time, the
+# clock's format (src/system.rs) and a native crash's report (src/crash/linux.rs); and asking
+# the window manager to mark the window as wanting attention (src/alert.rs).
+# libc 0.2.190 took away Linux's ENOATTR, which the xattr 0.2 under GPUI's HTTP client
+# (zed-async-tar) still names, so nothing later builds the panel on Linux: free this when GPUI
+# moves on.
+libc = "=0.2.189"
+x11rb = "0.13.2"
+
 # The versions GPUI already uses, so these add no crates: the taskbar flash (src/alert.rs), the
 # time of day, time format, contrast theme, memory and Windows version (src/system.rs), and the
 # minidump of a crash (src/crash/native.rs).

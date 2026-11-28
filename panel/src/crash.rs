@@ -1,11 +1,16 @@
 //! Crash reports. A release build has no console, so a crash would otherwise leave nothing
-//! behind. When the panel panics, or Windows stops it, a report of what failed, where, and what
-//! the panel was doing goes in `%APPDATA%\B3313 Extended Multiplayer\crashes`, with a minidump for what
-//! Windows stopped; the panel offers it on its next start.
+//! behind. When the panel panics, or the system stops it, a report of what failed, where, and
+//! what the panel was doing goes in the `crashes` folder of the panel's own (`files::folder`),
+//! with a minidump for what Windows stopped; the panel offers it on its next start.
 //!
 //! The panel tells this module what it is doing as it goes (`note`, `update_state`), as a crash
 //! leaves no way to ask it then.
 
+// Crashes Rust cannot catch: Windows' exceptions, Linux's signals. One name for both, so the
+// code here calls them alike.
+#[cfg(target_os = "linux")]
+#[path = "crash/linux.rs"]
+mod native;
 #[cfg(windows)]
 mod native;
 mod report;
@@ -33,6 +38,7 @@ const REPORTS_KEPT: usize = 20;
 const TEST_VARIABLE: &str = "B3313_PANEL_CRASH_TEST";
 
 /// Put beside the reports, saying which files are safe to share.
+#[cfg(windows)]
 const README: &str = "Crash reports from the B3313 Extended Multiplayer control panel.\r\n\r\n\
     crash-*.txt  A report of what failed, where, and what the panel was doing. IP addresses,\r\n\
     \x20            server names and your user folder are hidden, paths give only file names,\r\n\
@@ -43,6 +49,15 @@ const README: &str = "Crash reports from the B3313 Extended Multiplayer control 
     \x20            and passwords. Share it only with someone you trust. Open it in WinDbg or\r\n\
     \x20            Visual Studio with b3313_panel.pdb beside b3313_panel.exe.\r\n\r\n\
     The panel keeps the newest 20 reports. Any of these files can be deleted.\r\n";
+/// Put beside the reports, saying which files are safe to share. Linux keeps no minidump; a
+/// core dump, where the system is set to keep one, is the system's own.
+#[cfg(not(windows))]
+const README: &str = "Crash reports from the B3313 Extended Multiplayer control panel.\n\n\
+    crash-*.txt  A report of what failed, where, and what the panel was doing. IP addresses,\n\
+    \x20            server names and your user folder are hidden, paths give only file names,\n\
+    \x20            and passwords, players' names and what was said in the chat are left out,\n\
+    \x20            so it can be shared, as in a bug report.\n\n\
+    The panel keeps the newest 20 reports. Any of these files can be deleted.\n";
 
 static OPENED: OnceLock<Instant> = OnceLock::new();
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
@@ -74,7 +89,7 @@ pub fn install() {
         // The default hook prints it too, to the console a debug build has.
         previous(info);
     }));
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     native::install();
 }
 
@@ -212,8 +227,7 @@ fn save(
     };
     let servers = try_lock(&STATE).map_or_default(|state| state.servers.clone());
     let text = privacy::hide_servers(&text, servers.iter().map(String::as_str));
-    let home = std::env::var("USERPROFILE").ok();
-    let text = privacy::hide_in_text(&text, home.as_deref());
+    let text = privacy::hide_in_text(&text, system::home_folder().as_deref());
     if let Some(folder) = path.parent() {
         let _ = fs::create_dir_all(folder);
         let readme = folder.join("README.txt");
@@ -238,7 +252,7 @@ fn gather(what: &What, backtrace: Option<&str>, dump: Option<Result<&str, &str>>
     let state = try_lock(&STATE);
     let activity = try_lock(&ACTIVITY).map(|activity| activity.iter().cloned().collect::<Vec<_>>());
     let preferences = preferences::path().and_then(|path| fs::read_to_string(path).ok());
-    let windows = system::windows_version();
+    let system = system::system_version();
     let commit = env!("B3313_PANEL_COMMIT");
     let build = format!(
         "b3313-panel {}, commit {}, {} build",
@@ -255,7 +269,7 @@ fn gather(what: &What, backtrace: Option<&str>, dump: Option<Result<&str, &str>>
         when: system::local_now(),
         opened_for: OPENED.get().map_or_default(Instant::elapsed),
         build: &build,
-        windows: windows.as_deref(),
+        system: system.as_deref(),
         memory: system::memory(),
         state: state.as_deref(),
         backtrace,
@@ -316,20 +330,20 @@ impl Test {
                     .name("crash test".to_owned())
                     .spawn(|| panic!("a crash test, on a thread of its own"));
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Self::Native => native::raise_access_violation(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Self::Overflow => {
                 std::hint::black_box(overflow(0));
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             Self::Native | Self::Overflow => {}
         }
     }
 }
 
 /// Calls itself until the stack runs out; each call keeps a block of stack for itself.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[expect(unconditional_recursion, reason = "running out of stack is the point")]
 fn overflow(depth: u64) -> u64 {
     let block = std::hint::black_box([depth; 512]);

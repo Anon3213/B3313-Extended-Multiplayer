@@ -46,6 +46,8 @@ use zoom::Zoom;
 /// The panel's version, as its release is named: the sidebar and the Preferences page show
 /// it, and a crash report names it.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The name a desktop knows the panel's windows by.
+const APP_ID: &str = "b3313-panel";
 /// Where the project is kept, which the Preferences page opens.
 const PROJECT_PAGE: &str = "https://github.com/Anon3213/B3313-Extended-Multiplayer";
 
@@ -83,6 +85,7 @@ fn starting_bounds(saved: Option<WindowPlacement>, zoom: Zoom, cx: &App) -> Wind
 
 fn main() {
     crash::install();
+    system::look_ahead();
     // Preferences that cannot be read are left alone: the panel runs with the usual ones,
     // says so, and saves none over them.
     let (preferences, unread) = match preferences::path().map(|path| Preferences::load(&path)) {
@@ -127,6 +130,9 @@ fn main() {
                 ..TitlebarOptions::default()
             }),
             window_min_size: Some(size(px(960.), px(600.))),
+            // Wayland's app ID and X11's window class, by which a Linux desktop finds the
+            // panel's launcher and icon (`linux/b3313-panel.desktop`).
+            app_id: Some(APP_ID.to_owned()),
             ..WindowOptions::default()
         };
         let opened = cx.open_window(options, |window, cx| {
