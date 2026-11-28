@@ -22,7 +22,7 @@ use settings::{Loaded, Source};
 use signals::{RELOAD, STOP};
 use std::error::Error;
 use std::io::IsTerminal as _;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
@@ -129,16 +129,18 @@ fn restart(shared: &Shared) {
     }
 }
 
+/// The bans in force that no ban file keeps, which a ban file named after a restart takes in.
+fn unkept_bans(shared: &Shared) -> Vec<IpAddr> {
+    let bans = lock(&shared.bans);
+    if bans.path().is_none() {
+        bans.bans().to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
 fn prepare_restart(shared: &Shared) -> Result<String, String> {
-    let unkept = {
-        let bans = lock(&shared.bans);
-        if bans.path().is_none() {
-            bans.bans().to_vec()
-        } else {
-            Vec::new()
-        }
-    };
-    let mut loaded = shared.source.load(&unkept)?;
+    let mut loaded = shared.source.load(&unkept_bans(shared))?;
     let mut said = vec![
         "Restarting with the settings read again; players' games join again by themselves."
             .to_owned(),
@@ -190,9 +192,15 @@ fn ask_router(shared: &Shared, open_port: bool) {
 }
 
 /// Takes the settings a restart read: the log, the bans, the key and where invites lead.
-fn apply_restart(shared: &Shared, loaded: Loaded) -> Config {
+fn apply_restart(shared: &Shared, mut loaded: Loaded) -> Config {
     if let Err(why) = lock(&shared.out).configure(&loaded.config.standalone) {
         lock(&shared.out).note(Kind::Problem, &why);
+    }
+    // Opened again now, not kept from when the restart was asked for: a ban or unban the
+    // console gave just before it was carried out since, and the list read then lacks it.
+    match settings::open_bans(&mut loaded.config, &unkept_bans(shared)) {
+        Ok(bans) => loaded.bans = bans,
+        Err(why) => lock(&shared.out).note(Kind::Problem, &why),
     }
     *lock(&shared.bans) = loaded.bans;
     let standalone = &loaded.config.standalone;

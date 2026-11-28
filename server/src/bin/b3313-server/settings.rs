@@ -16,6 +16,16 @@ pub struct Source {
     pub address: Option<SocketAddr>,
 }
 
+/// Opens the ban list `config` names, joined by `unkept`, and puts its bans in `config`.
+pub fn open_bans(config: &mut Config, unkept: &[IpAddr]) -> Result<BanList, String> {
+    let bans = match &config.ban_file {
+        Some(path) => BanList::open(path.clone(), unkept)?,
+        None => BanList::new(None, unkept.to_vec()),
+    };
+    config.bans = bans.bans().to_vec();
+    Ok(bans)
+}
+
 /// The settings read, with what they name opened.
 pub struct Loaded {
     /// With its bans and key filled in.
@@ -57,11 +67,7 @@ impl Source {
     /// from now on.
     pub fn load(&self, unkept: &[IpAddr]) -> Result<Loaded, String> {
         let mut config = self.read()?;
-        let bans = match &config.ban_file {
-            Some(path) => BanList::open(path.clone(), unkept)?,
-            None => BanList::new(None, unkept.to_vec()),
-        };
-        config.bans = bans.bans().to_vec();
+        let bans = open_bans(&mut config, unkept)?;
         let key_file = self.key_file(&config);
         config.key = Some(load_or_create(&key_file)?);
         Ok(Loaded {
