@@ -2,7 +2,8 @@
 //!
 //! Each state is timed by the sender's sequence number, one per `TICK_INTERVAL`, like the bridge's
 //! interpolation, so delays on the way do not inflate speeds. Only moves within one level and area
-//! count; a change of either is a warp, not movement.
+//! count; a change of either is a warp, not movement. Coming back to a place is measured from
+//! the player's last state there, so that a step through another area is no way past the jumps.
 //!
 //! The limits are guesses kept generous rather than measurements: speeds above `flag_speed` are
 //! only logged, and the one thing refused is jumping more often than `jumps_per_minute`. Refusing a
@@ -63,10 +64,16 @@ impl fmt::Display for MovementReport {
     }
 }
 
+/// How many places a player's last state in each is kept for: enough to go back and forth
+/// between a few areas, and few enough that a stream of made-up places keeps nothing much.
+const PLACES_KEPT: usize = 8;
+
 #[derive(Clone, Debug, Default)]
 pub struct Movement {
-    /// The last state passed on, which the next is measured from.
-    last: Option<(u32, Whereabouts)>,
+    /// The last state passed on in each of the places the player was in last, the latest
+    /// last. The next state in a place is measured from the one kept for it, so that a step
+    /// through another area does not reset it.
+    places: VecDeque<(u32, Whereabouts)>,
     /// When recent jumps were allowed.
     jumps: VecDeque<Instant>,
     flags: LogLimit,
@@ -82,16 +89,25 @@ impl Movement {
         now: Instant,
         limits: &Config,
     ) -> Verdict {
-        let measured = self.last.and_then(|(last_sequence, before)| {
-            let distance = before.distance_to(&here).filter(|d| d.is_finite())?;
+        // No game is anywhere so, and nothing could be measured from it.
+        if !here.position.iter().all(|value| value.is_finite()) {
+            self.report.refused += 1;
+            return Verdict::Refused {
+                distance: f32::INFINITY,
+            };
+        }
+        // Measured from the last state there: `distance_to` gives none for another place.
+        let measured = self.places.iter().find_map(|&(last_sequence, before)| {
+            let distance = before.distance_to(&here)?;
             let intervals = sequence.wrapping_sub(last_sequence).max(1);
             let intervals = f32::from(u16::try_from(intervals).unwrap_or(u16::MAX));
             let seconds = TICK_INTERVAL.as_secs_f32() * intervals;
             Some((distance, distance / seconds))
         });
-        // The first state, or one in another level or area, sets where the next is measured from.
+        // The first state in a place, as after a warp to one not kept, sets where the next
+        // there is measured from.
         let Some((distance, speed)) = measured else {
-            self.last = Some((sequence, here));
+            self.pass(sequence, here);
             return Verdict::Normal;
         };
         if distance > limits.jump_distance {
@@ -110,16 +126,27 @@ impl Movement {
             self.jumps.push_back(now);
             self.report.jumps += 1;
             self.report.longest_jump = self.report.longest_jump.max(distance);
-            self.last = Some((sequence, here));
+            self.pass(sequence, here);
             return Verdict::Normal;
         }
-        self.last = Some((sequence, here));
+        self.pass(sequence, here);
         self.report.fastest = self.report.fastest.max(speed);
         if speed > limits.flag_speed {
             self.report.unusual += 1;
             return Verdict::Unusual { speed };
         }
         Verdict::Normal
+    }
+
+    /// Keeps a state passed on as the last in its place.
+    fn pass(&mut self, sequence: u32, here: Whereabouts) {
+        let place = (here.level, here.area);
+        self.places
+            .retain(|(_, before)| (before.level, before.area) != place);
+        if self.places.len() >= PLACES_KEPT {
+            self.places.pop_front();
+        }
+        self.places.push_back((sequence, here));
     }
 
     /// Whether a flag may be logged now; at most one per `LOG_INTERVAL`.
@@ -219,6 +246,29 @@ mod tests {
         let walked = movement.check(3, at(50_033.0, 2), now, &limits);
         assert_eq!(walked, Verdict::Normal);
         assert_eq!(movement.take_report().jumps, 0);
+    }
+
+    /// A step through another area does not reset where a player is measured from: back where
+    /// they were, a jump there is a jump.
+    #[test]
+    fn a_jump_by_way_of_another_area_still_counts() {
+        let (limits, now) = (Config::default(), Instant::now());
+        let mut movement = Movement::default();
+        movement.check(1, at(0.0, 1), now, &limits);
+        movement.check(2, at(0.0, 2), now, &limits);
+        movement.check(3, at(50_000.0, 1), now, &limits);
+        assert_eq!(movement.take_report().jumps, 1);
+    }
+
+    #[test]
+    fn a_position_no_game_could_have_is_refused() {
+        let (limits, now) = (Config::default(), Instant::now());
+        let mut movement = Movement::default();
+        movement.check(1, at(0.0, 1), now, &limits);
+        let verdict = movement.check(2, at(f32::NAN, 1), now, &limits);
+        assert!(matches!(verdict, Verdict::Refused { .. }), "{verdict:?}");
+        let first = Movement::default().check(1, at(f32::INFINITY, 2), now, &limits);
+        assert!(matches!(first, Verdict::Refused { .. }), "{first:?}");
     }
 
     #[test]
