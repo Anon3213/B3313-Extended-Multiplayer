@@ -250,9 +250,10 @@ impl Objects {
             .states
             .iter()
             .filter(|&(&id, _)| area.owner_of(id) != Some(player))
-            // Nor its own last state of one it has handed over: its game would follow that
-            // until the new owner's first.
-            .filter(|&(_, stored)| stored.update.owner != player)
+            // Nor its own last state of one it has handed over to another: its game would follow
+            // that until the new owner's first. One nobody runs now is sent, as to a player who
+            // took the number of one who left.
+            .filter(|&(&id, stored)| stored.update.owner != player || area.owner_of(id).is_none())
             .filter_map(|(&id, stored)| {
                 let seen = sent.versions.get(&id).copied().unwrap_or(0);
                 (seen < stored.version).then_some((seen, stored.version, stored.update))
