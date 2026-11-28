@@ -10,9 +10,11 @@ use crate::emulator;
 use crate::icons::IconName;
 use crate::join::Request;
 use crate::page_layout::ArrangedPage;
+use crate::preferences::server_parts;
 use crate::theme::{Theme, scaled};
 use crate::widgets::{Button, OneLine as _, Tone, card, card_header, dot, switch};
 use b3313_bridge::bots;
+use b3313_protocol::secure::{PublicKey, join_code};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*};
 use std::time::{Duration, Instant};
 
@@ -50,6 +52,15 @@ impl BotGames {
     /// Keeps the player's request as they join, for bot games to join the same session.
     pub(super) fn joining(&mut self, request: &Request) {
         self.joined_with = Some(request.clone());
+    }
+
+    /// Has bot games join the player's server by its key, once the player's join learned it,
+    /// so that they join this server and no other at its address, as the player did.
+    pub(super) fn server_key(&mut self, key: &PublicKey) {
+        if let Some(request) = &mut self.joined_with {
+            let place = server_parts(&request.server).0.to_owned();
+            request.server = join_code(&place, key);
+        }
     }
 
     /// Closes every bot game, as the player's session ends, and starts none until the player

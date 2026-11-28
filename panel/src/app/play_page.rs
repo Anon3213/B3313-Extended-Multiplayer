@@ -453,6 +453,7 @@ impl Panel {
             Notice::GameStarted(_) => self.note_game_started(),
             Notice::Event(Event::Joined(player)) => self.note_joined(player),
             Notice::Event(Event::Server(key)) => {
+                self.play.bots.server_key(&key);
                 // Joined by its address alone: kept with the key it has, so that the next
                 // join there is to this server or to none.
                 let joined = self.play.server.clone();
