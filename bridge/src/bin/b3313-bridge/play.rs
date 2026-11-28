@@ -207,12 +207,11 @@ pub fn play(server: Option<String>, flags: &Flags, stop: &AtomicBool) -> Result<
         }
     };
     // The panel's saved passwords are of the server they were saved with.
-    let kept = saved
-        .last_server
-        .as_ref()
-        .filter(|last| last.address == server);
-    let server = match std::env::var("B3313_SERVER_KEY") {
-        Ok(key) if !server.contains('#') => format!("{server}#{}", key.trim()),
+    let kept = saved.last_server.as_ref().filter(|last| last.is(&server));
+    let server = match (std::env::var("B3313_SERVER_KEY"), kept) {
+        (Ok(key), _) if !server.contains('#') => format!("{server}#{}", key.trim()),
+        // The key the panel kept from joining it, so that it is that server which is joined.
+        (_, Some(last)) if !server.contains('#') => last.address.clone(),
         _ => server,
     };
     let mut request = player_request(flags, &saved, server)?;

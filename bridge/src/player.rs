@@ -9,6 +9,7 @@ use crate::typing::{
     chat_lines, chat_seconds,
 };
 use b3313_protocol::Outfit;
+use b3313_protocol::secure::split_join_code;
 use std::path::PathBuf;
 
 /// The server the player joined last, as the panel lists it first among its recent ones.
@@ -19,6 +20,19 @@ pub struct LastServer {
     /// Kept only if the player let the panel remember them.
     pub password: Option<String>,
     pub host_password: Option<String>,
+}
+
+impl LastServer {
+    /// Whether `server`, an address or a join code, is this server: at the same address, and
+    /// with the same key where both name one. The panel saves a join code once it knows the
+    /// key, so the text alone would miss the address typed as it was first joined.
+    #[must_use]
+    pub fn is(&self, server: &str) -> bool {
+        let (place, key) = split_join_code(server).unwrap_or((server, None));
+        let (kept_place, kept_key) =
+            split_join_code(&self.address).unwrap_or((self.address.as_str(), None));
+        place == kept_place && (key.is_none() || kept_key.is_none() || key == kept_key)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +149,7 @@ impl PlayerSettings {
 #[cfg(test)]
 mod tests {
     use super::{LastServer, PlayerSettings};
+    use b3313_protocol::secure::ServerKey;
 
     #[test]
     fn the_last_server_is_the_first_with_its_own_passwords() {
@@ -148,6 +163,26 @@ mod tests {
             host_password: None,
         };
         assert_eq!(settings.last_server, Some(first));
+    }
+
+    #[test]
+    fn the_last_server_is_known_by_its_address_with_or_without_its_key() -> Result<(), String> {
+        let key = || {
+            ServerKey::generate()
+                .map(|key| key.public().to_string())
+                .map_err(|error| error.to_string())
+        };
+        let (one, other) = (key()?, key()?);
+        let last = LastServer {
+            address: format!("here:1#{one}"),
+            password: None,
+            host_password: None,
+        };
+        assert!(last.is("here:1"));
+        assert!(last.is(&format!("here:1#{one}")));
+        assert!(!last.is(&format!("here:1#{other}")), "another server at that address");
+        assert!(!last.is("there:1"));
+        Ok(())
     }
 
     #[test]
