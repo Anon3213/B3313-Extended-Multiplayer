@@ -29,6 +29,9 @@ const SERVICES: [&str; 3] = [
 ];
 /// How long connecting to the router, or each read or write of an exchange with it, may take.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long reading a whole answer may take: each read's timeout alone would let a host on the
+/// network that sends a byte now and then hold the server's asking for hours.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most of an answer read: a router's description is a few kilobytes.
 const LONGEST_ANSWER: u64 = 1 << 20;
 /// The error code of a router that opens ports only for good, never for a while.
@@ -375,7 +378,26 @@ fn exchange(
     request.push_str("\r\n");
     request.push_str(body);
     stream.write_all(request.as_bytes())?;
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    let stream = Deadlined { stream, deadline };
     read_answer(BufReader::new(stream.take(LONGEST_ANSWER)))
+}
+
+/// A connection read until `deadline` at most, however the bytes trickle in.
+struct Deadlined {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for Deadlined {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left.min(HTTP_TIMEOUT)))?;
+        self.stream.read(buffer)
+    }
 }
 
 /// An HTTP answer's status and body, its body as long as the head says or else to the end.
@@ -659,6 +681,36 @@ mod tests {
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap_or_else(|| unreachable!("{text} is an address"))
+    }
+
+    #[test]
+    fn an_answer_that_trickles_in_is_cut_off_at_its_deadline() -> std::io::Result<()> {
+        use std::io::{Read as _, Write as _};
+        use std::time::{Duration, Instant};
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        std::thread::spawn(move || {
+            if let Ok((mut peer, _)) = listener.accept() {
+                // A byte every so often, well within each read's own timeout, for ever.
+                while peer.write_all(b"x").is_ok() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        let started = Instant::now();
+        let mut reader = super::Deadlined {
+            stream: std::net::TcpStream::connect(address)?,
+            deadline: started + Duration::from_millis(300),
+        };
+        let mut read = Vec::new();
+        let outcome = reader.read_to_end(&mut read);
+        assert_eq!(
+            outcome.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::TimedOut)
+        );
+        assert!(!read.is_empty(), "what came before the deadline was read");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        Ok(())
     }
 
     #[test]
