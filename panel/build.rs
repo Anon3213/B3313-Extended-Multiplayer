@@ -6,7 +6,8 @@ use std::process::Command;
 
 /// Hands the linker the program's icon, which `scripts/make_icons.py` draws and packs as the
 /// linker takes it. GPUI gives the panel's window the same icon, from the program. Only
-/// Microsoft's linker takes such a file, so a build for anything else has no icon.
+/// Microsoft's linker takes such a file; on Linux the desktop finds the icon through the
+/// panel's launcher (`linux/b3313-panel.desktop`), which `linux/install.sh` puts in place.
 fn link_icon() {
     let icon = Path::new("../icons/panel.res");
     println!("cargo::rerun-if-changed={}", icon.display());

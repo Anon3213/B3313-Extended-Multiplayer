@@ -3,14 +3,16 @@
 //! alternate stack, where little can be done safely, so it notes the signal and wakes a thread
 //! started beforehand, which writes the report while the failing one waits. Then the handler
 //! puts back what handled the signal before, Rust's own report of a stack overflow or the
-//! system's default, and sends the signal again: the process ends as it would have, and the
-//! system may keep a core dump. No stack trace is taken: the thread may have stopped inside the
-//! allocator, which taking one needs.
+//! system's default, and lets that have it: a fault happens again as the handler returns, with
+//! the details only a fault has, which Rust's handler reads; a signal another program sent is
+//! sent again. Either way the process ends as it would have, and the system may keep a core
+//! dump. No stack trace is taken: the thread may have stopped inside the allocator, which
+//! taking one needs.
 
 use super::report::{What, describe_signal};
 use std::mem::MaybeUninit;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,8 @@ static WRITER: OnceLock<Thread> = OnceLock::new();
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 static ADDRESS: AtomicUsize = AtomicUsize::new(0);
 static THREAD_ID: AtomicI32 = AtomicI32::new(0);
+/// Whether a program sent the signal, as the crash test does, rather than a fault raising it.
+static SENT: AtomicBool = AtomicBool::new(false);
 /// What handled each signal before, put back once the report is written.
 static PREVIOUS: OnceLock<Vec<(libc::c_int, libc::sigaction)>> = OnceLock::new();
 
@@ -80,13 +84,18 @@ extern "C" fn on_signal(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut
     let first = STEP
         .compare_exchange(IDLE, CRASHED, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok();
+    // SAFETY: Linux passes a handler installed with SA_SIGINFO a valid siginfo_t, or none.
+    let info = unsafe { info.as_ref() };
+    // Above 0 for a fault the kernel raised; 0 or below for a signal a program sent.
+    let is_fault = info.is_some_and(|info| info.si_code > 0);
     if let Some(writer) = WRITER.get().filter(|_| first) {
         SIGNAL.store(signal, Ordering::SeqCst);
-        // SAFETY: Linux passes a handler installed with SA_SIGINFO a valid siginfo_t, or none.
-        let info = unsafe { info.as_ref() };
-        // SAFETY: for the signals handled here, a fault's, si_addr is the address it was about.
-        let address = info.map_or(0, |info| unsafe { info.si_addr() }.addr());
+        // SAFETY: for a fault of the signals handled here, si_addr is the address it was about.
+        let address = info
+            .filter(|_| is_fault)
+            .map_or(0, |info| unsafe { info.si_addr() }.addr());
         ADDRESS.store(address, Ordering::SeqCst);
+        SENT.store(!is_fault, Ordering::SeqCst);
         // SAFETY: gettid takes nothing and cannot fail.
         THREAD_ID.store(unsafe { libc::gettid() }, Ordering::SeqCst);
         writer.unpark();
@@ -95,10 +104,18 @@ extern "C" fn on_signal(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut
             thread::sleep(Duration::from_millis(10));
         }
     }
-    put_back(signal);
-    // SAFETY: takes no pointers. The signal is held back while this handler runs, and comes
-    // once it returns, to what handled it before.
-    unsafe { libc::raise(signal) };
+    if is_fault {
+        // The instruction runs again as this returns and faults again, to what handled the
+        // signal before, with the fault's own details.
+        put_back(signal);
+    } else {
+        // A signal sent has no instruction to run again: the system's default is given it.
+        // SAFETY: takes no pointers.
+        let _ = unsafe { libc::signal(signal, libc::SIG_DFL) };
+        // SAFETY: takes no pointers. The signal is held back while this handler runs, and
+        // comes once it returns.
+        unsafe { libc::raise(signal) };
+    }
 }
 
 /// Has `signal` handled again as it was before `install`, or as the system does by default.
@@ -134,7 +151,8 @@ fn report_when_crashed() {
     let id = THREAD_ID.load(Ordering::SeqCst);
     let thread = std::fs::read_to_string(format!("/proc/self/task/{id}/comm"))
         .map_or_else(|_| id.to_string(), |name| name.trim_end().to_owned());
-    let exception = describe_signal(name, ADDRESS.load(Ordering::SeqCst));
+    let address = (!SENT.load(Ordering::SeqCst)).then(|| ADDRESS.load(Ordering::SeqCst));
+    let exception = describe_signal(name, address);
     let path = super::report_path(super::try_lock(&super::WRITTEN).as_ref());
     super::save(&What::Native { thread, exception }, None, None, path);
     STEP.store(REPORTED, Ordering::SeqCst);

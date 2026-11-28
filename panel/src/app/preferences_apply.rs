@@ -111,7 +111,7 @@ impl Panel {
         self.save_preferences();
     }
 
-    /// Draws light, dark, or as Windows is set, from now on, and remembers it.
+    /// Draws light, dark, or as the system is set, from now on, and remembers it.
     pub(super) fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if mode == self.preferences.mode {
             return;
@@ -121,7 +121,7 @@ impl Panel {
         self.save_preferences();
     }
 
-    /// Colors the panel as the preferences and Windows' settings now say.
+    /// Colors the panel as the preferences and the system's settings now say.
     pub(super) fn apply_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
         let preferences = &self.preferences;
         cx.set_global(Theme::for_user(

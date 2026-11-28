@@ -5,7 +5,7 @@ use super::bots_page::BotGames;
 use super::chat::{Chat, ChatBox, ChatEntry, ChatLog};
 use super::messages::ToastTone;
 use super::overview::{hint, label};
-use super::{Page, Panel, before_dialog, display_name, page_frame};
+use super::{Page, Panel, before_dialog, dialog_answer, display_name, page_frame};
 use crate::emulator::{Change, Install};
 use crate::format::{self, byte_rate, clock, millis};
 use crate::game_setup;
@@ -40,6 +40,20 @@ const EVENTS: usize = 8;
 /// Where the game comes from and what runs it, under the Game heading here and on the Overview.
 pub(super) const GAME_MEANING: &str = "Built once from your own Super Mario 64 ROM and a B3313 \
                                        patch, and run in Parallel Launcher's emulator.";
+/// What to do with no Parallel Launcher found, in short and in full. On Linux a game started
+/// any other way cannot be read: the system lets the panel read only a game it started.
+#[cfg(windows)]
+const START_IT_YOURSELF: (&str, &str) = (
+    "Install Parallel Launcher, or start the multiplayer ROM yourself",
+    "Parallel Launcher's emulator was not found. Install Parallel Launcher and start any game \
+     in it once, or start the multiplayer ROM in RetroArch yourself.",
+);
+#[cfg(not(windows))]
+const START_IT_YOURSELF: (&str, &str) = (
+    "Install Parallel Launcher, and start any game in it once",
+    "Parallel Launcher's emulator was not found. Install Parallel Launcher and start any game \
+     in it once; then Join starts the game for you, as it must on Linux.",
+);
 
 /// A file the Game card asks the player for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -555,7 +569,7 @@ impl Panel {
         } else if self.preferences.rom.is_none() {
             Some("Set up the game first: choose your Super Mario 64 ROM and a B3313 patch")
         } else if self.play.emulators.is_empty() && self.play.launcher.is_none() {
-            Some("Install Parallel Launcher, or start the multiplayer ROM yourself")
+            Some(START_IT_YOURSELF.0)
         } else if !self.play.emulators.is_empty() && self.play.emulator().is_none() {
             Some("Choose which RetroArch to join with")
         } else if self.play.address.read(cx).text().trim().is_empty() {
@@ -604,9 +618,9 @@ impl Panel {
         self.preferences.player_name.clone_from(&name);
         self.save_preferences();
         let hosting = self.running.as_ref().map(|running| Hosting {
-            address: running.host.address(),
-            key: running.host.key(),
-            host_password: running.host.host_password().to_owned(),
+            address: running.server.address(),
+            key: running.server.key(),
+            host_password: running.server.host_password().to_owned(),
         });
         let request = Request {
             rom,
@@ -762,7 +776,7 @@ impl Panel {
             prompt: Some("Choose".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
+            if let Some(paths) = dialog_answer(chosen.await, &this, cx)
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |this, cx| {
@@ -1733,12 +1747,7 @@ impl Panel {
             [] if self.play.launcher.is_some() => {
                 hint(theme, "Not running. Join starts the game for you.").into_any_element()
             }
-            [] => hint(
-                theme,
-                "Parallel Launcher's emulator was not found. Install Parallel Launcher and start \
-                 any game in it once, or start the multiplayer ROM in RetroArch yourself.",
-            )
-            .into_any_element(),
+            [] => hint(theme, START_IT_YOURSELF.1).into_any_element(),
             [pid] => div()
                 .flex()
                 .items_center()

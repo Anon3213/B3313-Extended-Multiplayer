@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 /// The server while it runs, with the settings it started with.
 #[derive(Debug)]
 pub(super) struct Running {
-    pub(super) host: Host,
+    /// The server, running in the panel's process (`host` names hosting, not the player who
+    /// is the session's host).
+    pub(super) server: Host,
     pub(super) config: Config,
     /// Whether the settings being edited differ from `config`, so that a restart is needed
     /// to use them: worked out as either changes (`Panel::note_restart_needed`), not as each
@@ -105,8 +107,8 @@ impl Panel {
         };
         let address = self.address.read(cx).text().to_owned();
         match Host::start(&address, serving) {
-            Ok(host) => {
-                let message = format!("Server started on {}", host.address());
+            Ok(server) => {
+                let message = format!("Server started on {}", server.address());
                 self.dashboard
                     .note(Kind::Session, message.clone(), Instant::now());
                 self.show_toast(ToastTone::Success, message);
@@ -119,10 +121,10 @@ impl Panel {
                 // The chat is this server's own: the last one's lines would take their
                 // speakers' marks from whoever has those players' numbers now.
                 self.server_chat.clear();
-                let reach = address::reach(host.address(), address::local_network_ip());
+                let reach = address::reach(server.address(), address::local_network_ip());
                 let started = Instant::now();
                 self.running = Some(Running {
-                    host,
+                    server,
                     config,
                     // It was started with the form's settings, a moment ago.
                     restart_needed: false,
@@ -307,11 +309,11 @@ impl Panel {
                 // Only one the panel made up: the settings' own is theirs to change, and
                 // one taken out of them to revoke it must not live on in the next server.
                 if running.config.host_password.is_empty() {
-                    self.pending.password = Some(running.host.host_password().to_owned());
+                    self.pending.password = Some(running.server.host_password().to_owned());
                 }
-                running.host.stop_to_restart()
+                running.server.stop_to_restart()
             } else {
-                running.host.stop()
+                running.server.stop()
             };
             for notice in notices {
                 self.handle(notice);

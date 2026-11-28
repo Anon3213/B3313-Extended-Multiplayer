@@ -28,8 +28,8 @@ pub fn ease_out(delta: f32) -> f32 {
 }
 
 /// `element` changed by `animator` over `duration`, from 0 to 1, starting the first time it is
-/// drawn with this `id`; a new id starts it again. Drawn at the end at once if Windows'
-/// animation effects are off.
+/// drawn with this `id`; a new id starts it again. Drawn at the end at once if the system's
+/// animations are off (`system::animations_on`).
 pub fn animate<E: IntoElement + 'static>(
     element: E,
     id: impl Into<ElementId>,

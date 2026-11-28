@@ -189,7 +189,7 @@ impl Panel {
                 let players = self.dashboard.player_count();
                 format!(
                     "running on {} for {}, {players} {}",
-                    running.host.address(),
+                    running.server.address(),
                     clock(running.started.elapsed()),
                     if players == 1 { "player" } else { "players" }
                 )

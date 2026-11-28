@@ -3,7 +3,8 @@
 
 use super::messages::{ToastTone, Undo};
 use super::{
-    NewConfig, OpenConfig, Page, Panel, SaveConfig, SaveConfigAs, before_dialog, display_name,
+    NewConfig, OpenConfig, Page, Panel, SaveConfig, SaveConfigAs, before_dialog, dialog_answer,
+    display_name,
 };
 use crate::settings::{FieldKind, GROUPS, SettingsForm};
 use crate::text_input::{InputEvent, TextInput};
@@ -108,20 +109,8 @@ impl Panel {
                     prompt: Some("Open".into()),
                 });
                 cx.spawn_in(window, async move |this, cx| {
-                    let path = match chosen.await {
-                        Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                        Ok(Err(error)) => {
-                            let message = format!("cannot show the file picker: {error}");
-                            let _ = this.update(cx, |this, cx| {
-                                this.report_problem(message);
-                                cx.notify();
-                            });
-                            None
-                        }
-                        // Cancelled.
-                        Ok(Ok(None)) | Err(_) => None,
-                    };
-                    if let Some(path) = path {
+                    let paths = dialog_answer(chosen.await, &this, cx);
+                    if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
                         let _ = this.update(cx, |this, cx| this.open_path(&path, cx));
                     }
                 })
@@ -183,7 +172,7 @@ impl Panel {
         before_dialog(window);
         let chosen = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(path))) = chosen.await {
+            if let Some(path) = dialog_answer(chosen.await, &this, cx) {
                 let _ = this.update(cx, |this, cx| this.save_to(&path, cx));
             }
         })

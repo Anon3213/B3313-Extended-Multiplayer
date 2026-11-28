@@ -1,8 +1,8 @@
 //! What the panel asks the system about the user's settings and the PC: the time of day, how
 //! they like times written, whether they turned on a contrast theme or turned animations off,
 //! memory, and which system it is. Windows is asked through its API; on Linux the C library
-//! gives the time, `/proc` the memory, and the desktop's own settings, GNOME's or KDE's, the
-//! rest, with plain defaults where neither says.
+//! gives the time and the region's clock, `/proc` the memory, GNOME's settings the contrast and
+//! the clock, GNOME's or KDE's the animations, with plain defaults where none says.
 
 use std::time::Duration;
 
@@ -463,7 +463,8 @@ mod linux {
     }
 
     /// Whether the desktop animates: GNOME's "Animations" switch, or KDE's animation speed,
-    /// which is 0 for none. Read once, as the panel asks before each animation.
+    /// which is 0 for none. Read once, as the panel asks before each animation and asking
+    /// starts a program, so a change applies when the panel next starts.
     pub fn animations_on() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {

@@ -1,7 +1,7 @@
 //! What the panel knows of a running session, built from the events its server reports.
 
 use crate::sort::{Column, Sort, SortOrder};
-use b3313_protocol::metrics::LinkReport;
+use b3313_protocol::metrics::{LinkReport, REPORT_INTERVAL};
 use b3313_protocol::{PlayerId, Role};
 use b3313_server::movement::MovementReport;
 use b3313_server::{Event, TickReport};
@@ -30,9 +30,21 @@ pub struct LogEntry {
     pub players: Vec<PlayerId>,
 }
 
-/// Points kept for each chart: half an hour of the server's reports, which come every ten
-/// seconds.
+/// Points kept for each chart: half an hour of the server's reports, which come every
+/// `REPORT_INTERVAL`.
 pub const HISTORY_POINTS: usize = 180;
+
+/// What the charts tell the user of themselves: how far back they go, and how often a point.
+#[must_use]
+pub fn charts_hint() -> String {
+    let span = REPORT_INTERVAL.saturating_mul(u32::try_from(HISTORY_POINTS).unwrap_or(u32::MAX));
+    format!(
+        "Charts show up to the last {} minutes, a point every {} seconds; each runs from zero \
+         to the value at its top right.",
+        span.as_secs() / 60,
+        REPORT_INTERVAL.as_secs()
+    )
+}
 
 /// One measurement's recent values, oldest first.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -608,7 +620,8 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::{
-        Dashboard, HISTORY_POINTS, Kind, LOG_CAPACITY, LogColumn, PlayerColumn, for_crash_report,
+        Dashboard, HISTORY_POINTS, Kind, LOG_CAPACITY, LogColumn, PlayerColumn, charts_hint,
+        for_crash_report,
     };
     use crate::sort::Sort;
     use b3313_protocol::metrics::{LinkReport, Losses, Timings, Traffic};
@@ -624,6 +637,16 @@ mod tests {
 
     fn address(port: u16) -> SocketAddr {
         (Ipv4Addr::LOCALHOST, port).into()
+    }
+
+    #[test]
+    fn the_charts_say_how_far_back_they_go() {
+        assert!(
+            charts_hint()
+                .starts_with("Charts show up to the last 30 minutes, a point every 10 seconds;"),
+            "{}",
+            charts_hint()
+        );
     }
 
     #[test]

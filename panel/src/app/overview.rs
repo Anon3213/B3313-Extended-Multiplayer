@@ -94,7 +94,7 @@ impl Panel {
                 // Who can join, and what to send them, is the invite's part below.
                 format!(
                     "Accepting players on {}.",
-                    self.shown_address(running.host.address())
+                    self.shown_address(running.server.address())
                 ),
             ),
             None => (
@@ -273,7 +273,7 @@ impl Panel {
         // With the server's key, so that a player's panel joins this server and no other.
         let server = place
             .as_deref()
-            .map(|place| join_code(place, &running.host.key()));
+            .map(|place| join_code(place, &running.server.key()));
         let copy_buttons: Vec<AnyElement> = Invite::ALL
             .into_iter()
             .map(|invite| {
@@ -353,7 +353,7 @@ impl Panel {
             return;
         };
         let password = &running.config.password;
-        let server = join_code(&place, &running.host.key());
+        let server = join_code(&place, &running.server.key());
         let Some(text) = invite.text(&server, password) else {
             return;
         };

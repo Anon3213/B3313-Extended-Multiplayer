@@ -39,8 +39,8 @@ pub enum ThemeName {
     Teal,
     /// Lower contrast, warm grays and muted colors, for long sessions.
     Comfort,
-    /// Black and white with bright colors, for low vision; also used whenever one of Windows'
-    /// contrast themes is on.
+    /// Black and white with bright colors, for low vision; also used whenever the system's
+    /// contrast theme is on (`system::high_contrast_on`).
     HighContrast,
 }
 
@@ -83,7 +83,7 @@ impl Mode {
         Self::ALL.into_iter().find(|mode| mode.key() == key)
     }
 
-    /// Whether to draw dark, given how Windows is set.
+    /// Whether to draw dark, given how the system is set.
     #[must_use]
     pub fn is_dark(self, system: WindowAppearance) -> bool {
         match self {
@@ -245,8 +245,8 @@ impl Theme {
     }
 
     /// The colors the panel draws with: the user's scheme, light or dark as they chose, except
-    /// that a Windows contrast theme (`high_contrast`) always brings High contrast, as Windows
-    /// asks apps to.
+    /// that the system's contrast theme (`high_contrast`) always brings High contrast, as
+    /// Windows asks apps to and GNOME's own apps do.
     #[must_use]
     pub fn for_user(
         name: ThemeName,

@@ -14,7 +14,7 @@ use std::net::IpAddr;
 impl Panel {
     pub(super) fn kick(&mut self, player: PlayerId) {
         if let Some(running) = &self.running {
-            running.host.send(Command::Kick(player));
+            running.server.send(Command::Kick(player));
         }
     }
 
@@ -22,7 +22,7 @@ impl Panel {
     /// again. The server reports the change, or why it could not be made.
     pub(super) fn set_moderator(&mut self, player: PlayerId, moderator: bool) {
         if let Some(running) = &self.running {
-            running.host.send(if moderator {
+            running.server.send(if moderator {
                 Command::Mod(player)
             } else {
                 Command::Unmod(player)
@@ -106,7 +106,7 @@ impl Panel {
             }
             command => {
                 if let Some(running) = &self.running {
-                    running.host.send(command);
+                    running.server.send(command);
                 }
             }
         }
@@ -145,7 +145,7 @@ impl Panel {
                 cx.notify();
             } else if let Some(running) = &this.running {
                 this.pending.bans_asked += 1;
-                running.host.send(Command::Ban(player));
+                running.server.send(Command::Ban(player));
             }
         });
     }
@@ -203,7 +203,7 @@ impl Panel {
     pub(super) fn ban_now(&mut self, ip: IpAddr) {
         self.pending.bans_asked += 1;
         match &self.running {
-            Some(running) => running.host.send(Command::BanAddress(ip)),
+            Some(running) => running.server.send(Command::BanAddress(ip)),
             None => self.handle(Notice::Event(Event::AddressBanned(ip))),
         }
     }
@@ -211,7 +211,7 @@ impl Panel {
     pub(super) fn unban(&mut self, ip: IpAddr, cx: &mut Context<Self>) {
         self.pending.bans_asked += 1;
         match &self.running {
-            Some(running) => running.host.send(Command::Unban(ip)),
+            Some(running) => running.server.send(Command::Unban(ip)),
             None => self.handle(Notice::Event(Event::Unbanned(ip))),
         }
         cx.notify();

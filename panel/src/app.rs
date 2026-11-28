@@ -294,8 +294,8 @@ pub struct Panel {
     ban_order: SortOrder,
     /// Times of day on the 24-hour clock; looked up once rather than on every redraw.
     hour24: bool,
-    /// Whether a Windows contrast theme is on: asked as the panel opens and when Windows says
-    /// its appearance changed, rather than on every redraw.
+    /// Whether the system's contrast theme is on: asked as the panel opens and when the system
+    /// says its appearance changed, rather than on every redraw.
     high_contrast: bool,
     /// The user's folder, which streamer mode hides in paths.
     home: Option<String>,
@@ -372,7 +372,7 @@ impl Panel {
                     }
                 },
             ),
-            // Also when a Windows contrast theme is turned on or off, which changes it too.
+            // Also when a contrast theme is turned on or off, which on Windows changes it too.
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.high_contrast = system::high_contrast_on();
                 this.apply_theme(window, cx);
@@ -502,7 +502,7 @@ impl Panel {
         let notices = self
             .running
             .as_ref()
-            .map_or_default(|running| running.host.drain());
+            .map_or_default(|running| running.server.drain());
         let mut changed = !notices.is_empty();
         for notice in notices {
             self.handle(notice);
@@ -853,7 +853,7 @@ impl Panel {
 /// the players in the session and whether a restart is waiting, while it runs; `playing`, who
 /// this PC joined another's server as, said when it hosts nothing.
 fn window_title(state: Option<(usize, bool)>, playing: Option<&str>) -> String {
-    const NAME: &str = "B3313 Extended Multiplayer";
+    const NAME: &str = crate::APP_NAME;
     match state {
         None => match playing {
             Some(player) => format!("Playing as {player} — {NAME}"),
@@ -929,6 +929,29 @@ fn page_frame(
 /// dialog as the key goes down, reaches that button as it comes up, and presses it again.
 fn before_dialog(window: &mut Window) {
     window.blur();
+}
+
+/// What a file dialog the panel opened answered: what was chosen, or None when it was cancelled
+/// or could not be shown, which is reported. Linux shows it through the desktop's portal, which
+/// a desktop may not have.
+fn dialog_answer<T, E: std::fmt::Display, Dropped>(
+    answer: Result<Result<Option<T>, E>, Dropped>,
+    this: &gpui::WeakEntity<Panel>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<T> {
+    match answer {
+        Ok(Ok(chosen)) => chosen,
+        Ok(Err(error)) => {
+            let message = format!("cannot show the file dialog: {error}");
+            let _ = this.update(cx, |this, cx| {
+                this.report_problem(message);
+                cx.notify();
+            });
+            None
+        }
+        // Dropped unanswered, as when the window closes first.
+        Err(_) => None,
+    }
 }
 
 /// A file's name, for showing where the full path would not fit.

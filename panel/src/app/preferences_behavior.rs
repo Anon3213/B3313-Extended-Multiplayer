@@ -15,10 +15,32 @@ use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{CHAT_LINES_MIN, DEFAULT_CHAT_LINES};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
-/// What Reset all puts back, and what it leaves.
-const RESET_MEANING: &str = "Everything on this page back to how it came. The window's place, \
-                             recent files and the Overview's layout stay; the Overview has its \
-                             own Reset.";
+/// What Reset all puts back, and what it leaves, as `Preferences::reset` does.
+const RESET_MEANING: &str = "Everything on this page back to how it came but streamer mode, and \
+                             with it the Bots page's port and the tables' column widths and \
+                             sorting. The window's place, recent files, your player and servers, \
+                             and every page's layout stay; the Overview has its own Reset.";
+
+/// What the taskbar alert does on this system.
+#[cfg(windows)]
+const FLASH_DETAIL: &str =
+    "For the kinds of entry chosen below. It flashes until you bring the panel to the front.";
+#[cfg(not(windows))]
+const FLASH_DETAIL: &str = "For the kinds of entry chosen below, on an X11 desktop: the panel \
+                            is marked as wanting attention until you bring it to the front. \
+                            Wayland lets no program ask, so it does nothing there.";
+
+/// Whose sound the alert plays, on this system.
+#[cfg(windows)]
+const SOUND_DETAIL: &str = "For the same kinds of entry, and when your own game loses its \
+                            server or is removed from a session: heard while the game is in \
+                            front, where the taskbar is not seen. It is Windows' own notice \
+                            sound, at the volume set there.";
+#[cfg(not(windows))]
+const SOUND_DETAIL: &str = "For the same kinds of entry, and when your own game loses its \
+                            server or is removed from a session: heard while the game is in \
+                            front, where the taskbar is not seen. It is your desktop's notice \
+                            sound, played by canberra-gtk-play where that is installed.";
 
 /// What the About card says of the project, as its README does.
 const ABOUT_MEANING: &str = "An unofficial project, not affiliated with Nintendo or the B3313 \
@@ -408,8 +430,7 @@ impl Panel {
                 theme,
                 "alerts",
                 "Flash the taskbar button",
-                "For the kinds of entry chosen below. It flashes until you bring the panel to \
-                 the front.",
+                FLASH_DETAIL,
                 on,
                 cx.listener(|this, _, _, cx| {
                     this.preferences.alerts = !this.preferences.alerts;
@@ -421,9 +442,7 @@ impl Panel {
                 theme,
                 "alert-sound",
                 "Play a sound",
-                "For the same kinds of entry, and when your own game loses its server or is \
-                 removed from a session: heard while the game is in front, where the taskbar \
-                 is not seen. It is Windows' own notice sound, at the volume set there.",
+                SOUND_DETAIL,
                 self.preferences.alert_sound,
                 cx.listener(|this, _, _, cx| {
                     this.preferences.alert_sound = !this.preferences.alert_sound;
@@ -527,7 +546,7 @@ impl Panel {
 
     /// What this program is and which version of it, with the way to the project's page.
     pub(super) fn render_about(theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let version = format!("B3313 Extended Multiplayer, version {}", crate::VERSION);
+        let version = format!("{}, version {}", crate::APP_NAME, crate::VERSION);
         card(theme)
             .p_5()
             .gap_3()

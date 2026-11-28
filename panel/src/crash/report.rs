@@ -88,7 +88,7 @@ impl Report<'_> {
     #[must_use]
     pub fn text(&self) -> String {
         let mut text = String::new();
-        let title = "B3313 Extended Multiplayer control panel: crash report";
+        let title = format!("{} control panel: crash report", crate::APP_NAME);
         let _ = writeln!(text, "{title}\n{}\n", "=".repeat(title.len()));
         heading(&mut text, "What happened");
         describe(&mut text, self.what);
@@ -119,7 +119,7 @@ impl Report<'_> {
                 let _ = writeln!(
                     text,
                     "Minidump:  {name}, beside this report. Open it in WinDbg or Visual Studio \
-                     with b3313_panel.pdb beside b3313_panel.exe.\n           {DUMP_WARNING}"
+                     with b3313_panel.pdb beside the panel's program.\n           {DUMP_WARNING}"
                 );
             }
             Some(Err(problem)) => {
@@ -298,7 +298,7 @@ pub const STOPPED_BY: &str = "Linux";
     expect(dead_code, reason = "only Linux sends these")
 )]
 #[must_use]
-pub fn describe_signal(name: &str, address: usize) -> String {
+pub fn describe_signal(name: &str, address: Option<usize>) -> String {
     let kind = match name {
         "SIGSEGV" => "a memory access the panel may not make",
         "SIGBUS" => "memory that could not be read in",
@@ -306,7 +306,11 @@ pub fn describe_signal(name: &str, address: usize) -> String {
         "SIGFPE" => "an arithmetic fault, such as a division by zero",
         _ => "a fault",
     };
-    format!("{kind} ({name}), touching address 0x{address:016X}")
+    match address {
+        Some(address) => format!("{kind} ({name}), touching address 0x{address:016X}"),
+        // Sent by a program, as the crash test sends it: no fault, so nothing was touched.
+        None => format!("{kind} ({name}), sent by a program"),
+    }
 }
 
 /// An exception Windows raised, in words: its kind, what it touched, and where.
@@ -647,11 +651,12 @@ mod tests {
     #[test]
     fn a_linux_signal_is_named_with_what_it_touched() {
         assert_eq!(
-            describe_signal("SIGSEGV", 0x10),
+            describe_signal("SIGSEGV", Some(0x10)),
             "a memory access the panel may not make (SIGSEGV), touching address \
              0x0000000000000010"
         );
-        assert!(describe_signal("SIGXCPU", 0).starts_with("a fault (SIGXCPU)"));
+        assert!(describe_signal("SIGXCPU", Some(0)).starts_with("a fault (SIGXCPU)"));
+        assert!(describe_signal("SIGSEGV", None).ends_with("sent by a program"));
     }
 
     #[test]
@@ -679,6 +684,7 @@ mod tests {
             password: "open sesame".to_owned(),
             host_password: "crown jewels".to_owned(),
             ban_file: Some(PathBuf::from(r"D:\Private\bans.txt")),
+            key_file: Some(PathBuf::from(r"D:\Private\server.key")),
             ..b3313_server::Config::default()
         };
         let mut preferences = Preferences {
@@ -687,6 +693,7 @@ mod tests {
             b3313_patch: Some(PathBuf::from(r"D:\Private\b3313 a2ae.bps")),
             recent_files: vec![PathBuf::from(r"D:\Private\server.conf")],
             player_name: "Weegee".to_owned(),
+            invite_name: Some("weegee-home.example.org".to_owned()),
             ..Preferences::default()
         };
         let passwords = Passwords {

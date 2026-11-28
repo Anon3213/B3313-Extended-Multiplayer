@@ -188,7 +188,7 @@ impl Panel {
         self.alert_due = true;
     }
 
-    /// Takes the message at the corner away, fading it unless Windows' animations are off.
+    /// Takes the message at the corner away, fading it unless the system's animations are off.
     pub(super) fn dismiss_toast(&mut self) {
         if !system::animations_on() {
             self.toast = None;

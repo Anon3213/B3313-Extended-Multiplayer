@@ -116,23 +116,38 @@ fn replace_where(
 fn hide_home(text: &str, home: &str) -> String {
     // Each of these keeps a character's length, so places in one are places in the other.
     let plain = |text: &str| text.to_ascii_lowercase().replace('/', "\\");
-    let (plain_text, plain_home) = (plain(text), plain(home));
-    let mut hidden = String::with_capacity(text.len());
-    let mut copied = 0;
-    for (start, found) in plain_text.match_indices(&plain_home) {
-        hidden.push_str(text.get(copied..start).unwrap_or_default());
-        hidden.push_str(HOME_SHOWN_AS);
-        copied = start + found.len();
-    }
-    hidden.push_str(text.get(copied..).unwrap_or_default());
-    hidden
+    replace_folder(text, &plain(text), plain(home).trim_end_matches('\\'))
 }
 
 /// `text` with the user's folder, `home`, shown as `~`: as written, as Linux tells folders
 /// apart by their letters' case.
 #[cfg(not(windows))]
 fn hide_home(text: &str, home: &str) -> String {
-    text.replace(home.trim_end_matches('/'), HOME_SHOWN_AS)
+    replace_folder(text, text, home.trim_end_matches('/'))
+}
+
+/// `text` with each place where `searched`, the same text written alike, has the folder
+/// `home` shown as `HOME_SHOWN_AS`: the folder alone, not the start of a longer name beside it,
+/// as `/home/ann` is of `/home/anna`. Nothing for an empty `home`, as a home of `/` leaves,
+/// which would be found everywhere.
+fn replace_folder(text: &str, searched: &str, home: &str) -> String {
+    if home.is_empty() {
+        return text.to_owned();
+    }
+    let mut hidden = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, found) in searched.match_indices(home) {
+        let end = start + found.len();
+        let next = searched.get(end..).and_then(|rest| rest.chars().next());
+        if next.is_some_and(|next| next.is_alphanumeric() || matches!(next, '-' | '_' | '.')) {
+            continue;
+        }
+        hidden.push_str(text.get(copied..start).unwrap_or_default());
+        hidden.push_str(HOME_SHOWN_AS);
+        copied = end;
+    }
+    hidden.push_str(text.get(copied..).unwrap_or_default());
+    hidden
 }
 
 /// An address's host and its port, if it ends in one.
@@ -305,12 +320,14 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn the_users_folder_is_shown_as_linux_writes_it_short() {
-        let text = "could not save /home/name/bans.txt, not /home/Name/x";
+        let text = "could not save /home/name/bans.txt, not /home/Name/x or /home/names";
         assert_eq!(
             hide_in_text(text, Some("/home/name")),
-            "could not save ~/bans.txt, not /home/Name/x"
+            "could not save ~/bans.txt, not /home/Name/x or /home/names"
         );
         assert_eq!(hide_in_text(text, None), text);
+        // A home of the root, as a service's may be, hides nothing rather than everything.
+        assert_eq!(hide_in_text("/etc/x.conf", Some("/")), "/etc/x.conf");
     }
 
     #[cfg(windows)]
@@ -327,5 +344,8 @@ mod tests {
             hide_in_text("c:/users/name/bäns.txt", Some(r"C:\Users\Name")),
             "%USERPROFILE%/bäns.txt"
         );
+        // Not the start of another user's folder.
+        let other = r"C:\Users\Names\x";
+        assert_eq!(hide_in_text(other, Some(r"C:\Users\Name")), other);
     }
 }

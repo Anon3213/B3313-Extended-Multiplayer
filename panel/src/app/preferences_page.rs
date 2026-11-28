@@ -16,12 +16,6 @@ use crate::zoom::Zoom;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 use std::time::Duration;
 
-/// Where the preferences are kept, as the page says it.
-#[cfg(windows)]
-const KEPT_IN: &str = "%APPDATA%\\B3313 Extended Multiplayer\\panel.conf";
-#[cfg(not(windows))]
-const KEPT_IN: &str = "~/.local/share/b3313-extended-multiplayer/panel.conf";
-
 /// What light or dark "as the system" means, as a tip and as the setting's words.
 #[cfg(windows)]
 const AS_SYSTEM: (&str, &str) = (
@@ -58,9 +52,13 @@ impl Panel {
         ];
         let body = self.arranged(&theme, ArrangedPage::Preferences, panels, cx);
         let actions = vec![self.arrange_button(ArrangedPage::Preferences, cx)];
+        let kept_in = preferences::path().map_or_else(
+            || "nowhere: this PC gives the panel no folder of its own".to_owned(),
+            |path| self.shown_path(&path),
+        );
         let subtitle = format!(
             "How this panel looks and behaves for you. Saved apart from the server's settings, \
-             in {KEPT_IN}"
+             in {kept_in}"
         );
         page_frame(&theme, "Preferences", subtitle, actions, body)
     }
@@ -110,8 +108,8 @@ impl Panel {
                     theme.text,
                     theme.surface_sunken,
                     IconName::CircleAlert,
-                    "A Windows contrast theme is on, so the panel uses High contrast until it is \
-                     turned off; the scheme chosen here comes back then."
+                    "Your system's contrast theme is on, so the panel uses High contrast until \
+                     it is turned off; the scheme chosen here comes back then."
                         .to_owned(),
                 ))
             })
@@ -451,7 +449,7 @@ impl Panel {
                 theme,
                 "streamer-mode-switch",
                 "Streamer mode",
-                "Hides IP addresses, the names of servers you join and your Windows user folder \
+                "Hides IP addresses, the names of servers you join and your user folder \
                  everywhere on screen, and keeps the password hidden; 127.0.0.1 and 0.0.0.0 stay, being the same on every PC. \
                  Copying an invite still copies the real details. Ctrl+Shift+H turns it on or \
                  off from anywhere.",

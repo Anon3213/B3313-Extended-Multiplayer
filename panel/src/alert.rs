@@ -4,7 +4,7 @@ use gpui::Window;
 
 /// The title of a box the panel shows with no window of its own, and of its sound.
 #[cfg(target_os = "linux")]
-const TITLE: &str = "B3313 Extended Multiplayer";
+const TITLE: &str = crate::APP_NAME;
 
 /// Flashes the panel's taskbar button until the user brings the panel to the front: on X11, the
 /// window manager is asked to mark the window as wanting attention, which it shows as its own
@@ -82,19 +82,12 @@ fn say_in_terminal_or_box(message: &str) {
     #[cfg(windows)]
     {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-        use windows::core::{HSTRING, w};
+        use windows::core::HSTRING;
 
-        let text = HSTRING::from(message);
+        let (text, title) = (HSTRING::from(message), HSTRING::from(crate::APP_NAME));
         // SAFETY: both strings are valid and end in zero for the length of the call, and
         // the box has no window of the panel's to belong to.
-        let _ = unsafe {
-            MessageBoxW(
-                None,
-                &text,
-                w!("B3313 Extended Multiplayer"),
-                MB_OK | MB_ICONERROR,
-            )
-        };
+        let _ = unsafe { MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR) };
     }
     #[cfg(not(windows))]
     eprintln!("{message}");

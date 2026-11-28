@@ -5,7 +5,7 @@ use super::Panel;
 use super::messages::Undo;
 use super::overview::kind_chip;
 use super::preferences_page::choice;
-use crate::dashboard::Kind;
+use crate::dashboard::{self, Kind};
 use crate::icons::{IconName, icon};
 use crate::overview_layout::{
     self, OverviewLayout, PanelKind, PanelState, ROW_CHOICES, Row, Width,
@@ -414,11 +414,7 @@ impl Panel {
                             .flex_col()
                             .gap_2()
                             .child(row)
-                            .child(super::overview::hint(
-                                &theme,
-                                "Charts show up to the last 30 minutes, a point every 10 \
-                                 seconds; each runs from zero to the value at its top right.",
-                            ))
+                            .child(super::overview::hint(&theme, &dashboard::charts_hint()))
                             .into_any_element()
                     } else {
                         row.into_any_element()

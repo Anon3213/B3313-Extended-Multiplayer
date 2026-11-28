@@ -124,7 +124,7 @@ pub fn sidebar_width(pixels: f32) -> u16 {
 pub struct Preferences {
     pub zoom: Zoom,
     pub theme: ThemeName,
-    /// Light, dark, or as Windows is set.
+    /// Light, dark, or as the system is set.
     pub mode: Mode,
     /// The 24-hour clock rather than the 12-hour one; unset, as the user's region writes times.
     pub clock_24h: Option<bool>,
@@ -743,9 +743,11 @@ impl Preferences {
         self.recent_files.truncate(RECENT_FILES);
     }
 
-    /// Everything on the Preferences page back to its default. What the panel keeps for itself
-    /// stays: where its window was, the recent files, the last listen address, the Play page's
-    /// ROM and servers, and the Overview's layout, which its own Reset restores.
+    /// Everything on the Preferences page back to its default but streamer mode, and with it
+    /// the bot port and the tables' column widths and sorting. What the panel keeps for itself
+    /// stays: where its window was, the recent files, the last listen address and invite name,
+    /// the Play page's files, player and servers, the crash reports already seen, and the
+    /// Overview's layout, which its own Reset restores, and the other pages'.
     #[must_use]
     pub fn reset(&self) -> Self {
         Self {
@@ -820,8 +822,9 @@ impl Preferences {
 
 pub use b3313_bridge::files::replace_file;
 
-/// Where the panel keeps its preferences: in its folder, the user's roaming application data on
-/// Windows. None where there is no such folder; they are then forgotten when the panel closes.
+/// Where the panel keeps its preferences: in its folder (`files::folder`), in the user's roaming
+/// application data on Windows and their data folder on Linux. None where there is no such
+/// folder; they are then forgotten when the panel closes.
 #[must_use]
 pub fn path() -> Option<PathBuf> {
     Some(b3313_bridge::files::folder()?.join("panel.conf"))

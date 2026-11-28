@@ -15,7 +15,8 @@ workspace = true
 b3313-bridge = { path = "../bridge", version = "0.1.0" }
 b3313-protocol = { path = "../protocol", version = "0.1.0" }
 b3313-server = { path = "../server", version = "0.1.0" }
-# Zed's own crate. Without default features it leaves out Linux's Wayland and X11 support.
+# Zed's own crate, without its default features, of which the panel asks for those it uses: the
+# Windows manifest here, and Wayland and X11 below.
 gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
 # The window handle GPUI exposes, to flash the taskbar button (src/alert.rs).
 raw-window-handle = "0.6"
@@ -34,7 +35,7 @@ x11rb = "0.13.2"
 
 # The versions GPUI already uses, so these add no crates: the taskbar flash (src/alert.rs), the
 # time of day, time format, contrast theme, memory and Windows version (src/system.rs), and the
-# minidump of a crash (src/crash/native.rs).
+# minidump of a crash (src/crash/windows.rs).
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
     "Win32_Foundation",
@@ -80,7 +81,8 @@ opt-level = 3
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-# Function names, files and lines go in b3313_panel.pdb beside the program, not in it, so crash
-# reports' stack traces and minidumps can be read. Keep the .pdb with the .exe.
+# Function names, files and lines are kept so crash reports' stack traces and minidumps can be
+# read: on Windows in b3313_panel.pdb beside the program, which must stay with the .exe; on
+# Linux in the program, compressed (.cargo/config.toml).
 debug = "line-tables-only"
 strip = "none"

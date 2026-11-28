@@ -3,7 +3,7 @@
 use super::column_resize::TableColumn;
 use super::messages::ToastTone;
 use super::overview::{hint, kind_chip, kind_icon};
-use super::{Panel, Selected, before_dialog, display_name, page_frame};
+use super::{Panel, Selected, before_dialog, dialog_answer, display_name, page_frame};
 use crate::columns::{self, Widths};
 use crate::dashboard::{Dashboard, Kind, LogColumn, LogEntry};
 use crate::icons::{IconName, icon};
@@ -171,7 +171,7 @@ impl Panel {
         before_dialog(window);
         let chosen = cx.prompt_for_new_path(&directory, Some("panel-log.txt"));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(path))) = chosen.await {
+            if let Some(path) = dialog_answer(chosen.await, &this, cx) {
                 let saved = std::fs::write(&path, text);
                 let _ = this.update(cx, |this, cx| {
                     match saved {

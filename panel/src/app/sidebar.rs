@@ -177,7 +177,7 @@ impl Panel {
                                 // usual width; at 17 its last letters were cut off.
                                 .text_size(scaled(15.))
                                 .font_weight(FontWeight::BOLD)
-                                .child("B3313 Extended Multiplayer"),
+                                .child(crate::APP_NAME),
                         )
                         .child(
                             div()
@@ -213,7 +213,7 @@ impl Panel {
                 theme.warning_soft,
             ),
             Some(running) => (
-                format!("Running · {}", self.shown_address(running.host.address())),
+                format!("Running · {}", self.shown_address(running.server.address())),
                 theme.success,
                 theme.success_soft,
             ),
@@ -331,7 +331,8 @@ impl Panel {
                 Some("Red: some settings need fixing".to_owned())
             }
             (Page::Settings, _) if self.form.is_dirty() => {
-                Some("Blue: changes not saved yet (Ctrl+S)".to_owned())
+                // The scheme's accent, whose colour each scheme names otherwise.
+                Some("Dot: changes not saved yet (Ctrl+S)".to_owned())
             }
             _ => None,
         };
@@ -386,11 +387,11 @@ impl Panel {
             Some(running) if self.needs_restart() => format!(
                 "Running on {} with the settings it started with; the edited ones apply after \
                  a restart",
-                self.shown_address(running.host.address())
+                self.shown_address(running.server.address())
             ),
             Some(running) => format!(
                 "Running on {} for {}",
-                self.shown_address(running.host.address()),
+                self.shown_address(running.server.address()),
                 clock(running.started.elapsed())
             ),
             None => "The server is stopped; start it from the Overview".to_owned(),

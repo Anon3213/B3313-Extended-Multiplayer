@@ -46,6 +46,8 @@ use zoom::Zoom;
 /// The panel's version, as its release is named: the sidebar and the Preferences page show
 /// it, and a crash report names it.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The project's name, as the panel shows it to the user.
+const APP_NAME: &str = "B3313 Extended Multiplayer";
 /// The name a desktop knows the panel's windows by.
 const APP_ID: &str = "b3313-panel";
 /// Where the project is kept, which the Preferences page opens.
@@ -126,7 +128,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(starting_bounds(preferences.window, zoom, cx)),
             titlebar: Some(TitlebarOptions {
-                title: Some("B3313 Extended Multiplayer Control Panel".into()),
+                title: Some(format!("{APP_NAME} Control Panel").into()),
                 ..TitlebarOptions::default()
             }),
             window_min_size: Some(size(px(960.), px(600.))),

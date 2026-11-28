@@ -12,6 +12,7 @@
 #[path = "crash/linux.rs"]
 mod native;
 #[cfg(windows)]
+#[path = "crash/windows.rs"]
 mod native;
 mod report;
 
@@ -47,7 +48,7 @@ const README: &str = "Crash reports from the B3313 Extended Multiplayer control 
     crash-*.dmp  A minidump, for a crash only Windows could catch. It is NOT redacted: it holds\r\n\
     \x20            the panel's memory as it was, which may include IP addresses, server names\r\n\
     \x20            and passwords. Share it only with someone you trust. Open it in WinDbg or\r\n\
-    \x20            Visual Studio with b3313_panel.pdb beside b3313_panel.exe.\r\n\r\n\
+    \x20            Visual Studio with b3313_panel.pdb beside the panel's program.\r\n\r\n\
     The panel keeps the newest 20 reports. Any of these files can be deleted.\r\n";
 /// Put beside the reports, saying which files are safe to share. Linux keeps no minidump; a
 /// core dump, where the system is set to keep one, is the system's own.
@@ -166,8 +167,8 @@ fn remove_old_reports(folder: &Path) {
 
 fn on_panic(info: &PanicHookInfo<'_>) {
     let message = info.payload_as_str().unwrap_or("(no message)");
-    // Rust's own second panic when the first reaches Windows' code, which it cannot pass
-    // through: its trace is the first one's again.
+    // Rust's own second panic when the first reaches the system's code, as a window's callback
+    // runs in, which it cannot pass through: its trace is the first one's again.
     let backtrace = (message != "panic in a function that cannot unwind")
         .then(|| report::trim_backtrace(&Backtrace::force_capture().to_string()));
     let what = What::Panic {
@@ -302,7 +303,8 @@ pub enum Test {
     Panic,
     /// A panic on another thread, after which the panel keeps running.
     Thread,
-    /// An access violation, which only Windows can catch.
+    /// A read of memory the panel may not touch, which only the system catches: an access
+    /// violation on Windows, a segmentation fault on Linux.
     Native,
     /// A stack overflow, which leaves the failing thread no stack to report with.
     Overflow,
