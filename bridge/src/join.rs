@@ -467,6 +467,12 @@ impl Request {
         let (pid, started) = self
             .emulator()
             .map_err(failed(headline::EMULATOR_NOT_STARTED))?;
+        // A bot game stopped while its emulator was starting, which can take seconds: whoever
+        // stopped it no longer hears GameStarted, so nobody else would ever close it.
+        if started && self.bot_of.is_some() && stop.load(Ordering::Relaxed) {
+            let _ = crate::emulator::close(pid);
+            return Err((headline::LEFT, "You left the session.".to_owned()));
+        }
         if started {
             let _ = notify.send(Notice::GameStarted(pid));
         }
