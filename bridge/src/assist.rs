@@ -56,7 +56,19 @@ pub(crate) struct Assist {
     bot_holds: bool,
     /// When the game was last looked at for a bot that only watches.
     looked: Option<Instant>,
+    /// What the bot asked while the game was not ready.
+    held: Held,
 }
+
+/// What the bot asked, and whether it left, while the game was not ready to be asked.
+#[derive(Debug, Default)]
+struct Held {
+    asked: Vec<Asked>,
+    bot_left: bool,
+}
+
+/// The most requests kept for a game that is not ready; more are refused.
+const HELD_MOST: usize = 64;
 
 impl Assist {
     /// Opens the bot API on `port`, if one is given, and tells `notices` where bots connect,
@@ -95,23 +107,37 @@ impl Assist {
         notices: &mut impl FnMut(BotNotice),
     ) -> io::Result<()> {
         let now = Instant::now();
-        let orders = people.take_orders();
-        let heard = people.take_heard();
         let (asked, bot_left) = match &mut self.bots {
             Some(bots) => bots.poll(now),
             None => (Vec::new(), false),
         };
+        let mut held = std::mem::take(&mut self.held);
+        if bot_left {
+            // Asked by the bot that went, and for nobody now.
+            held.asked.clear();
+        }
+        held.asked.extend(asked);
+        let (asked, bot_left) = (held.asked, held.bot_left || bot_left);
         let watching = self.bots.as_ref().is_some_and(Bots::has_bot);
-        let asked_nothing = orders.is_empty() && asked.is_empty() && !bot_left;
+        let asked_nothing = !people.has_orders() && asked.is_empty() && !bot_left;
         let is_idle = asked_nothing && self.travel.doing().is_none();
         // A bot that only watches is told of moves soon enough at a tenth of a second.
         let is_look_due = watching
             && self
                 .looked
                 .is_none_or(|looked| now.saturating_duration_since(looked) >= WATCH_EVERY);
-        if is_idle && !is_look_due || !mailbox.is_ready()? {
+        // The chat heard meanwhile waits in `people` for the next look.
+        if is_idle && !is_look_due {
             return Ok(());
         }
+        if !mailbox.is_ready()? {
+            // As through a reset: kept for when the game is back, as the player's orders and
+            // the chat are in `people`, and not lost.
+            self.hold(asked, bot_left);
+            return Ok(());
+        }
+        let orders = people.take_orders();
+        let heard = people.take_heard();
         self.looked = Some(now);
         let me = connection.player();
         let others = named(people, me, &drawn.sample(now));
@@ -184,6 +210,20 @@ impl Assist {
             }
         }
         Ok(())
+    }
+
+    /// Keeps what the bot asked for a turn when the game is ready, refusing what is past
+    /// `HELD_MOST`: a bot asking over and over of a game that is not coming back is no reason
+    /// to keep its requests without end.
+    fn hold(&mut self, asked: Vec<Asked>, bot_left: bool) {
+        self.held.bot_left = bot_left;
+        for one in asked {
+            if self.held.asked.len() < HELD_MOST {
+                self.held.asked.push(one);
+            } else if let Some(bots) = &mut self.bots {
+                bots.refuse(one.ticket, "the game is not ready; ask again once it is");
+            }
+        }
     }
 
     /// Answers one request of the bot's.
@@ -303,4 +343,54 @@ pub(crate) fn named(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Assist;
+    use crate::client::{Connection, Received};
+    use crate::interpolation::Interpolator;
+    use crate::mailbox::Mailbox;
+    use crate::mailbox::testing::{game, make_ready};
+    use crate::people::People;
+    use crate::ram::N64Ram;
+    use crate::session::testing::options;
+    use b3313_protocol::{ChatLine, Message};
+    use b3313_server::{Config, StopOnDrop, serve};
+    use std::io;
+    use std::net::{Ipv4Addr, UdpSocket};
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+
+    #[test]
+    fn chat_heard_on_an_idle_turn_waits_for_the_next_look() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let process = game();
+            make_ready(&process)?;
+            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut connection = Connection::join(server, "", 0)?;
+            let mut people = People::new(&options(server));
+            let text = Message::new("hello").ok_or_else(|| io::Error::other("not a line"))?;
+            let mut received = Received::default();
+            received.said.push(ChatLine {
+                id: 1,
+                from: None,
+                text,
+            });
+            people.receive(connection.player(), &mut received, &mut |_| {});
+
+            // Nothing asked and no look due, as on most turns between a watching bot's looks.
+            let mut assist = Assist::default();
+            let drawn = Interpolator::default();
+            assist.turn(&mailbox, &mut connection, &mut people, (&drawn, true), &mut |_| {})?;
+
+            assert_eq!(people.take_heard(), [(None, "hello".to_owned())]);
+            Ok(())
+        })
+    }
 }
