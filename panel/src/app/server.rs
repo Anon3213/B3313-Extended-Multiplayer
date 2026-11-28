@@ -82,8 +82,9 @@ impl Panel {
             return;
         }
         // A server started again keeps the host password it made up before, which the
-        // host's own bridge still holds; the settings' own, if they have one, stands.
-        let made_up = self.pending.password.take().unwrap_or_default();
+        // host's own bridge still holds; the settings' own, if they have one, stands. Kept
+        // for a start that fails too.
+        let made_up = self.pending.password.clone().unwrap_or_default();
         let host_password = if config.host_password.is_empty() {
             made_up
         } else {
@@ -304,17 +305,13 @@ impl Panel {
     /// next server's taking this one's host password.
     fn stop_server(&mut self, restarting: bool, cx: &mut Context<Self>) {
         if let Some(running) = self.running.take() {
+            self.keep_host_password(&running);
             let notices = if restarting {
                 // The router's port stays open for the next server: see `start`.
                 if let (RouterPort::Open(map), Reach::Network(local)) =
                     (running.port, running.reach)
                 {
                     self.pending.port = Some((local, map));
-                }
-                // Only one the panel made up: the settings' own is theirs to change, and
-                // one taken out of them to revoke it must not live on in the next server.
-                if running.config.host_password.is_empty() {
-                    self.pending.password = Some(running.server.host_password().to_owned());
                 }
                 running.server.stop_to_restart()
             } else {
@@ -330,6 +327,16 @@ impl Panel {
         self.address
             .update(cx, |input, cx| input.set_disabled(false, cx));
         cx.notify();
+    }
+
+    /// Keeps the host password the panel made up for `running`, for the next server it starts,
+    /// however this one stopped: the panel's own player's bridge, which joins again by itself,
+    /// holds it, and would come back no host. Only one the panel made up: the settings' own is
+    /// theirs to change, and one taken out of them to revoke it must not live on.
+    fn keep_host_password(&mut self, running: &Running) {
+        if running.config.host_password.is_empty() {
+            self.pending.password = Some(running.server.host_password().to_owned());
+        }
     }
 
     /// What follows the server's no longer running, however it came to stop.
@@ -395,13 +402,17 @@ impl Panel {
                 }
             }
             Notice::Failed(message) => {
-                self.running = None;
+                if let Some(running) = self.running.take() {
+                    self.keep_host_password(&running);
+                }
                 self.server_stopped();
                 self.report_problem(message);
             }
             // The log already has who ended it, from the server's own event.
             Notice::Ended => {
-                self.running = None;
+                if let Some(running) = self.running.take() {
+                    self.keep_host_password(&running);
+                }
                 self.server_stopped();
                 self.dashboard
                     .note(Kind::Session, "Server stopped".to_owned(), now);
