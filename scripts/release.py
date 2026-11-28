@@ -85,6 +85,9 @@ def _build_environment() -> dict[str, str]:
         stdout=subprocess.PIPE,
         encoding="utf-8",
     ).stdout.strip()
+    # Built from the staged files, which that commit lacks: its crash reports say so.
+    if subprocess.run(("git", "diff", "--cached", "--quiet"), cwd=ROOT, check=False).returncode:
+        commit += "+staged"
     return {
         **os.environ,
         "B3313_COMMIT": commit,
@@ -99,6 +102,8 @@ def _build_environment() -> dict[str, str]:
 def _copy_sources() -> None:
     """Puts the files git tracks, as they are committed or staged, into the release folder:
     a release is built from those, and not from whatever else is in the working folder."""
+    if subprocess.run(("git", "diff", "--quiet"), cwd=ROOT, check=False).returncode:
+        print("Changes not staged are left out of the release: git add them first.", flush=True)
     if SOURCES.exists():
         shutil.rmtree(SOURCES)
     export = ("git", "checkout-index", "--all", f"--prefix={SOURCES.as_posix()}/")
@@ -126,7 +131,13 @@ def names_home(file: Path) -> bool:
     # Lowered as bytes on both sides, which changes only plain letters: lowering the name as
     # text would change an accented capital too, which the file's bytes still have.
     contents = _readable_bytes(file).lower()
-    spellings = (home, home.replace("\\", "/"))
+    forward = home.replace("\\", "/")
+    # Also with each backslash doubled, as Rust's Debug and JSON write a path, and as Git Bash
+    # and WSL name a Windows drive.
+    spellings = {home, forward, home.replace("\\", "\\\\")}
+    drive, colon, rest = forward.partition(":")
+    if colon:
+        spellings |= {f"/{drive}{rest}", f"/mnt/{drive}{rest}"}
     return any(
         spelling.encode(encoding).lower() in contents
         for spelling in spellings

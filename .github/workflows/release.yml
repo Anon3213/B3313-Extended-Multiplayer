@@ -17,7 +17,12 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
+      # Every checkout leaves out the token, which could write to the repository: the build
+      # runs hundreds of other people's crates' build scripts, and only the steps that make
+      # the release need the token, which they are given.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Before anything is built: a tag is for the version the panel says it is, and that
       # version has its part of CHANGELOG.md, from its heading to the next, which is the
       # draft's text.
@@ -47,6 +52,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The libraries GPUI draws the panel with.
       - run: |
           sudo apt-get update
@@ -80,6 +87,8 @@ jobs:
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install --no-self-update && rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked -p b3313-server --target ${{ matrix.target }}

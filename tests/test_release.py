@@ -54,7 +54,12 @@ def test_a_file_that_names_the_builders_home_folder_is_found(tmp_path: Path) -> 
         "with the other slashes": home.replace("\\", "/").encode(),
         "in capitals": home.upper().encode(),
         "as Windows keeps text": home.encode("utf-16-le"),
+        "as Rust's Debug or JSON writes it": home.replace("\\", "\\\\").encode(),
     }
+    drive, colon, rest = home.replace("\\", "/").partition(":")
+    if colon:
+        written["as Git Bash writes it"] = f"/{drive.lower()}{rest}".encode()
+        written["as WSL writes it"] = f"/mnt/{drive.lower()}{rest}".encode()
     for how, contents in written.items():
         file = tmp_path / "program.exe"
         file.write_bytes(b"\x00before " + contents + b" after\x00")

@@ -12,15 +12,17 @@ _ROOT = Path(__file__).resolve().parent.parent
 
 _PANEL = ("--manifest-path", "panel/Cargo.toml")
 
+# `--locked` so that a lock file left behind its manifests fails here, as the release's build
+# would after the tag is pushed, instead of being quietly rewritten.
 _COMMANDS = (
     ("cargo", "fmt", "--check"),
-    ("cargo", "clippy", "--all-targets", "--", "-D", "warnings"),
-    ("cargo", "nextest", "run"),
+    ("cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"),
+    ("cargo", "nextest", "run", "--locked"),
     ("cargo", "deny", "check"),
     # The control panel is a workspace of its own, with its own dependency policy.
     ("cargo", "fmt", "--check", *_PANEL),
-    ("cargo", "clippy", "--all-targets", *_PANEL, "--", "-D", "warnings"),
-    ("cargo", "nextest", "run", *_PANEL),
+    ("cargo", "clippy", "--locked", "--all-targets", *_PANEL, "--", "-D", "warnings"),
+    ("cargo", "nextest", "run", "--locked", *_PANEL),
     ("cargo", "deny", *_PANEL, "check"),
     ("uv", "run", "--no-sync", "ruff", "check"),
     ("uv", "run", "--no-sync", "ruff", "format", "--check"),
