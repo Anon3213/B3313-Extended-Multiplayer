@@ -29,6 +29,7 @@ pub mod objects;
 pub mod pacing;
 #[cfg(windows)]
 mod people;
+pub mod player;
 pub mod pointer;
 #[cfg(windows)]
 pub mod process;

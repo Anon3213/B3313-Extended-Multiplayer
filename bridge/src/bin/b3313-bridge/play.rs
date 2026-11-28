@@ -1,0 +1,455 @@
+//! `setup`, `play` and `host`: the player's game readied and joined as the panel's Play page
+//! readies and joins it, with the same code (`b3313_bridge::join`), and bot games and a hosted
+//! server as its Bots page and Overview run them.
+
+use crate::args::Flags;
+use crate::report::Reporter;
+use b3313_bridge::bot_games::{self, BotGame};
+use b3313_bridge::files;
+use b3313_bridge::game_setup::{self, GAMES};
+use b3313_bridge::host::{self, Host};
+use b3313_bridge::join::{Bridge, Hosting, Notice, Request};
+use b3313_bridge::player::PlayerSettings;
+use b3313_bridge::process::{EMULATOR, find_processes};
+use b3313_bridge::session::Event;
+use b3313_bridge::text::ChatSize;
+use b3313_bridge::typing::{chat_key, chat_lines, chat_seconds};
+use b3313_protocol::invite::read_invite;
+use b3313_protocol::secure::join_code;
+use b3313_protocol::{Outfit, PlayerId};
+use b3313_server::address::{Reach, local_network_ip, reach};
+use b3313_server::bans::{BanList, read_ban_file};
+use b3313_server::console::with_numbers;
+use b3313_server::{Command, Config, Event as ServerEvent, Kind};
+use std::fmt::Write as _;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+/// How often the session's reports are looked at.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// The endings a player chose or expects, which are no failure.
+const ENDED_AS_MEANT: [&str; 3] = ["Left", "Game closed", "Session ended"];
+
+/// An option's value: given on the command line, or else in its environment variable.
+fn chosen(flag: Option<&String>, variable: &str) -> Option<String> {
+    flag.cloned().or_else(|| {
+        std::env::var(variable)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    })
+}
+
+/// Builds the multiplayer game into the panel's folder, where `play` and the panel find it.
+pub fn setup(vanilla: &Path, patch: &Path) -> Result<(), String> {
+    let built = game_setup::set_up(vanilla, patch)?;
+    println!(
+        "Built B3313 {} at {}.\nJoin a session with it: b3313-bridge play <server address or \
+         join code>",
+        built.game.name,
+        built.rom.display()
+    );
+    Ok(())
+}
+
+const NO_GAME: &str = "There is no game yet: build it with b3313-bridge setup <Super Mario 64 \
+                       ROM> <B3313 patch>, or give one with --rom.";
+
+/// The game to play: as given, or the panel's, or the only one built.
+fn game_rom(flags: &Flags, saved: &PlayerSettings) -> Result<PathBuf, String> {
+    let given = flags
+        .rom
+        .clone()
+        .or_else(|| std::env::var_os("B3313_ROM").map(PathBuf::from));
+    if let Some(rom) = given.or_else(|| saved.rom.clone()) {
+        return Ok(rom);
+    }
+    let built: Vec<PathBuf> = GAMES
+        .iter()
+        .filter_map(game_setup::Game::rom_path)
+        .filter(|path| path.exists())
+        .collect();
+    match built.as_slice() {
+        [rom] => Ok(rom.clone()),
+        [] => Err(NO_GAME.to_owned()),
+        several => {
+            let listed: Vec<String> = several.iter().map(|p| p.display().to_string()).collect();
+            Err(format!(
+                "Several games are built; choose one with --rom: {}",
+                listed.join(", ")
+            ))
+        }
+    }
+}
+
+/// The emulator to join with: the one given, or the only one running, or none, for the
+/// session to start one.
+fn emulator(flags: &Flags) -> Result<Option<u32>, String> {
+    if flags.pid.is_some() {
+        return Ok(flags.pid);
+    }
+    let running = find_processes(EMULATOR).unwrap_or_default();
+    match running.as_slice() {
+        [] => Ok(None),
+        [pid] => {
+            println!("Joining with the RetroArch already running (process {pid}).");
+            Ok(Some(*pid))
+        }
+        several => {
+            let listed: Vec<String> = several.iter().map(u32::to_string).collect();
+            Err(format!(
+                "Several RetroArch are running (processes {}): choose one with --pid.",
+                listed.join(", ")
+            ))
+        }
+    }
+}
+
+/// What to join with: the options, else their environment variables, else the panel's.
+pub fn player_request(
+    flags: &Flags,
+    saved: &PlayerSettings,
+    server: String,
+) -> Result<Request, String> {
+    let key_of = |flag: Option<&String>, variable: &str, saved: Option<char>| {
+        chosen(flag, variable).map_or(saved, |named| chat_key(&named))
+    };
+    let outfit = match chosen(flags.color.as_ref(), "B3313_COLOR") {
+        Some(named) => Some(
+            Outfit::named(&named)
+                .ok_or_else(|| format!("{named} names no colors; /color in the chat lists them"))?,
+        ),
+        None => saved.outfit,
+    };
+    let chat_seconds = match chosen(flags.chat_seconds.as_ref(), "B3313_CHAT_SECONDS") {
+        Some(named) => chat_seconds(&named).ok_or("--chat-seconds is 3 to 120")?,
+        None => saved.chat_seconds,
+    };
+    let chat_lines = match chosen(flags.chat_lines.as_ref(), "B3313_CHAT_LINES") {
+        Some(named) => chat_lines(&named).ok_or("--chat-lines is 1 to 6")?,
+        None => saved.chat_lines,
+    };
+    let chat_size = match chosen(flags.chat_size.as_ref(), "B3313_CHAT_SIZE") {
+        Some(named) => ChatSize::named(&named).ok_or("--chat-size is normal or large")?,
+        None => saved.chat_size,
+    };
+    let bot_port = match chosen(flags.bot_port.as_ref(), "B3313_BOT_PORT") {
+        Some(named) if named.trim().eq_ignore_ascii_case("off") => None,
+        Some(named) => Some(
+            named
+                .trim()
+                .parse()
+                .ok()
+                .filter(|&port| port != 0)
+                .ok_or_else(|| format!("{named} is no port for a bot"))?,
+        ),
+        None => saved.bot_port,
+    };
+    let variable_is = |variable: &str, wanted: &str| {
+        std::env::var(variable).is_ok_and(|value| value.trim().eq_ignore_ascii_case(wanted))
+    };
+    let rom = game_rom(flags, saved)?;
+    // The ROM is built again from these when it is older than this program, as the panel does.
+    let sources = saved.sources.clone();
+    Ok(Request {
+        rom,
+        sources,
+        pid: emulator(flags)?,
+        server,
+        password: String::new(),
+        host_password: String::new(),
+        name: chosen(flags.name.as_ref(), "B3313_NAME").unwrap_or_else(|| saved.name.clone()),
+        outfit,
+        chat_key: key_of(flags.chat_key.as_ref(), "B3313_CHAT_KEY", saved.chat_key),
+        chat_seconds,
+        chat_lines,
+        chat_on_hover: flags.chat_hover
+            || variable_is("B3313_CHAT_HOVER", "on")
+            || saved.chat_on_hover,
+        chat_size,
+        minimap: !(flags.no_minimap || variable_is("B3313_MINIMAP", "off")) && saved.minimap,
+        map_key: key_of(flags.map_key.as_ref(), "B3313_MAP_KEY", saved.map_key),
+        bot_port,
+        hosting: None,
+        bot_of: None,
+    })
+}
+
+fn saved_settings(flags: &Flags) -> PlayerSettings {
+    if flags.ignore_panel {
+        PlayerSettings::default()
+    } else {
+        PlayerSettings::load()
+    }
+}
+
+/// Joins `server`, or the invite's, or the panel's last.
+pub fn play(server: Option<String>, flags: &Flags, stop: &AtomicBool) -> Result<(), String> {
+    let saved = saved_settings(flags);
+    let (server, invited) = match (server, &flags.invite) {
+        (Some(_), Some(_)) => return Err("Give a server or --invite, not both.".to_owned()),
+        (None, Some(file)) => {
+            let text = std::fs::read_to_string(file)
+                .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+            let invite = read_invite(&text)
+                .ok_or_else(|| format!("{} holds no server address", file.display()))?;
+            (invite.address, invite.password)
+        }
+        (Some(server), None) => (server, None),
+        (None, None) => {
+            let last = saved.last_server.as_ref().ok_or(
+                "Give a server's address or join code, or --invite <file>; with neither, the \
+                 server the panel joined last is joined, and it has joined none.",
+            )?;
+            (last.address.clone(), None)
+        }
+    };
+    // The panel's saved passwords are of the server they were saved with.
+    let kept = saved
+        .last_server
+        .as_ref()
+        .filter(|last| last.address == server);
+    let server = match std::env::var("B3313_SERVER_KEY") {
+        Ok(key) if !server.contains('#') => format!("{server}#{}", key.trim()),
+        _ => server,
+    };
+    let mut request = player_request(flags, &saved, server)?;
+    request.password = std::env::var("B3313_PASSWORD")
+        .ok()
+        .or(invited)
+        .or_else(|| kept.and_then(|last| last.password.clone()))
+        .unwrap_or_default();
+    request.host_password = std::env::var("B3313_HOST_PASSWORD")
+        .ok()
+        .or_else(|| kept.and_then(|last| last.host_password.clone()))
+        .unwrap_or_default();
+    run_session(&request, None, flags, stop)
+}
+
+/// The server a `host` runs, and the ban list it keeps.
+struct Hosted {
+    host: Host,
+    bans: BanList,
+}
+
+/// Hosts a session in this program and joins it as its host.
+pub fn host(address: Option<SocketAddr>, flags: &Flags, stop: &AtomicBool) -> Result<(), String> {
+    let mut config = match &flags.config {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            Config::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?
+        }
+        None => Config::default(),
+    };
+    let listen = address.unwrap_or(config.standalone.listen);
+    if let Some(path) = &config.ban_file {
+        config.bans = read_ban_file(path)?;
+    }
+    let bans = BanList::new(config.ban_file.clone(), config.bans.clone());
+    config.key = host::server_key(&config, files::folder().as_deref())?;
+    let password = config.password.clone();
+    let host = Host::start(&listen.to_string(), config)?;
+    let heard = host.address();
+    let code = match reach(heard, local_network_ip()) {
+        Reach::ThisPc(place) | Reach::Network(place) => join_code(&place.to_string(), &host.key()),
+        Reach::Unknown { port } => {
+            join_code(&format!("<this machine's address>:{port}"), &host.key())
+        }
+    };
+    println!(
+        "Hosting a session on {heard}. Give players this join code:\n  {code}\nYou join as its \
+         host. Lines typed after a ! are the server's console commands, as !list or !status."
+    );
+    // Joined at this machine's own address, which a server on every network hears too.
+    let ip = if heard.ip().is_unspecified() {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        heard.ip()
+    };
+    let saved = saved_settings(flags);
+    let mut request = player_request(flags, &saved, SocketAddr::new(ip, heard.port()).to_string())?;
+    request.password = password;
+    request.hosting = Some(Hosting {
+        address: heard,
+        key: host.key(),
+        host_password: host.host_password().to_owned(),
+    });
+    run_session(&request, Some(Hosted { host, bans }), flags, stop)
+}
+
+/// Each line typed into the console, until it closes.
+fn typed_lines() -> Receiver<String> {
+    let (lines, typed) = mpsc::channel();
+    thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    typed
+}
+
+/// Runs the session until it ends, with its bot games and the server it hosts, if it does.
+fn run_session(
+    request: &Request,
+    mut hosted: Option<Hosted>,
+    flags: &Flags,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let bridge = Bridge::start(request.clone())?;
+    let typed = typed_lines();
+    let mut reporter = Reporter::new(&request.server, flags.reports);
+    let mut bots: Vec<BotGame> = Vec::new();
+    // What was last said of each bot game, said again only when it changes.
+    let mut bot_lines: Vec<String> = Vec::new();
+    let (mut me, mut leaving) = (None::<PlayerId>, false);
+    loop {
+        for notice in bridge.drain() {
+            match notice {
+                Notice::Event(event) => {
+                    if let Event::Joined(player) = event {
+                        me = Some(player);
+                    }
+                    let listed = matches!(event, Event::Roster(_));
+                    reporter.event(&event);
+                    if listed
+                        && bots.is_empty()
+                        && flags.bots > 0
+                        && let Some(me) = me
+                    {
+                        bots = start_bots(request, flags, &reporter.name_of(me));
+                        bot_lines = vec![String::new(); bots.len()];
+                    }
+                }
+                Notice::SaveNotCopied => println!(
+                    "No save of this game was found to copy aside first. The session adds to \
+                     your save; copy it yourself if it matters."
+                ),
+                Notice::GameStarted(pid) => {
+                    println!("Started the game in Parallel Launcher's RetroArch (process {pid}).");
+                }
+                Notice::Ended {
+                    headline,
+                    reason,
+                    detail,
+                } => {
+                    println!("{reason}");
+                    if let Some(detail) = detail {
+                        println!("  ({detail})");
+                    }
+                    drop(bots);
+                    if let Some(Hosted { host, mut bans }) = hosted {
+                        for notice in host.stop() {
+                            server_notice(notice, Some(&mut bans));
+                        }
+                    }
+                    return if leaving || ENDED_AS_MEANT.contains(&headline) {
+                        Ok(())
+                    } else {
+                        Err(headline.to_owned())
+                    };
+                }
+            }
+        }
+        for (bot, said) in bots.iter_mut().zip(&mut bot_lines) {
+            bot.poll();
+            let line = bot_line(bot);
+            if line != *said {
+                println!("{line}");
+                *said = line;
+            }
+        }
+        if let Some(hosted) = &mut hosted {
+            for notice in hosted.host.drain() {
+                server_notice(notice, Some(&mut hosted.bans));
+            }
+        }
+        for line in typed.try_iter() {
+            match (&hosted, line.trim().strip_prefix('!')) {
+                (Some(hosted), Some(command)) => console(&hosted.host, command, &reporter),
+                _ => bridge.say(line),
+            }
+        }
+        if stop.load(Ordering::Relaxed) && !leaving {
+            leaving = true;
+            bridge.ask_to_leave();
+        }
+        thread::sleep(LOOK_EVERY);
+    }
+}
+
+/// What a bot game's line says: where it is, where a bot plays it, and whom it follows.
+fn bot_line(bot: &BotGame) -> String {
+    let mut line = format!("{}: {}", bot.name, bot.status.describe());
+    // Writing to a String cannot fail.
+    if let Some(address) = bot.address {
+        let _ = write!(line, "; a bot plays it at {address}");
+    }
+    if let Some(following) = &bot.following {
+        let _ = write!(line, "; following {following}");
+    }
+    line
+}
+
+/// Starts the bot games asked for, now that the player is in the session as `me`.
+fn start_bots(request: &Request, flags: &Flags, me: &str) -> Vec<BotGame> {
+    let follow = flags.follow.then(|| me.to_owned());
+    (1..=flags.bots)
+        .filter_map(|number| {
+            let started = bot_games::port(request.bot_port, number)
+                .ok_or_else(|| "no port is left for it".to_owned())
+                .and_then(|port| BotGame::start(request, number, port, follow.clone()));
+            match started {
+                Ok(game) => Some(game),
+                Err(why) => {
+                    println!("Bot {number} did not start: {why}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Prints what the hosted server reports, but its routine reports and the chat, which the
+/// session prints, and keeps its ban file up to date.
+fn server_notice(notice: host::Notice, bans: Option<&mut BanList>) {
+    match notice {
+        host::Notice::Event(event) => {
+            if let Some(bans) = bans
+                && let Err(why) = bans.update(&event)
+            {
+                println!("[server] {why}");
+            }
+            let routine = matches!(
+                event,
+                ServerEvent::Link(..) | ServerEvent::Movement(..) | ServerEvent::Ticks(_)
+            );
+            if !routine && Kind::of(&event) != Kind::Chat {
+                for line in event.to_string().lines() {
+                    println!("[server] {line}");
+                }
+            }
+        }
+        host::Notice::Failed(why) => println!("[server] {why}"),
+        host::Notice::Ended => println!("[server] The session was ended; the server has stopped."),
+    }
+}
+
+/// Carries out a console command typed after a `!`.
+fn console(host: &Host, typed: &str, reporter: &Reporter) {
+    let parsed = with_numbers(typed, reporter.names()).and_then(|line| Command::parse(&line));
+    match parsed {
+        Ok(Command::Restart) => {
+            println!("[server] Stop and start b3313-bridge host to restart its server.");
+        }
+        Ok(Command::Invite) => println!("[server] The join code was given as hosting began."),
+        Ok(command) => host.send(command),
+        Err(message) => println!("[server] {message}"),
+    }
+}

@@ -1,0 +1,148 @@
+//! `b3313-bridge`: joins sessions from a command line, for developers, testers and players who
+//! skip the panel. `play` and `host` ready the game and join as the panel's Play page does,
+//! with the same code; the first form joins with an emulator already running the game, as it
+//! is, which the project's demo scripts use.
+
+mod args;
+mod play;
+mod report;
+
+use args::{Flags, Mode, USAGE};
+use b3313_bridge::client::resolve;
+use b3313_bridge::player::PlayerSettings;
+use b3313_bridge::session::{self, End, Input, Options};
+use b3313_protocol::PROTOCOL_VERSION;
+use b3313_protocol::secure::split_join_code;
+use report::Reporter;
+use std::error::Error;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+/// The release this program is part of.
+const VERSION: &str = env!("B3313_VERSION");
+
+/// Set by Ctrl+C. The session then ends as the panel's Leave ends one: the server is told,
+/// and the session is taken out of the game, where a killed bridge leaves both to time out.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Has Ctrl+C and Ctrl+Break set `STOP`, where they would end the program at once.
+#[cfg(windows)]
+fn leave_on_ctrl_c() {
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+
+    /// Called by Windows on a thread of its own; says whether the key was dealt with.
+    unsafe extern "system" fn on_control(kind: u32) -> windows_sys::core::BOOL {
+        let is_ours = kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT;
+        if is_ours {
+            STOP.store(true, Ordering::Relaxed);
+        }
+        windows_sys::core::BOOL::from(is_ours)
+    }
+
+    // SAFETY: `on_control` has the signature the call asks for and lives as long as the
+    // program, and all it does is store to an atomic, which any thread may.
+    let added = unsafe { SetConsoleCtrlHandler(Some(on_control), 1) };
+    if added == 0 {
+        eprintln!("Ctrl+C will end the bridge at once, without leaving the session in order.");
+    }
+}
+
+#[cfg(not(windows))]
+fn leave_on_ctrl_c() {}
+
+/// Sends each line typed into the console to the chat, until the console closes.
+fn chat_from_console() -> Receiver<Input> {
+    let (lines, says) = mpsc::channel();
+    thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if lines.send(Input::Say(line)).is_err() {
+                break;
+            }
+        }
+    });
+    says
+}
+
+/// The first form: joins with the emulator `pid`, already running the game at `rom`, as it
+/// is. Its options are read as `play` reads them, but for the panel's settings.
+fn attach(rom: PathBuf, pid: u32, server: String, flags: Flags) -> Result<(), Box<dyn Error>> {
+    let flags = Flags {
+        rom: Some(rom),
+        pid: Some(pid),
+        ..flags
+    };
+    let request = play::player_request(&flags, &PlayerSettings::default(), server)?;
+    let (name, in_code) = split_join_code(&request.server)?;
+    let server_key = match (in_code, std::env::var("B3313_SERVER_KEY")) {
+        (Some(key), _) => Some(key),
+        (None, Ok(key)) => Some(
+            key.trim()
+                .parse()
+                .map_err(|error| format!("B3313_SERVER_KEY is not a server's key: {error}"))?,
+        ),
+        (None, Err(_)) => None,
+    };
+    let address = resolve(name).map_err(|error| format!("cannot find {name}: {error}"))?;
+    let options = Options {
+        rom: std::fs::read(&request.rom)
+            .map_err(|error| format!("cannot read {}: {error}", request.rom.display()))?,
+        pid,
+        server: address,
+        server_name: Some(name.to_owned()),
+        server_key,
+        password: std::env::var("B3313_PASSWORD").unwrap_or_default(),
+        name: request.name,
+        outfit: request.outfit,
+        host_password: std::env::var("B3313_HOST_PASSWORD").unwrap_or_default(),
+        chat_key: request.chat_key,
+        chat_seconds: request.chat_seconds,
+        chat_lines: request.chat_lines,
+        chat_on_hover: request.chat_on_hover,
+        chat_size: request.chat_size,
+        minimap: request.minimap,
+        map_key: request.map_key,
+        bot_port: request.bot_port,
+    };
+    let says = chat_from_console();
+    let mut reporter = Reporter::new(name, flags.reports);
+    let end = session::run(&options, &STOP, &says, |event| reporter.event(&event))?;
+    match end {
+        // Closing the game is the usual way to finish.
+        End::GameClosed(_) | End::Left => {
+            println!("{}", end.describe());
+            Ok(())
+        }
+        End::ServerSilent | End::Removed(_) | End::Refused(_) | End::NetworkFailing(_) => {
+            Err(end.describe().into())
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let (mode, flags) = args::parse(std::env::args().skip(1))?;
+    leave_on_ctrl_c();
+    match mode {
+        Mode::Help => println!("{USAGE}"),
+        Mode::Version => println!("b3313-bridge {VERSION} (protocol {PROTOCOL_VERSION})"),
+        Mode::Setup { vanilla, patch } => play::setup(&vanilla, &patch)?,
+        Mode::Play { server } => play::play(server, &flags, &STOP)?,
+        Mode::Host { address } => play::host(address, &flags, &STOP)?,
+        Mode::Attach { rom, pid, server } => attach(rom, pid, server, flags)?,
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}

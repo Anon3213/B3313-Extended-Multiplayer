@@ -1,0 +1,162 @@
+//! The player's own settings as the panel saves them (`panel.conf` in `files::folder`), for
+//! `b3313-bridge`, which plays with them wherever its command line says nothing else, as the
+//! panel would. The panel writes the file (`panel/src/preferences.rs`), and a test of the
+//! panel's checks that this reads what it writes.
+
+use crate::text::ChatSize;
+use crate::typing::{
+    DEFAULT_CHAT_KEY, DEFAULT_CHAT_LINES, DEFAULT_CHAT_SECONDS, DEFAULT_MAP_KEY, chat_key,
+    chat_lines, chat_seconds,
+};
+use b3313_protocol::Outfit;
+use std::path::PathBuf;
+
+/// The server the player joined last, as the panel lists it first among its recent ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastServer {
+    /// Its address, or its join code once its key is known.
+    pub address: String,
+    /// Kept only if the player let the panel remember them.
+    pub password: Option<String>,
+    pub host_password: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayerSettings {
+    /// The multiplayer ROM the player plays.
+    pub rom: Option<PathBuf>,
+    /// Their Super Mario 64 ROM and B3313 patch, which the ROM is built again from when it is
+    /// older than this program.
+    pub sources: Option<(PathBuf, PathBuf)>,
+    /// Empty leaves the name to the server.
+    pub name: String,
+    pub outfit: Option<Outfit>,
+    pub chat_key: Option<char>,
+    pub chat_seconds: u8,
+    pub chat_lines: u8,
+    pub chat_on_hover: bool,
+    pub chat_size: ChatSize,
+    pub minimap: bool,
+    pub map_key: Option<char>,
+    pub bot_port: Option<u16>,
+    pub last_server: Option<LastServer>,
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            rom: None,
+            sources: None,
+            name: String::new(),
+            outfit: None,
+            chat_key: Some(DEFAULT_CHAT_KEY),
+            chat_seconds: DEFAULT_CHAT_SECONDS,
+            chat_lines: DEFAULT_CHAT_LINES,
+            chat_on_hover: false,
+            chat_size: ChatSize::default(),
+            minimap: true,
+            map_key: Some(DEFAULT_MAP_KEY),
+            bot_port: None,
+            last_server: None,
+        }
+    }
+}
+
+impl PlayerSettings {
+    /// Reads the settings from the panel's file, or the defaults where it has none: as the
+    /// panel does, a value it cannot read keeps its default.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut settings = Self::default();
+        let (mut sm64_rom, mut patch) = (None, None);
+        let flag = |value: &str, kept: bool| match value {
+            "true" => true,
+            "false" => false,
+            _ => kept,
+        };
+        for (key, value) in text
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.trim(), value.trim()))
+        {
+            match key {
+                "rom" if !value.is_empty() => settings.rom = Some(PathBuf::from(value)),
+                "sm64_rom" if !value.is_empty() => sm64_rom = Some(PathBuf::from(value)),
+                "b3313_patch" if !value.is_empty() => patch = Some(PathBuf::from(value)),
+                "player_name" => value.clone_into(&mut settings.name),
+                "player_color" => settings.outfit = Outfit::named(value),
+                "chat_key" => settings.chat_key = chat_key(value),
+                "chat_seconds" => {
+                    settings.chat_seconds = chat_seconds(value).unwrap_or(settings.chat_seconds);
+                }
+                "chat_lines" => {
+                    settings.chat_lines = chat_lines(value).unwrap_or(settings.chat_lines);
+                }
+                "chat_on_hover" => settings.chat_on_hover = flag(value, settings.chat_on_hover),
+                "chat_size" => settings.chat_size = ChatSize::named(value).unwrap_or_default(),
+                "minimap" => settings.minimap = flag(value, settings.minimap),
+                "map_key" => settings.map_key = chat_key(value),
+                "bot_port" => settings.bot_port = value.parse().ok().filter(|&port| port != 0),
+                // The first is the last joined; the passwords are of the server before them.
+                "server" if !value.is_empty() && settings.last_server.is_none() => {
+                    settings.last_server = Some(LastServer {
+                        address: value.to_owned(),
+                        password: None,
+                        host_password: None,
+                    });
+                }
+                "server" => break,
+                "server_password" if !value.is_empty() => {
+                    if let Some(server) = &mut settings.last_server {
+                        server.password = Some(value.to_owned());
+                    }
+                }
+                "server_host_password" if !value.is_empty() => {
+                    if let Some(server) = &mut settings.last_server {
+                        server.host_password = Some(value.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        settings.sources = sm64_rom.zip(patch);
+        settings
+    }
+
+    /// The settings the panel saved on this PC, or the defaults if it saved none.
+    #[must_use]
+    pub fn load() -> Self {
+        crate::files::folder()
+            .and_then(|folder| std::fs::read_to_string(folder.join("panel.conf")).ok())
+            .map_or_else(Self::default, |text| Self::parse(&text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LastServer, PlayerSettings};
+
+    #[test]
+    fn the_last_server_is_the_first_with_its_own_passwords() {
+        let settings = PlayerSettings::parse(
+            "server = here:1#KEY\nserver_password = in\nserver = there:2\n\
+             server_password = other\n",
+        );
+        let first = LastServer {
+            address: "here:1#KEY".to_owned(),
+            password: Some("in".to_owned()),
+            host_password: None,
+        };
+        assert_eq!(settings.last_server, Some(first));
+    }
+
+    #[test]
+    fn what_cannot_be_read_keeps_its_default() {
+        let settings = PlayerSettings::parse("chat_lines = 99\nminimap = maybe\nnot a line\n");
+        assert_eq!(settings, PlayerSettings::default());
+        let settings = PlayerSettings::parse("chat_key = off\nbot_port = 0\nsm64_rom = a.z64\n");
+        assert_eq!(settings.chat_key, None);
+        assert_eq!(settings.bot_port, None);
+        assert_eq!(settings.sources, None, "a patch is needed too");
+    }
+}

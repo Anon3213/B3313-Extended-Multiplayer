@@ -1,0 +1,230 @@
+//! What `b3313-bridge` is asked to do: which command, and the options that say how to play.
+
+use b3313_bridge::bot_games;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+pub const USAGE: &str = "b3313-bridge joins B3313 Extended Multiplayer sessions, as the control \
+panel's Play page does.
+
+Usage:
+  b3313-bridge setup <Super Mario 64 ROM> <B3313 patch>
+      Builds the multiplayer game, into the panel's folder, from your ROM and a B3313 patch.
+  b3313-bridge play [<server address or join code>] [options]
+      Joins a server with that game, as the panel's Join does: backs up your save, starts
+      Parallel Launcher's RetroArch with the panel's changes unless one is running, and joins.
+      With no server, the last one the panel joined, with its saved password.
+  b3313-bridge host [<address:port>] [--config <settings file>] [options]
+      Hosts a session in this program and joins it as its host. 127.0.0.1:41313 unless given:
+      0.0.0.0:41313 lets in other machines. Lines typed after a ! are the server's console
+      commands (!list, !status, !kick 3...).
+  b3313-bridge <multiplayer ROM> <emulator PID> <server address or join code>
+      Joins with an emulator already running the game, as it is: nothing is built, backed up,
+      started or read from the panel's settings.
+
+Options for play and host, each also an environment variable, and else the panel's setting:
+  --rom <file>            the multiplayer game (B3313_ROM); else the panel's, or the one built
+  --pid <number>          the emulator running it; else the only RetroArch running, or a new one
+  --invite <file>         an invite's text, with the server's address and password
+  --name <name>           the name others see (B3313_NAME)
+  --color <colors>        your outfit, as /color lists them (B3313_COLOR)
+  --chat-key <key|off>    the key that opens the chat in the game (B3313_CHAT_KEY), T unless set
+  --chat-seconds <3-120>  how long the game shows a line (B3313_CHAT_SECONDS)
+  --chat-lines <1-6>      the rows of chat shown at once (B3313_CHAT_LINES)
+  --chat-hover            the mouse resting on the chat shows it (B3313_CHAT_HOVER=on)
+  --chat-size large       the chat drawn twice the size (B3313_CHAT_SIZE)
+  --no-minimap            start with the minimap hidden (B3313_MINIMAP=off)
+  --map-key <key|off>     the key that shows or hides the minimap (B3313_MAP_KEY), M unless set
+  --bot-port <port>       let a bot play your game through 127.0.0.1:<port> (B3313_BOT_PORT)
+  --bots <1-8>            bot games beside yours, once you have joined, each a player
+  --follow                their Marios follow yours until a bot takes over
+  --reports               print your link's report every 10 seconds
+  --no-panel-settings     read nothing from the panel's settings
+
+The session password is B3313_PASSWORD, or an invite's, never an option, where other programs
+could read it; the host password, for the host alone, is B3313_HOST_PASSWORD. B3313_SERVER_KEY
+is the server's key, for an address given without one. Lines typed here go to the chat, as do
+those typed in the game. Ctrl+C leaves the session in order.";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mode {
+    Setup {
+        vanilla: PathBuf,
+        patch: PathBuf,
+    },
+    Play {
+        server: Option<String>,
+    },
+    Host {
+        address: Option<SocketAddr>,
+    },
+    /// The first form, kept as it was: scripts run it.
+    Attach {
+        rom: PathBuf,
+        pid: u32,
+        server: String,
+    },
+    Help,
+    Version,
+}
+
+/// The options given, as typed: each is read as its environment variable is.
+#[derive(Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a switch of the command line, set or not, and none depends on another"
+)]
+pub struct Flags {
+    pub rom: Option<PathBuf>,
+    pub pid: Option<u32>,
+    pub invite: Option<PathBuf>,
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub chat_key: Option<String>,
+    pub chat_seconds: Option<String>,
+    pub chat_lines: Option<String>,
+    pub chat_hover: bool,
+    pub chat_size: Option<String>,
+    pub no_minimap: bool,
+    pub map_key: Option<String>,
+    pub bot_port: Option<String>,
+    pub bots: u8,
+    pub follow: bool,
+    pub reports: bool,
+    pub ignore_panel: bool,
+    pub config: Option<PathBuf>,
+}
+
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), String> {
+    let mut args = args.into_iter();
+    let mut flags = Flags::default();
+    let mut words = Vec::new();
+    while let Some(arg) = args.next() {
+        let name = match arg.as_str() {
+            "-h" => "help",
+            "-V" => "version",
+            arg => {
+                let Some(name) = arg.strip_prefix("--") else {
+                    words.push(arg.to_owned());
+                    continue;
+                };
+                name
+            }
+        };
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("--{name} needs a value; --help lists the options"))
+        };
+        match name {
+            "help" => return Ok((Mode::Help, flags)),
+            "version" => return Ok((Mode::Version, flags)),
+            "rom" => flags.rom = Some(value()?.into()),
+            "pid" => {
+                let pid = value()?;
+                let pid = pid
+                    .parse()
+                    .map_err(|_| format!("--pid {pid} is no process number"))?;
+                flags.pid = Some(pid);
+            }
+            "invite" => flags.invite = Some(value()?.into()),
+            "name" => flags.name = Some(value()?),
+            "color" => flags.color = Some(value()?),
+            "chat-key" => flags.chat_key = Some(value()?),
+            "chat-seconds" => flags.chat_seconds = Some(value()?),
+            "chat-lines" => flags.chat_lines = Some(value()?),
+            "chat-hover" => flags.chat_hover = true,
+            "chat-size" => flags.chat_size = Some(value()?),
+            "no-minimap" => flags.no_minimap = true,
+            "map-key" => flags.map_key = Some(value()?),
+            "bot-port" => flags.bot_port = Some(value()?),
+            "bots" => {
+                let count = value()?;
+                flags.bots = count
+                    .parse()
+                    .ok()
+                    .filter(|count| (1..=bot_games::MOST).contains(count))
+                    .ok_or_else(|| format!("--bots takes 1 to {}, not {count}", bot_games::MOST))?;
+            }
+            "follow" => flags.follow = true,
+            "reports" => flags.reports = true,
+            "no-panel-settings" => flags.ignore_panel = true,
+            "config" => flags.config = Some(value()?.into()),
+            other => return Err(format!("--{other} is no option; --help lists them")),
+        }
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let mode = match words.as_slice() {
+        [] | ["help"] => Mode::Help,
+        ["version"] => Mode::Version,
+        ["setup", vanilla, patch] => Mode::Setup {
+            vanilla: vanilla.into(),
+            patch: patch.into(),
+        },
+        ["setup", ..] => return Err("setup takes your Super Mario 64 ROM and a B3313 patch".into()),
+        ["play"] => Mode::Play { server: None },
+        ["play", server] => Mode::Play {
+            server: Some((*server).to_owned()),
+        },
+        ["host"] => Mode::Host { address: None },
+        ["host", address] => Mode::Host {
+            address: Some(address.parse().map_err(|_| {
+                format!("{address} is not an address and port, such as 0.0.0.0:41313")
+            })?),
+        },
+        [rom, pid, server] => Mode::Attach {
+            rom: rom.into(),
+            pid: pid
+                .parse()
+                .map_err(|_| format!("{pid} is no emulator's process number\n\n{USAGE}"))?,
+            server: (*server).to_owned(),
+        },
+        _ => return Err(format!("b3313-bridge cannot read that.\n\n{USAGE}")),
+    };
+    Ok((mode, flags))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Flags, Mode, parse};
+
+    fn parsed(args: &[&str]) -> Result<(Mode, Flags), String> {
+        parse(args.iter().map(|&arg| arg.to_owned()))
+    }
+
+    #[test]
+    fn each_command_is_read_with_its_options() {
+        let (mode, flags) = parsed(&["play", "here:1#KEY", "--name", "Luigi", "--bots", "2"])
+            .unwrap_or((Mode::Help, Flags::default()));
+        assert_eq!(
+            mode,
+            Mode::Play {
+                server: Some("here:1#KEY".to_owned())
+            }
+        );
+        assert_eq!(flags.name.as_deref(), Some("Luigi"));
+        assert_eq!(flags.bots, 2);
+        let host = parsed(&["--follow", "host", "0.0.0.0:41313"]).map(|(mode, _)| mode);
+        assert!(matches!(host, Ok(Mode::Host { address: Some(_) })));
+        let attach = parsed(&["game.z64", "1234", "here:1"]).map(|(mode, _)| mode);
+        assert!(matches!(attach, Ok(Mode::Attach { pid: 1234, .. })));
+        let setup = parsed(&["setup", "sm64.z64", "b3313.bps"]).map(|(mode, _)| mode);
+        assert!(matches!(setup, Ok(Mode::Setup { .. })));
+        assert!(matches!(parsed(&[]), Ok((Mode::Help, _))));
+    }
+
+    #[test]
+    fn mistakes_explain_themselves() {
+        for wrong in [
+            &["play", "--bots", "9"][..],
+            &["play", "--pid", "many"],
+            &["play", "--name"],
+            &["play", "--colour", "red"],
+            &["setup", "sm64.z64"],
+            &["host", "nowhere"],
+            &["game.z64", "pid", "here:1"],
+        ] {
+            assert!(parsed(wrong).is_err(), "{wrong:?}");
+        }
+    }
+}

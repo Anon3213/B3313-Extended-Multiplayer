@@ -829,18 +829,71 @@ pub fn path() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::StartPage;
     use super::{
         Passwords, Preferences, RECENT_FILES, SIDEBAR_SNAP_WIDTH, SIDEBAR_WIDTH_DEFAULT,
         SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, TOOLTIP_SECONDS_DEFAULT, WindowPlacement,
         dragged_sidebar, sidebar_width,
     };
+    use super::{SavedServer, StartPage};
     use crate::columns::Widths;
     use crate::dashboard::{Kind, LogColumn, PlayerColumn};
     use crate::format::RateUnit;
     use crate::overview_layout::{OverviewLayout, PanelKind};
     use crate::page_layout::{ArrangedPage, PageLayouts};
     use crate::sort::{Sort, SortOrder};
+    use b3313_bridge::player::{LastServer, PlayerSettings};
+
+    #[test]
+    fn the_command_line_bridge_reads_the_player_settings_written_here() {
+        let saved = |address: &str, password: &str| SavedServer {
+            address: address.to_owned(),
+            password: Some(password.to_owned()),
+            host_password: Some("crown".to_owned()),
+        };
+        let preferences = Preferences {
+            rom: Some("game.z64".into()),
+            sm64_rom: Some("sm64.z64".into()),
+            b3313_patch: Some("b3313.bps".into()),
+            player_name: "Luigi".to_owned(),
+            player_outfit: Outfit::named("green"),
+            chat_key: Some('y'),
+            chat_seconds: 15,
+            chat_lines: 3,
+            chat_on_hover: true,
+            chat_size: ChatSize::Large,
+            minimap: false,
+            map_key: None,
+            bot_port: Some(33200),
+            servers: vec![saved("here:1", "in"), saved("there:2", "other")],
+            ..Preferences::default()
+        };
+        let read = PlayerSettings::parse(&preferences.format());
+        let expected = PlayerSettings {
+            rom: Some("game.z64".into()),
+            sources: Some(("sm64.z64".into(), "b3313.bps".into())),
+            name: "Luigi".to_owned(),
+            outfit: Outfit::named("green"),
+            chat_key: Some('y'),
+            chat_seconds: 15,
+            chat_lines: 3,
+            chat_on_hover: true,
+            chat_size: ChatSize::Large,
+            minimap: false,
+            map_key: None,
+            bot_port: Some(33200),
+            last_server: Some(LastServer {
+                address: "here:1".to_owned(),
+                password: Some("in".to_owned()),
+                host_password: Some("crown".to_owned()),
+            }),
+        };
+        assert_eq!(read, expected);
+        // And the defaults are the same defaults.
+        assert_eq!(
+            PlayerSettings::parse(&Preferences::default().format()),
+            PlayerSettings::default()
+        );
+    }
     use crate::theme::{Mode, ThemeName};
     use crate::zoom::Zoom;
     use b3313_bridge::text::ChatSize;
