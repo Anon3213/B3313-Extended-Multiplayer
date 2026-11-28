@@ -316,11 +316,14 @@ impl ObjectSync {
     }
 
     /// Object sync for a server joined again, with the same game: nothing kept of the server
-    /// that was, but which of its words on earlier coins the game has had.
+    /// that was, but which of its words on earlier coins the game has had, and where the
+    /// bridge is in the game's ring of coins collected, so that those collected while the
+    /// server was silent are sent too.
     #[must_use]
     pub fn for_server_joined_again(&self) -> Self {
         Self {
             earlier_coins: self.earlier_coins.for_server_joined_again(),
+            coins_seen: self.coins_seen,
             ..Self::default()
         }
     }
@@ -711,6 +714,17 @@ mod tests {
         second.queue_coins(&earlier);
         assert_eq!(second.coins_waiting.len(), 2);
         Ok(())
+    }
+
+    /// The game plays on alone while its bridge joins again, and its Mario may collect coins
+    /// meanwhile: the bridge goes on in the game's ring from where it was, and sends them.
+    #[test]
+    fn coins_collected_while_joining_again_are_read_after_it() {
+        let sync = ObjectSync {
+            coins_seen: Some(7),
+            ..ObjectSync::default()
+        };
+        assert_eq!(sync.for_server_joined_again().coins_seen, Some(7));
     }
 
     /// The server names an area's earlier coins again after any break in a game's states. A

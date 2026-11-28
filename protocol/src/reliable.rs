@@ -100,6 +100,11 @@ impl<T: Clone> Outbox<T> {
             .retain(|&(waiting, _)| is_newer_id(waiting, Some(id)));
     }
 
+    /// The events not yet acknowledged, oldest first.
+    pub fn waiting(&self) -> impl Iterator<Item = &T> {
+        self.waiting.iter().map(|(_, event)| event)
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.waiting.is_empty()

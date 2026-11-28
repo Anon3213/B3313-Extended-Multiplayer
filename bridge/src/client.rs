@@ -875,6 +875,15 @@ impl Connection {
         });
     }
 
+    /// Takes over the coins `before`, a connection lost, had not had acknowledged, for a server
+    /// joined again with this one. They are numbered anew: the server counts each player's
+    /// coins from nothing, and takes a coin it already has only once.
+    pub fn carry_coins_from(&mut self, before: &Self) {
+        for &coin in before.coins.waiting() {
+            self.coins.push(|id| Coin { id, ..coin });
+        }
+    }
+
     /// Sends the coins the server has not acknowledged, if any. Call it once per send slot.
     ///
     /// # Errors

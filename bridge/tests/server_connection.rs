@@ -1,6 +1,7 @@
 //! The bridge's connection code against a real server on a loopback socket.
 
 use b3313_bridge::client::{Connection, wrong_server};
+use b3313_bridge::mailbox::RingCoin;
 use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{
@@ -200,6 +201,39 @@ fn standing_at(x: f32) -> b3313_protocol::PlayerState {
         *slot = *byte;
     }
     state
+}
+
+/// A bridge that joins again after its server went silent sends with its new connection the
+/// coins the one before had not had acknowledged.
+#[test]
+fn coins_a_lost_connection_had_not_sent_go_with_the_one_joined_again() -> io::Result<()> {
+    with_server(|server| {
+        let mut other = Connection::join(server, "", 0)?;
+        let mut lost = Connection::join(server, "", 0)?;
+        // Collected as the server went silent: queued, and never sent.
+        lost.queue_coin(&RingCoin {
+            place: (16, 1),
+            name: 5,
+            value: 1,
+        });
+        let mut again = Connection::join(server, "", 0)?;
+        again.carry_coins_from(&lost);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut heard = Vec::new();
+        while heard.is_empty() && Instant::now() < deadline {
+            other.send_state(standing_at(0.0))?;
+            again.send_state(standing_at(7.0))?;
+            again.send_coins()?;
+            again.poll(Instant::now())?;
+            heard = other
+                .poll(Instant::now() + Duration::from_millis(33))?
+                .coins;
+        }
+        let names: Vec<u16> = heard.iter().map(|coin| coin.name).collect();
+        assert_eq!(names, [5]);
+        Ok(())
+    })
 }
 
 #[test]

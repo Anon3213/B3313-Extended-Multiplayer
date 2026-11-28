@@ -536,6 +536,9 @@ fn rejoin<M: ProcessMemory>(
             Err(error) => return Err(End::Refused(error)),
         }
     };
+    let mut joined = joined;
+    // The coins collected as the server went silent, which it never had.
+    joined.carry_coins_from(link.connection);
     *link.connection = joined;
     link.session.start_again(Instant::now());
     link.people.rejoined();
