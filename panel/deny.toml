@@ -4,6 +4,8 @@
 # GPUI brings several hundred crates, so this policy accepts more than that one.
 [advisories]
 yanked = "deny"
+# Every crate's, not only those the workspace names itself, which is cargo-deny's default now.
+unmaintained = "all"
 # Unmaintained crates deep in GPUI's tree, with no maintained release of GPUI that drops them.
 # None has a known vulnerability (cargo audit), and none parses what the panel reads from the
 # network: the HTTP client among them is GPUI's own, which the panel never uses. Recheck when

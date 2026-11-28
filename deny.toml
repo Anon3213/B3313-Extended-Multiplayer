@@ -1,6 +1,8 @@
 # Keeps the bridge's dependency tree small and auditable: it parses untrusted network data.
 [advisories]
 yanked = "deny"
+# Every crate's, not only those the workspace names itself, which is cargo-deny's default now.
+unmaintained = "all"
 
 [licenses]
 # Unicode-3.0 covers the character tables in unicode-ident, a compile-time dependency of the
