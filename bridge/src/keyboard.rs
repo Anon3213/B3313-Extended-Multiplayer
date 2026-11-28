@@ -760,18 +760,53 @@ mod system {
 
         fn key_for(&self, character: char) -> Option<u16> {
             let group = usize::from(self.state >> 13 & 3) * 2;
-            self.typing.iter().copied().find(|&key| {
+            let found = self.typing.iter().copied().find(|&key| {
                 let keysyms = self.keysyms_of(key);
                 [group, group + 1, 0, 1].iter().any(|&column| {
                     keysyms.get(column).copied().and_then(keysym_char) == Some(character)
                 })
-            })
+            });
+            // With a layout of another alphabet alone, no key types a Latin letter: the key
+            // where a US keyboard has it, as Windows takes it.
+            found.or_else(|| us_key(character))
         }
+    }
+
+    /// The key a US keyboard types `character` with, a Latin letter or a digit, by its X11
+    /// code: evdev's, which every Linux keyboard has, the kernel's key code plus 8.
+    fn us_key(character: char) -> Option<u16> {
+        // The kernel's codes of A to Z, and of 1 to 9 and then 0.
+        const LETTERS: [u16; 26] = [
+            30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47,
+            17, 45, 21, 44,
+        ];
+        let index = |first: char| {
+            let offset = u32::from(character.to_ascii_lowercase()) - u32::from(first);
+            usize::try_from(offset).ok()
+        };
+        let code = match character.to_ascii_lowercase() {
+            'a'..='z' => LETTERS.get(index('a')?).copied()?,
+            '0' => 11,
+            '1'..='9' => u16::try_from(index('1')?).ok()? + 2,
+            _ => return None,
+        };
+        Some(code + 8)
     }
 
     #[cfg(test)]
     mod tests {
-        use super::{Levels, character, keysym_char};
+        use super::{Levels, character, keysym_char, us_key};
+
+        #[test]
+        fn a_latin_letter_or_digit_has_its_us_keys_code() {
+            // evdev's codes, as `xev` shows them.
+            assert_eq!(us_key('t'), Some(28));
+            assert_eq!(us_key('A'), Some(38));
+            assert_eq!(us_key('m'), Some(58));
+            assert_eq!(us_key('1'), Some(10));
+            assert_eq!(us_key('0'), Some(19));
+            assert_eq!(us_key('/'), None);
+        }
 
         const NONE: Levels = Levels {
             num_lock: 1 << 4,
