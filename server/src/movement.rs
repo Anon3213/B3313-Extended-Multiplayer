@@ -2,8 +2,9 @@
 //!
 //! Each state is timed by the sender's sequence number, one per `TICK_INTERVAL`, like the bridge's
 //! interpolation, so delays on the way do not inflate speeds. Only moves within one level and area
-//! count; a change of either is a warp, not movement. Coming back to a place is measured from
-//! the player's last state there, so that a step through another area is no way past the jumps.
+//! count; a change of either is a warp, not movement. Coming back to a place within a few
+//! seconds is measured from the player's last state there, so that a quick step through another
+//! area is no way past the jumps.
 //!
 //! The limits are guesses kept generous rather than measurements: speeds above `flag_speed` are
 //! only logged, and the one thing refused is jumping more often than `jumps_per_minute`. Refusing a
@@ -67,6 +68,9 @@ impl fmt::Display for MovementReport {
 /// How many places a player's last state in each is kept for: enough to go back and forth
 /// between a few areas, and few enough that a stream of made-up places keeps nothing much.
 const PLACES_KEPT: usize = 8;
+/// How long after leaving a place, in states (`TICK_INTERVAL` each, five seconds), a return to
+/// it is measured from where the player left it.
+const RETURN_TICKS: u32 = 150;
 
 #[derive(Clone, Debug, Default)]
 pub struct Movement {
@@ -96,10 +100,18 @@ impl Movement {
                 distance: f32::INFINITY,
             };
         }
-        // Measured from the last state there: `distance_to` gives none for another place.
-        let measured = self.places.iter().find_map(|&(last_sequence, before)| {
+        // Measured from the last state there: `distance_to` gives none for another place. A
+        // place left is measured from only for a moment after: a player back by another door,
+        // or at a level's start after a death, would otherwise spend a jump on it, and a
+        // refused one stay refused.
+        let latest = self.places.len().saturating_sub(1);
+        let measured = self.places.iter().enumerate().find_map(|(index, &kept)| {
+            let (last_sequence, before) = kept;
             let distance = before.distance_to(&here)?;
             let intervals = sequence.wrapping_sub(last_sequence).max(1);
+            if index != latest && intervals > RETURN_TICKS {
+                return None;
+            }
             let intervals = f32::from(u16::try_from(intervals).unwrap_or(u16::MAX));
             let seconds = TICK_INTERVAL.as_secs_f32() * intervals;
             Some((distance, distance / seconds))
@@ -258,6 +270,15 @@ mod tests {
         movement.check(2, at(0.0, 2), now, &limits);
         movement.check(3, at(50_000.0, 1), now, &limits);
         assert_eq!(movement.take_report().jumps, 1);
+
+        // Back much later, as by another door or after a death: a warp, not a jump.
+        movement.check(4, at(0.0, 2), now, &limits);
+        let later = 4 + super::RETURN_TICKS + 1;
+        assert_eq!(
+            movement.check(later, at(0.0, 1), now, &limits),
+            Verdict::Normal
+        );
+        assert_eq!(movement.take_report().jumps, 0);
     }
 
     #[test]
