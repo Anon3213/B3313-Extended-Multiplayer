@@ -5,7 +5,7 @@ those from 0.1.0 to 0.1.4 join each other's servers, as do those from 0.2.0 to 0
 0.4.0 to 0.4.3; a version that does not play with the ones before it says so, as 0.3.0 and
 0.4.1 do.
 
-## Not yet released
+## 0.4.4
 
 It plays with 0.4.1 to 0.4.3: neither the game nor what the programs tell each other changed.
 
