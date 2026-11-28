@@ -185,7 +185,11 @@ impl Panel {
         );
         let body = if !self.play.bots.games.is_empty() {
             self.bot_game_rows(theme, cx)
-        } else if self.play.bridge.is_some() && self.play.bots.joined_with.is_some() {
+        // Once the player is in, not while their game is still being built or started: a bot
+        // game copies the player's ROM, which may be the one being replaced.
+        } else if matches!(self.play.state, PlayState::Playing { .. })
+            && self.play.bots.joined_with.is_some()
+        {
             self.bot_game_starter(theme, cx)
         } else {
             div()
@@ -218,6 +222,9 @@ impl Panel {
         let Some(joined) = self.play.bots.joined_with.clone() else {
             return;
         };
+        if !matches!(self.play.state, PlayState::Playing { .. }) {
+            return;
+        }
         // By the name the server gave the player, which may not be the one typed.
         let follow = match self.play.state {
             PlayState::Playing { player, .. } if self.play.bots.follow => {
