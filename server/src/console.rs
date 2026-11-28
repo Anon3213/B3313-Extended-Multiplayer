@@ -7,9 +7,10 @@ use b3313_protocol::{MAX_MESSAGE_LENGTH, Message, PlayerId};
 use std::net::IpAddr;
 
 /// What the console's `help` prints.
-pub const HELP: &str = "Commands: list | kick <player> | ban <player or IP address> | \
-                        unban <IP address> | mod <player> | unmod <player> | host <player> | \
-                        say <message> | end";
+pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
+                        | unban <IP address> | bans | mod <player> | unmod <player> | \
+                        host <player> | say <message> | invite | restart | end. A player is \
+                        their number from list, or their name.";
 
 /// The longest message `say` takes: a line of the chat, less the mark before it that tells
 /// the players it is the server's.
@@ -17,8 +18,15 @@ const MOST_SAID: usize = MAX_MESSAGE_LENGTH - "[] ".len() - SERVER_NAME.len();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Show who is in the session, with their numbers and addresses.
+    /// Show who is in the session: numbers, names, roles, addresses and links.
     List,
+    /// Sum the session up: players, the host, tick times, traffic, password and bans.
+    Status,
+    /// Show the IP addresses banned.
+    Bans,
+    /// Show the join code and the invite to give players. Carried out by the program that
+    /// runs the server, which knows where players reach it; `serve` ignores it.
+    Invite,
     /// Remove a player; they may join again.
     Kick(PlayerId),
     /// Remove a player and refuse their IP address from now on.
@@ -38,8 +46,8 @@ pub enum Command {
     /// End the session: every player is told it has ended, and the server stops.
     End,
     /// Stop the server to start it again: every player's bridge is told to join again by
-    /// itself. Not a console command, as a console's server has nobody to start it again; the
-    /// panel gives it.
+    /// itself. Whoever sends it starts the server again, with its settings read anew: the
+    /// panel, or `b3313-server`, which checks the settings file before it sends it.
     Restart,
 }
 
@@ -85,6 +93,11 @@ impl Command {
                 .parse()
                 .map(Self::Unban)
                 .map_err(|_| format!("{address} is not an IP address")),
+            // The console's own, which the chat has not.
+            ["status"] => Ok(Self::Status),
+            ["bans"] => Ok(Self::Bans),
+            ["invite"] => Ok(Self::Invite),
+            ["restart"] => Ok(Self::Restart),
             // The words the console shares with the chat, taking a player by number.
             [word, rest @ ..] => match (commands::at_console(word), rest) {
                 (Some(AtConsole::Alone(command)), []) => Ok(command()),
@@ -96,9 +109,36 @@ impl Command {
     }
 }
 
+/// A command typed at the console or into the panel's Server chat, with a player it names by
+/// name given by number instead, which is how `Command::parse` takes one: `kick Luigi` as
+/// `kick 3`, and `/kick Luigi` as `/kick 3`. The players' own chat takes either, so the server
+/// owner's places must, or the same line would work in one and not the other. Anything else is
+/// as typed; `players` are those in the session, by number and name.
+///
+/// # Errors
+/// Fails, with a line for whoever typed it, if nobody playing has the name.
+pub fn with_numbers<'a>(
+    typed: &str,
+    mut players: impl Iterator<Item = (PlayerId, &'a str)>,
+) -> Result<String, String> {
+    let line = typed.trim();
+    let (command, who) = line.split_once(' ').unwrap_or((line, ""));
+    let who = who.trim();
+    let bare = command.strip_prefix('/').unwrap_or(command);
+    // A number is a player's already, and an address is one to ban.
+    let is_named = !who.is_empty() && who.parse::<u8>().is_err() && who.parse::<IpAddr>().is_err();
+    if !(commands::names_a_player(bare) && is_named) {
+        return Ok(line.to_owned());
+    }
+    players
+        .find(|(_, name)| name.eq_ignore_ascii_case(who))
+        .map(|(player, _)| format!("{command} {}", player.get()))
+        .ok_or_else(|| format!("Nobody playing is called {who}."))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Command, HELP};
+    use super::{Command, HELP, with_numbers};
     use b3313_protocol::{Message, PlayerId};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -150,6 +190,52 @@ mod tests {
         );
         // Only one, and only before the command: this is no command.
         assert_eq!(Command::parse("//end"), Err(HELP.to_owned()));
+    }
+
+    #[test]
+    fn the_consoles_own_commands_are_read() {
+        assert_eq!(Command::parse("status"), Ok(Command::Status));
+        assert_eq!(Command::parse("bans"), Ok(Command::Bans));
+        assert_eq!(Command::parse("/invite"), Ok(Command::Invite));
+        assert_eq!(Command::parse("restart"), Ok(Command::Restart));
+        for word in ["status", "bans", "invite", "restart"] {
+            assert!(HELP.contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_player_may_be_named_by_name_as_in_the_players_chat() {
+        let luigi = PlayerId::new(3);
+        let players = || luigi.map(|id| (id, "Luigi")).into_iter();
+
+        assert_eq!(
+            with_numbers("/kick luigi", players()),
+            Ok("/kick 3".to_owned())
+        );
+        assert_eq!(
+            with_numbers("kick luigi", players()),
+            Ok("kick 3".to_owned())
+        );
+        assert_eq!(
+            with_numbers(" /mod  Luigi ", players()),
+            Ok("/mod 3".to_owned())
+        );
+        assert_eq!(
+            with_numbers("host Luigi", players()),
+            Ok("host 3".to_owned())
+        );
+        // A number, an address and a command that names nobody are as typed.
+        assert_eq!(with_numbers("kick 5", players()), Ok("kick 5".to_owned()));
+        assert_eq!(
+            with_numbers("/ban 192.168.1.20", players()),
+            Ok("/ban 192.168.1.20".to_owned())
+        );
+        assert_eq!(
+            with_numbers("say Luigi", players()),
+            Ok("say Luigi".to_owned())
+        );
+        assert_eq!(with_numbers("/end", players()), Ok("/end".to_owned()));
+        assert!(with_numbers("kick Peach", players()).is_err_and(|why| why.contains("Peach")));
     }
 
     #[test]

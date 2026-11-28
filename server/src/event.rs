@@ -1,11 +1,13 @@
 //! What a session reports of itself: each thing worth logging, and the line the server's owner
 //! reads for it.
 
+use crate::health::{self, Health};
 use crate::movement::{MovementReport, Verdict};
 use b3313_protocol::metrics::{LinkReport, Timings};
 use b3313_protocol::{HitKind, Message, Name, PlayerId, Role, game};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
 /// Why the server refused a hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,42 @@ impl fmt::Display for TickReport {
     }
 }
 
+/// One player as `list` shows them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    pub player: PlayerId,
+    pub address: SocketAddr,
+    /// The name they are listed under, or "Player N" until their bridge has given one.
+    pub name: String,
+    pub role: Role,
+    /// How long they have been in the session.
+    pub connected: Duration,
+    /// Their link over the last report's ten seconds, once one has passed.
+    pub link: Option<Box<LinkReport>>,
+}
+
+/// The session as `status` sums it up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Status {
+    pub players: usize,
+    pub max_players: u8,
+    /// Since the server started, or was last restarted.
+    pub running_for: Duration,
+    /// The host, by number and name, if anyone is.
+    pub host: Option<(PlayerId, String)>,
+    /// The version of B3313 the session plays, once anyone has joined, as
+    /// `b3313_protocol::game` numbers them.
+    pub game: Option<u8>,
+    /// Whether the session's world has been set, by the first player whose game gave it.
+    pub has_world: bool,
+    /// The latest tick report, once one has come.
+    pub ticks: Option<TickReport>,
+    /// Bytes per second sent and received, by every player's latest link report.
+    pub traffic: (f64, f64),
+    pub has_password: bool,
+    pub banned: usize,
+}
+
 /// Something worth logging that the session did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -79,7 +117,11 @@ pub enum Event {
     AddressBanned(IpAddr),
     Unbanned(IpAddr),
     /// Everyone in the session, as `list` asked.
-    Players(Vec<(PlayerId, SocketAddr)>),
+    Players(Vec<Listed>),
+    /// The session summed up, as `status` asked. Boxed: it is far larger than the others.
+    Status(Box<Status>),
+    /// The IP addresses banned, as `bans` asked, in order.
+    Bans(Vec<IpAddr>),
     /// A console command that could not be carried out, and why.
     CommandFailed(String),
     /// A player's movement over the last `REPORT_INTERVAL`.
@@ -159,12 +201,12 @@ impl fmt::Display for Event {
             Self::AddressBanned(ip) => write!(f, "{ip} was banned"),
             Self::Unbanned(ip) => write!(f, "{ip} may join again"),
             Self::Players(players) if players.is_empty() => write!(f, "Nobody is playing"),
-            Self::Players(players) => {
-                let lines: Vec<String> = players
-                    .iter()
-                    .map(|(player, address)| format!("Player {} at {address}", player.get()))
-                    .collect();
-                write!(f, "{}", lines.join("\n"))
+            Self::Players(players) => write!(f, "{}", player_table(players)),
+            Self::Status(status) => write!(f, "{status}"),
+            Self::Bans(bans) if bans.is_empty() => write!(f, "Nobody is banned"),
+            Self::Bans(bans) => {
+                let listed: Vec<String> = bans.iter().map(IpAddr::to_string).collect();
+                write!(f, "Banned: {}", listed.join(", "))
             }
             Self::CommandFailed(message) => write!(f, "{message}"),
             Self::Movement(player, report) => write!(f, "Player {} {report}", player.get()),
@@ -259,5 +301,240 @@ impl Event {
             ),
             _ => Ok(()),
         }
+    }
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let room = health::capacity(self.players, usize::from(self.max_players));
+        let players = judged(format!("{} of {}", self.players, self.max_players), room);
+        write!(
+            f,
+            "Running for {}, with {players} players",
+            span(self.running_for)
+        )?;
+        match &self.host {
+            Some((player, name)) => write!(f, "; the host is {name} (player {})", player.get())?,
+            None => write!(f, "; nobody is the host")?,
+        }
+        if let Some(number) = self.game {
+            write!(f, "\nPlaying {}", game::describe(number))?;
+            if !self.has_world {
+                write!(f, ", its world not yet given by a player's game")?;
+            }
+        }
+        if let Some(ticks) = self.ticks
+            && let Some(mean) = ticks.took.mean()
+        {
+            let took = format!(
+                "{:.1} ms on average, {:.1} at most",
+                millis(mean),
+                millis(ticks.took.max)
+            );
+            let dropped = format!("{} packets over the rate limits", ticks.rate_limited);
+            write!(
+                f,
+                "\nTicks take {}; {}",
+                judged(took, health::tick_time(mean)),
+                judged(dropped, health::rate_limited(ticks.rate_limited))
+            )?;
+        }
+        let (sent, received) = self.traffic;
+        write!(
+            f,
+            "\nTraffic: {} out, {} in",
+            byte_rate(sent),
+            byte_rate(received)
+        )?;
+        let password = if self.has_password {
+            "A password is needed to join"
+        } else {
+            "No password: anyone who has the address can join"
+        };
+        let banned = match self.banned {
+            1 => "1 IP address is banned".to_owned(),
+            count => format!("{count} IP addresses are banned"),
+        };
+        write!(f, "\n{password}; {banned}")
+    }
+}
+
+/// A span of time as a person reads it: `45s`, `3m 05s`, `2h 03m`, `4d 06h`.
+#[must_use]
+pub fn span(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    if days > 0 {
+        format!("{days}d {:02}h", hours % 24)
+    } else if hours > 0 {
+        format!("{hours}h {:02}m", minutes % 60)
+    } else if minutes > 0 {
+        format!("{minutes}m {:02}s", seconds % 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn millis(time: Duration) -> f64 {
+    time.as_secs_f64() * 1000.0
+}
+
+/// Bytes per second, as `850 B/s` or `12.4 kB/s`.
+fn byte_rate(rate: f64) -> String {
+    if rate < 1000.0 {
+        format!("{rate:.0} B/s")
+    } else {
+        format!("{:.1} kB/s", rate / 1000.0)
+    }
+}
+
+/// A measure with its state beside it when it deserves attention, as `6.2% (problem)`, so a
+/// console without color still points at it.
+fn judged(text: String, health: Health) -> String {
+    match health {
+        Health::Good => text,
+        Health::Fair | Health::Poor => format!("{text} ({})", health.word().to_lowercase()),
+    }
+}
+
+/// `list`'s answer: a heading, then a row a player, in columns.
+fn player_table(players: &[Listed]) -> String {
+    let heading = [
+        "Player",
+        "Name",
+        "Role",
+        "Address",
+        "Connected",
+        "Loss",
+        "Longest gap",
+        "Out / in",
+    ]
+    .map(str::to_owned);
+    let rows = players.iter().map(|listed| {
+        let link = listed.link.as_deref();
+        let unmeasured = || "-".to_owned();
+        let loss = link.map_or_else(unmeasured, |link| {
+            let rate = link.losses.rate();
+            judged(format!("{:.1}%", rate * 100.0), health::packet_loss(rate))
+        });
+        let gap = link
+            .filter(|link| link.gaps.count > 0)
+            .map_or_else(unmeasured, |link| {
+                let longest = link.gaps.max;
+                judged(
+                    format!("{} ms", longest.as_millis()),
+                    health::update_gap(longest),
+                )
+            });
+        let traffic = link.map_or_else(unmeasured, |link| {
+            let (sent, received) = link.byte_rates();
+            format!("{} / {}", byte_rate(sent), byte_rate(received))
+        });
+        let role = match listed.role {
+            Role::Host => "host",
+            Role::Moderator => "moderator",
+            Role::Player => "player",
+        };
+        [
+            listed.player.get().to_string(),
+            listed.name.clone(),
+            role.to_owned(),
+            listed.address.to_string(),
+            span(listed.connected),
+            loss,
+            gap,
+            traffic,
+        ]
+    });
+    columns(&std::iter::once(heading).chain(rows).collect::<Vec<_>>())
+}
+
+/// Rows of cells as text in columns, each as wide as its widest cell and two spaces apart.
+fn columns<const N: usize>(rows: &[[String; N]]) -> String {
+    let mut widths = [0; N];
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let cells: Vec<String> = row
+                .iter()
+                .zip(widths)
+                .map(|(cell, width)| format!("{cell:<width$}"))
+                .collect();
+            cells.join("  ").trim_end().to_owned()
+        })
+        .collect();
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Event, Listed, Status, TickReport, span};
+    use b3313_protocol::{PlayerId, Role};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::time::Duration;
+
+    #[test]
+    fn spans_of_time_read_as_a_person_says_them() {
+        assert_eq!(span(Duration::from_secs(45)), "45s");
+        assert_eq!(span(Duration::from_secs(185)), "3m 05s");
+        let three_minutes = Duration::from_mins(3);
+        assert_eq!(span(Duration::from_hours(2) + three_minutes), "2h 03m");
+        let six_hours = Duration::from_hours(6);
+        assert_eq!(span(Duration::from_hours(4 * 24) + six_hours), "4d 06h");
+    }
+
+    #[test]
+    fn the_list_is_a_table_with_a_heading() {
+        let listed = |number: u8, name: &str, role| Listed {
+            player: PlayerId::new(number).unwrap_or_else(|| unreachable!()),
+            address: SocketAddr::from((Ipv4Addr::new(203, 0, 113, number), 50000)),
+            name: name.to_owned(),
+            role,
+            connected: Duration::from_secs(90),
+            link: None,
+        };
+        let text = Event::Players(vec![
+            listed(1, "Luigi", Role::Host),
+            listed(12, "Player 12", Role::Player),
+        ])
+        .to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        let heading = lines.first().copied().unwrap_or_default();
+        assert!(heading.starts_with("Player  Name"), "{heading}");
+        // Every row's name starts where the heading's does.
+        let column = |line: &str, word: &str| line.find(word);
+        let name_at = lines.first().and_then(|line| column(line, "Name"));
+        assert_eq!(lines.get(1).and_then(|line| column(line, "Luigi")), name_at);
+        let twelve_at = lines.get(2).and_then(|line| column(line, "Player 12"));
+        assert_eq!(twelve_at, name_at);
+        assert!(text.contains("host") && text.contains("1m 30s"));
+    }
+
+    #[test]
+    fn the_status_names_what_deserves_attention() {
+        let mut status = Status {
+            players: 16,
+            max_players: 16,
+            running_for: Duration::from_secs(3600),
+            host: None,
+            game: None,
+            has_world: false,
+            ticks: Some(TickReport::default()),
+            traffic: (1500.0, 800.0),
+            has_password: false,
+            banned: 1,
+        };
+        let text = status.to_string();
+        assert!(text.contains("16 of 16 (watch) players"), "{text}");
+        assert!(text.contains("1.5 kB/s out, 800 B/s in"), "{text}");
+        assert!(text.contains("anyone who has the address") && text.contains("1 IP address is"));
+        status.players = 3;
+        assert!(status.to_string().contains("3 of 16 players"));
     }
 }

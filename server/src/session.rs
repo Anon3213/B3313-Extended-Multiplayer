@@ -8,9 +8,9 @@ use crate::movement::{Movement, Verdict};
 use crate::objects::{self, Objects, Present, Report};
 use crate::people::{ChatCommand, People, Spoken};
 use crate::progress::{Allowance, Outcome, SessionProgress};
-use crate::{Command, Config, Event, HitRejection, TickReport};
+use crate::{Command, Config, Event, HitRejection, Listed, Status, TickReport};
 
-use b3313_protocol::metrics::{LinkMeter, REPORT_INTERVAL};
+use b3313_protocol::metrics::{LinkMeter, LinkReport, REPORT_INTERVAL};
 use b3313_protocol::{
     Ack, Coin, Hit, Hurt, Inbox, Interaction, MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Message,
     Name, Outbox, Outfit, Packet, PlayerId, PlayerState, PlayerUpdate, Progress, RejectReason,
@@ -71,6 +71,8 @@ struct Player {
     game: u8,
     /// Order of joining; the lowest present is the session owner.
     joined: u64,
+    /// When they joined, for `list`.
+    joined_at: Instant,
     last_heard: Instant,
     /// The newest state and the sequence it was sent under.
     latest: Option<(u32, PlayerState)>,
@@ -79,6 +81,8 @@ struct Player {
     state_at: Instant,
     /// Traffic with this player; its losses are of their states on the way to the server.
     meter: LinkMeter,
+    /// The meter's latest report, for `list` and `status` between reports.
+    last_link: Option<Box<LinkReport>>,
     /// Which of this player's hits have been taken, so repeats are dropped.
     hits: Inbox,
     /// When this player last landed an accepted hit on each other player.
@@ -153,6 +157,8 @@ pub struct Session {
     events: Vec<Event>,
     ticks: TickReport,
     ticks_since: Option<Instant>,
+    /// The latest tick report, for `status` between reports.
+    last_ticks: Option<TickReport>,
     config: Config,
     objects: Objects,
     /// The named coins collected where players are, for games that come there later.
@@ -424,10 +430,12 @@ impl Session {
                 address,
                 game,
                 joined: self.joins,
+                joined_at: now,
                 last_heard: now,
                 latest: None,
                 state_at: now,
                 meter: LinkMeter::new(now),
+                last_link: None,
                 hits: Inbox::default(),
                 last_hit_on: [None; SESSION_SIZE],
                 hurts: Outbox::default(),
@@ -733,6 +741,53 @@ impl Session {
         self.people.roster()
     }
 
+    /// Everyone in the session as `list` shows them, at `now`.
+    #[must_use]
+    pub fn listing(&self, now: Instant) -> Vec<Listed> {
+        (0..self.players.len())
+            .filter_map(|index| {
+                let player = self.players.get(index)?.as_ref()?;
+                let id = Self::id(index)?;
+                Some(Listed {
+                    player: id,
+                    address: player.address,
+                    name: self.people.name_of(id),
+                    role: self.people.role_of(id),
+                    connected: now.saturating_duration_since(player.joined_at),
+                    link: player.last_link.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// The session summed up, as `status` shows it, for a server that has run for
+    /// `running_for` and bans `banned` addresses.
+    #[must_use]
+    pub fn status(&self, running_for: Duration, banned: usize) -> Status {
+        let present = || self.players.iter().flatten();
+        let traffic = present()
+            .filter_map(|player| player.last_link.as_deref())
+            .map(LinkReport::byte_rates)
+            .fold((0.0, 0.0), |(sent, received), (out, came)| {
+                (sent + out, received + came)
+            });
+        Status {
+            players: present().count(),
+            max_players: self.config.max_players,
+            running_for,
+            host: self
+                .people
+                .host()
+                .map(|host| (host, self.people.name_of(host))),
+            game: self.kept_for_game,
+            has_world: self.world.is_some(),
+            ticks: self.last_ticks,
+            traffic,
+            has_password: !self.config.password.is_empty(),
+            banned,
+        }
+    }
+
     /// Everyone in the session.
     #[must_use]
     pub fn players(&self) -> Vec<(PlayerId, SocketAddr)> {
@@ -798,15 +853,18 @@ impl Session {
     fn report(&mut self, now: Instant) {
         let since = *self.ticks_since.get_or_insert(now);
         if now.saturating_duration_since(since) >= REPORT_INTERVAL {
-            self.events
-                .push(Event::Ticks(std::mem::take(&mut self.ticks)));
+            let ticks = std::mem::take(&mut self.ticks);
+            self.last_ticks = Some(ticks);
+            self.events.push(Event::Ticks(ticks));
             self.ticks_since = Some(now);
         }
         for (index, slot) in self.players.iter_mut().enumerate() {
             if let (Some(player), Some(id)) = (slot.as_mut(), Self::id(index))
                 && let Some(report) = player.meter.report_if_due(now)
             {
-                self.events.push(Event::Link(id, Box::new(report)));
+                let report = Box::new(report);
+                player.last_link = Some(report.clone());
+                self.events.push(Event::Link(id, report));
                 let movement = player.movement.take_report();
                 self.events.push(Event::Movement(id, movement));
             }
@@ -1924,8 +1982,8 @@ mod tests {
         // Every tick, until the target's bridge says it has it.
         assert_eq!(hurts_for(&mut session, client(1), 5, now), [0; 5]);
         acknowledge(&mut session, 1, Stream::Attacks, 0, now);
-        assert_eq!(hurts_for(&mut session, client(1), 5, now), []);
-        assert_eq!(hurts_for(&mut session, client(0), 5, now), []);
+        assert_eq!(hurts_for(&mut session, client(1), 5, now), [0_u16; 0]);
+        assert_eq!(hurts_for(&mut session, client(0), 5, now), [0_u16; 0]);
         assert_eq!(
             session.take_events(),
             [Event::Hit {
@@ -1983,7 +2041,7 @@ mod tests {
         send(&mut session, client(1), &broken, later);
         punch_from_0(&mut session, 1, 4, later);
         assert_eq!(rejection(&mut session), Some(HitRejection::OutOfReach));
-        assert_eq!(hurts_for(&mut session, client(1), 5, later), []);
+        assert_eq!(hurts_for(&mut session, client(1), 5, later), [0_u16; 0]);
     }
 
     #[test]
@@ -2026,7 +2084,7 @@ mod tests {
         send(&mut session, client(0), &still_here, paused);
         punch_from_0(&mut session, 1, 1, paused);
         assert_eq!(rejection(&mut session), Some(HitRejection::Paused));
-        assert_eq!(hurts_for(&mut session, client(1), 5, paused), []);
+        assert_eq!(hurts_for(&mut session, client(1), 5, paused), [0_u16; 0]);
 
         // On again, they can be hit as before.
         let resumed = Packet::State {

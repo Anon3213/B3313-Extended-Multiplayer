@@ -14,153 +14,9 @@ use std::time::{Duration, Instant};
 /// seconds, so this is about an hour of a full session's reports.
 pub const LOG_CAPACITY: usize = 5000;
 
-/// What kind of thing a log entry tells, for filtering and color.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    /// Players joining and leaving, and the server starting and stopping.
-    Session,
-    /// Kicks, bans and unbans.
-    Moderation,
-    /// Unusual movement or impossible progress, which may be cheating.
-    Flag,
-    /// Hits and shared progress.
-    Gameplay,
-    /// What is said in the chat, commands included.
-    Chat,
-    /// The regular link, movement and tick reports.
-    Report,
-    /// Something the user asked for that failed.
-    Problem,
-}
-
-impl Kind {
-    pub const ALL: [Self; 7] = [
-        Self::Session,
-        Self::Moderation,
-        Self::Flag,
-        Self::Gameplay,
-        Self::Chat,
-        Self::Report,
-        Self::Problem,
-    ];
-
-    /// Its place in `ALL`.
-    fn index(self) -> usize {
-        match self {
-            Self::Session => 0,
-            Self::Moderation => 1,
-            Self::Flag => 2,
-            Self::Gameplay => 3,
-            Self::Chat => 4,
-            Self::Report => 5,
-            Self::Problem => 6,
-        }
-    }
-
-    /// What a list of entries shows until the user chooses: everything but the routine
-    /// reports, which would bury the rest.
-    #[must_use]
-    pub fn shown_by_default() -> Vec<Self> {
-        Self::ALL
-            .into_iter()
-            .filter(|kind| *kind != Self::Report)
-            .collect()
-    }
-
-    /// Kinds as the panel's preferences save them, as `flag+problem`, in `ALL`'s order.
-    #[must_use]
-    pub fn format_list(kinds: &[Self]) -> String {
-        let keys: Vec<&str> = Self::ALL
-            .into_iter()
-            .filter(|kind| kinds.contains(kind))
-            .map(Self::key)
-            .collect();
-        keys.join("+")
-    }
-
-    /// Reads what `format_list` writes, leaving out keys it does not know.
-    #[must_use]
-    pub fn parse_list(text: &str) -> Vec<Self> {
-        Self::ALL
-            .into_iter()
-            .filter(|kind| text.split('+').any(|key| key.trim() == kind.key()))
-            .collect()
-    }
-
-    /// How the panel's preferences save it.
-    #[must_use]
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::Moderation => "moderation",
-            Self::Flag => "flag",
-            Self::Gameplay => "gameplay",
-            Self::Chat => "chat",
-            Self::Report => "report",
-            Self::Problem => "problem",
-        }
-    }
-
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Session => "Session",
-            Self::Moderation => "Moderation",
-            Self::Flag => "Flags",
-            Self::Gameplay => "Gameplay",
-            Self::Chat => "Chat",
-            Self::Report => "Reports",
-            Self::Problem => "Problems",
-        }
-    }
-
-    /// What entries of this kind are, as their filter explains on hover.
-    #[must_use]
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Session => "Players joining and leaving, and the server starting and stopping",
-            Self::Moderation => "Kicks, bans and unbans, and moderators appointed and removed",
-            Self::Flag => "Unusual movement or impossible progress, which may be cheating",
-            Self::Gameplay => "Hits between players and progress everyone shares",
-            Self::Chat => "What players and the server's owner say in the chat, commands included",
-            Self::Report => {
-                "Each player's link and movement, and the server's tick times, every 10 seconds"
-            }
-            Self::Problem => "Something that failed, such as a file that could not be saved",
-        }
-    }
-
-    fn of(event: &Event) -> Self {
-        match event {
-            Event::Joined(..)
-            | Event::Left(_)
-            | Event::TimedOut(_)
-            | Event::WorldSet(_)
-            | Event::Named(..)
-            // Nothing is wrong but the version of the game they chose.
-            | Event::WrongGame { .. }
-            | Event::Ended => Self::Session,
-            Event::Kicked(_)
-            | Event::Banned(..)
-            | Event::AddressBanned(_)
-            | Event::Unbanned(_)
-            | Event::RoleChanged(..) => Self::Moderation,
-            Event::Flagged(..)
-            | Event::CoinsRefused(_)
-            | Event::ProgressRefused(..)
-            | Event::HostPasswordWrong(_)
-            | Event::HostRefused(..) => Self::Flag,
-            Event::Chat { .. } => Self::Chat,
-            Event::Hit { .. } | Event::HitRejected { .. } | Event::ProgressAdded(..) => {
-                Self::Gameplay
-            }
-            Event::Link(..) | Event::Movement(..) | Event::Ticks(_) | Event::Players(_) => {
-                Self::Report
-            }
-            Event::CommandFailed(_) => Self::Problem,
-        }
-    }
-}
+/// What kind of thing a log entry tells, for filtering and color: the server's own, which
+/// `b3313-server` tags its lines with too.
+pub use b3313_server::Kind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogEntry {
@@ -410,6 +266,8 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::AddressBanned(_)
         | Event::Unbanned(_)
         | Event::Players(_)
+        | Event::Status(_)
+        | Event::Bans(_)
         | Event::CommandFailed(_)
         // Whoever was refused for their game never became a player.
         | Event::WrongGame { .. }
@@ -514,7 +372,7 @@ impl Dashboard {
             }
             Event::Players(present) => {
                 self.players
-                    .retain(|_, row| present.iter().any(|(id, _)| *id == row.id));
+                    .retain(|_, row| present.iter().any(|listed| listed.player == row.id));
             }
             Event::Hit { .. }
             | Event::HitRejected { .. }
@@ -524,6 +382,8 @@ impl Dashboard {
             | Event::CommandFailed(_)
             | Event::ProgressAdded(..)
             | Event::Chat { .. }
+            | Event::Status(_)
+            | Event::Bans(_)
             | Event::WrongGame { .. }
             | Event::Ended => {}
         }

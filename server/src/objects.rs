@@ -573,7 +573,7 @@ mod tests {
         assign(&mut objects, &players);
         // Player 1 joined first, so it reports everything until positions are known.
         assert_eq!(updates(&mut objects, 1).0, [1, 2, 3]);
-        assert_eq!(updates(&mut objects, 0).0, []);
+        assert_eq!(updates(&mut objects, 0).0, [0_u16; 0]);
 
         // Object 2 is next to player 0.
         receive(&mut objects, 1, &none(), &[state(2, 100.0, 1)]);
@@ -681,7 +681,7 @@ mod tests {
         // Player 1 owns nothing yet, so neither its state nor its report counts.
         receive(&mut objects, 1, &gone, &[state(1, 0.0, 7)]);
         assert_eq!(updates(&mut objects, 0).1, []);
-        assert_eq!(updates(&mut objects, 0).2, []);
+        assert_eq!(updates(&mut objects, 0).2, [0_u16; 0]);
 
         receive(&mut objects, 0, &gone, &[state(1, 0.0, 8)]);
         let (_, states, gone) = updates(&mut objects, 1);

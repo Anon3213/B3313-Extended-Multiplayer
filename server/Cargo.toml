@@ -10,13 +10,28 @@ license = "0BSD"
 [lints]
 workspace = true
 
+[features]
+default = ["upnp"]
+# Asks the server owner's router to open the server's port and for its public address
+# (src/port_map.rs), for a server run at home, by the panel or b3313-server.
+upnp = ["dep:igd-next", "dep:tokio"]
+
 [dependencies]
 b3313-protocol = { path = "../protocol", version = "0.1.0" }
+# Its default HTTP client is MPL-2.0, outside this workspace's license policy; this one runs on
+# tokio and hyper.
+igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"], optional = true }
+tokio = { version = "1", features = ["rt", "time"], optional = true }
 
-# Only the program's main uses these, to end a session in order when the server is stopped
-# from outside: Ctrl+C in its console on Windows, a signal elsewhere.
+# Only the program uses these: to end a session in order when the server is stopped from
+# outside (Ctrl+C in its console on Windows, a signal elsewhere), and for the local time its log
+# lines are marked with.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_SystemInformation",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

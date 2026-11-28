@@ -343,9 +343,9 @@ impl Panel {
         let say_input = cx.new(|cx| TextInput::new(cx, "", "Say something to everyone"));
         let log_search = cx.new(|cx| TextInput::new(cx, "", "Search the log"));
         let mut subscriptions = vec![
-            cx.subscribe(&say_input, |this, _, event, cx| {
+            cx.subscribe_in(&say_input, window, |this, _, event, window, cx| {
                 if *event == InputEvent::Submitted {
-                    this.say_as_server(cx);
+                    this.say_as_server(window, cx);
                 }
             }),
             cx.subscribe(&log_search, |this, _, event, cx| {

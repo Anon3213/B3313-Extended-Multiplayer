@@ -3,12 +3,12 @@
 use crate::chart::{self, sparkline};
 use crate::dashboard::Series;
 use crate::format;
-use crate::health::Health;
 use crate::icons::{IconName, icon};
 use crate::preferences::TOOLTIP_SECONDS_DEFAULT;
 use crate::sort::SortOrder;
 use crate::system;
 use crate::theme::{FONT, Theme, scaled};
+use b3313_server::health::Health;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, ClickEvent, Context, CursorStyle,
     DispatchPhase, Div, ElementId, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,

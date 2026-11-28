@@ -1,8 +1,8 @@
-//! Which numbers deserve the user's attention. Only these are colored, so that color keeps
-//! meaning something: a number in its usual range is drawn plainly.
+//! Which numbers deserve the server owner's attention: the panel colors only these, so that
+//! color keeps meaning something, and `b3313-server` names their state beside them.
 //!
-//! The limits are constants that both the colors and their explanations use, so a tooltip can
-//! never name a limit other than the one that colored the number.
+//! The limits are constants that both the judgments and their explanations use, so an
+//! explanation can never name a limit other than the one that judged the number.
 
 use b3313_protocol::TICK_INTERVAL;
 use std::time::Duration;

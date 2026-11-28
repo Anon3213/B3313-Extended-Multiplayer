@@ -232,6 +232,13 @@ impl Gate {
         self.bans.remove(&ip.to_canonical())
     }
 
+    /// The addresses banned, in order.
+    pub fn bans(&self) -> Vec<IpAddr> {
+        let mut bans: Vec<IpAddr> = self.bans.iter().copied().collect();
+        bans.sort_unstable();
+        bans
+    }
+
     /// Drops the channels of players the session no longer has, and anything else gone stale.
     pub fn forget_departed(&mut self, session: &Session, now: Instant) {
         self.peers.retain(|address, _| session.is_player(*address));

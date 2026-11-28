@@ -11,7 +11,6 @@ use crate::format::{self, byte_rate, clock, millis};
 use crate::game_setup;
 use crate::icons::{IconName, icon};
 use crate::join::{Bridge, Hosting, Notice, Request, read_server};
-use crate::network::read_invite;
 use crate::page_layout::ArrangedPage;
 use crate::preferences::{Passwords, SavedServer, server_parts};
 use crate::system;
@@ -23,6 +22,7 @@ use crate::widgets::{
 use b3313_bridge::assist::BotNotice;
 use b3313_bridge::process::{EMULATOR, find_processes};
 use b3313_bridge::session::{Event, HEADLINE_MOST};
+use b3313_protocol::invite::read_invite;
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::{PublicKey, join_code};
 use b3313_protocol::{HitKind, Outfit, PlayerId, Role, RosterEntry};

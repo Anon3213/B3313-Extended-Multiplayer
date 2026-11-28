@@ -6,7 +6,7 @@
 use b3313_protocol::MAX_HOST_PASSWORD_LENGTH;
 use b3313_protocol::secure::ServerKey;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -94,9 +94,90 @@ pub const SETTINGS: [Setting; 13] = [
     },
 ];
 
-const FILE_HEADER: &str = "# Settings for b3313-server, read with: b3313-server <address:port> \
---config <this file>\n# Every line is optional; a setting left out keeps its default. Values \
-outside the ranges shown stop\n# the server.\n";
+/// The settings only `b3313-server` reads, in the order `Config::format` writes them after
+/// `SETTINGS`. The control panel keeps its own for these, on its Overview and Preferences, and
+/// writes these back as it found them.
+pub const STANDALONE: [Setting; 5] = [
+    Setting {
+        key: "listen",
+        help: "The address and port to listen on. 127.0.0.1:41313 lets in games on this machine \
+               only; 0.0.0.0:41313\nlets in other machines, on your network and over the \
+               internet. An address on the command line\ntakes its place.",
+    },
+    Setting {
+        key: "invite_address",
+        help: "Where players reach this server, which its join code gives: a domain name that \
+               follows your\naddress (dynamic DNS), or the machine's public address, with \
+               :port if players reach another port.\nEmpty finds one: the router's public \
+               address once it opens the port, or else this machine's own.",
+    },
+    Setting {
+        key: "open_port",
+        help: "yes asks the router to open the server's port (UPnP) while it listens on every \
+               network, as the\ncontrol panel does; no leaves forwarding the port to you, as \
+               on a rented server, which has no router\nto ask.",
+    },
+    Setting {
+        key: "log_file",
+        help: "A file each line of the log is added to, with its date and time. Empty writes the \
+               log to the\nconsole alone.",
+    },
+    Setting {
+        key: "reports",
+        help: "yes logs each player's link and movement, and the server's tick times, every 10 \
+               seconds; list and\nstatus show the latest whenever asked.",
+    },
+];
+
+const FILE_HEADER: &str = "# Settings for b3313-server, read with: b3313-server --config \
+<this file>\n# Every line is optional; a setting left out keeps its default. Values outside the \
+ranges shown stop\n# the server.\n";
+
+const STANDALONE_HEADER: &str = "\n# Read by b3313-server alone: the control panel keeps its own \
+for these, on its Overview and\n# Preferences.\n";
+
+/// Where a server listens unless told otherwise: on this machine alone, so that letting in
+/// others is always a choice.
+pub const DEFAULT_LISTEN: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 41313));
+
+/// What `STANDALONE` sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standalone {
+    pub listen: SocketAddr,
+    /// Where players reach the server, as its join code gives it; empty to find out.
+    pub invite_address: String,
+    /// Whether to ask the router to open the port while listening on every network.
+    pub open_port: bool,
+    pub log_file: Option<PathBuf>,
+    /// Whether the ten-second reports go to the log.
+    pub reports: bool,
+}
+
+impl Default for Standalone {
+    fn default() -> Self {
+        Self {
+            listen: DEFAULT_LISTEN,
+            invite_address: String::new(),
+            open_port: true,
+            log_file: None,
+            reports: false,
+        }
+    }
+}
+
+/// Reads `yes` or `no`, and the other words people write for them.
+fn yes_or_no(key: &str, value: &str) -> Result<bool, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "yes" | "on" | "true" => Ok(true),
+        "no" | "off" | "false" => Ok(false),
+        _ => Err(format!("{key} is yes or no, not {value}")),
+    }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -137,6 +218,8 @@ pub struct Config {
     /// (`key_file::load_or_create`). None has the server make one up that lasts until it
     /// stops, which suits tests: players' bridges would not join it again once restarted.
     pub key: Option<ServerKey>,
+    /// What only `b3313-server` reads.
+    pub standalone: Standalone,
 }
 
 impl Default for Config {
@@ -166,6 +249,7 @@ impl Default for Config {
             bans: Vec::new(),
             key_file: None,
             key: None,
+            standalone: Standalone::default(),
         }
     }
 }
@@ -241,7 +325,15 @@ impl Config {
     #[must_use]
     pub fn format(&self) -> String {
         let mut text = FILE_HEADER.to_owned();
-        for setting in SETTINGS {
+        self.write_settings(&mut text, &SETTINGS);
+        text.push_str(STANDALONE_HEADER);
+        self.write_settings(&mut text, &STANDALONE);
+        text
+    }
+
+    /// Adds `settings` to `text`, each with its help as comments above it.
+    fn write_settings(&self, text: &mut String, settings: &[Setting]) {
+        for setting in settings {
             text.push('\n');
             for line in setting.help.lines() {
                 text.push_str("# ");
@@ -253,7 +345,6 @@ impl Config {
             text.push_str(line.trim_end());
             text.push('\n');
         }
-        text
     }
 
     /// A setting's value as a config file writes it, or None for an unknown key.
@@ -281,6 +372,16 @@ impl Config {
                 .as_ref()
                 .map(|path| path.display().to_string())
                 .unwrap_or_default(),
+            "listen" => self.standalone.listen.to_string(),
+            "invite_address" => self.standalone.invite_address.clone(),
+            "open_port" => yes_no(self.standalone.open_port).to_owned(),
+            "log_file" => self
+                .standalone
+                .log_file
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+            "reports" => yes_no(self.standalone.reports).to_owned(),
             _ => return None,
         })
     }
@@ -330,6 +431,21 @@ impl Config {
             "ban_file" => self.ban_file = None,
             "key_file" if !value.is_empty() => self.key_file = Some(PathBuf::from(value)),
             "key_file" => self.key_file = None,
+            "listen" => {
+                self.standalone.listen = value.parse().map_err(|_| {
+                    format!("listen is an address and port, such as 0.0.0.0:41313, not {value}")
+                })?;
+            }
+            "invite_address" if value.contains(char::is_whitespace) => {
+                return Err("invite_address is one name or address, with no spaces".to_owned());
+            }
+            "invite_address" => value.clone_into(&mut self.standalone.invite_address),
+            "open_port" => self.standalone.open_port = yes_or_no(key, value)?,
+            "log_file" if !value.is_empty() => {
+                self.standalone.log_file = Some(PathBuf::from(value));
+            }
+            "log_file" => self.standalone.log_file = None,
+            "reports" => self.standalone.reports = yes_or_no(key, value)?,
             _ => return Err(format!("unknown setting {key}")),
         }
         Ok(())
@@ -338,7 +454,7 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, Standalone};
     use std::time::Duration;
 
     #[test]
@@ -393,8 +509,29 @@ mod tests {
             bans: Vec::new(),
             key_file: Some("my server.key".into()),
             key: None,
+            standalone: Standalone {
+                listen: "[::]:5000".parse().unwrap_or(super::DEFAULT_LISTEN),
+                invite_address: "home.example:6000".to_owned(),
+                open_port: false,
+                log_file: Some("logs/server log.txt".into()),
+                reports: true,
+            },
         };
         assert_eq!(Config::parse(&changed.format()), Ok(changed));
+    }
+
+    #[test]
+    fn yes_and_no_are_written_as_people_write_them() {
+        let config = Config::parse("open_port = Off\nreports = on\n");
+        let standalone = config.map(|config| config.standalone).ok();
+        assert_eq!(
+            standalone.as_ref().map(|s| (s.open_port, s.reports)),
+            Some((false, true))
+        );
+        let refused = Config::parse("open_port = maybe")
+            .err()
+            .map(|error| error.message);
+        assert!(refused.is_some_and(|message| message.contains("yes or no")));
     }
 
     #[test]

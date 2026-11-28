@@ -448,10 +448,8 @@ dependencies = [
  "b3313-protocol",
  "b3313-server",
  "gpui",
- "igd-next",
  "raw-window-handle",
  "sha2 0.10.9",
- "tokio",
  "windows",
 ]
 
@@ -468,7 +466,9 @@ name = "b3313-server"
 version = "0.1.0"
 dependencies = [
  "b3313-protocol",
+ "igd-next",
  "libc",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 pub mod chat;
 pub mod game;
+pub mod invite;
 pub mod metrics;
 pub mod objects;
 pub mod progress;

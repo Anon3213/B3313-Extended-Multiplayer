@@ -4,11 +4,11 @@
 //! other.
 
 use b3313_protocol::secure::{PublicKey, ServerKey};
+use b3313_server::address::listen_error;
 use b3313_server::key_file::load_or_create;
-use b3313_server::{Command, Config, Event, StopOnDrop, serve_with_console};
+use b3313_server::{Command, Config, Event, StopOnDrop, Stopped, serve_with_console};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
-use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::Path;
 use std::sync::Arc;
@@ -31,22 +31,6 @@ pub enum Notice {
     Ended,
 }
 
-/// Why `address` cannot be listened on, for the user: the two usual reasons in the panel's
-/// own words, which fit a line and say what to do, and any other in the system's.
-fn listen_error(address: &str, error: &io::Error) -> String {
-    match error.kind() {
-        io::ErrorKind::AddrInUse => format!(
-            "Cannot listen on {address}: another program is using that port. Close it, or \
-             choose another port."
-        ),
-        io::ErrorKind::AddrNotAvailable => format!(
-            "Cannot listen on {address}: this PC has no such address. Use 0.0.0.0 for every \
-             network, or 127.0.0.1 for this PC only."
-        ),
-        _ => format!("Cannot listen on {address}: {error}"),
-    }
-}
-
 /// The name of the file the panel keeps its server's key in, beside its preferences, when
 /// the server's settings name no other.
 const KEY_FILE: &str = "server.key";
@@ -63,14 +47,8 @@ pub fn server_key(config: &Config, beside: Option<&Path>) -> Result<Option<Serve
     let Some(path) = config.key_file.clone().or(ours) else {
         return Ok(None);
     };
-    // The panel's folder is made when its preferences are first saved, which may be later.
-    if let Some(folder) = path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(folder)
-            .map_err(|error| format!("could not make the folder {}: {error}", folder.display()))?;
-    }
+    // The panel's folder is made when its preferences are first saved, which may be later;
+    // this makes it if it is not there yet.
     load_or_create(&path).map(Some)
 }
 
@@ -180,11 +158,7 @@ impl Host {
             thread::sleep(Duration::from_millis(1));
         }
         self.shut_down();
-        // It stopped by itself, as it does when the session is ended, but was asked to.
-        let notices = self.drain().into_iter();
-        notices
-            .filter(|notice| !matches!(notice, Notice::Ended))
-            .collect()
+        self.drain()
     }
 
     fn shut_down(&mut self) {
@@ -240,10 +214,11 @@ fn serve(
             let _ = notify.send(Notice::Failed(format!("the server stopped: {error}")));
         }
         // Not asked to by the panel, so by whoever ended the session.
-        Ok(()) if !stop.load(Ordering::Relaxed) => {
+        Ok(Stopped::Ended) => {
             let _ = notify.send(Notice::Ended);
         }
-        Ok(()) => {}
+        // The panel stopped it, or is starting it again.
+        Ok(Stopped::Asked | Stopped::Restarting) => {}
     }
 }
 

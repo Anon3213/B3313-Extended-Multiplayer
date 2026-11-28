@@ -47,7 +47,7 @@ pub fn serve(
     log: impl FnMut(Event),
 ) -> io::Result<()> {
     let (_, no_commands) = mpsc::channel();
-    serve_with_console(socket, config, stop, &no_commands, log)
+    serve_with_console(socket, config, stop, &no_commands, log).map(|_| ())
 }
 
 /// Tells the bridge at `address` that its player is out of the session, and why. The notice is
@@ -89,15 +89,33 @@ fn ban_address(socket: &UdpSocket, session: &mut Session, gate: &mut Gate, ip: I
     gate.ban(ip);
 }
 
-/// Carries out one console command.
+/// Why `serve_with_console` stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// Its stop flag was set; the players were told the session has ended.
+    Asked,
+    /// The session was ended, by the host in the chat or the server's owner with `end`.
+    Ended,
+    /// `Command::Restart`: the players were told to join again, and whoever sent it starts the
+    /// server again.
+    Restarting,
+}
+
+/// Carries out one console command, for a server that started at `started`.
 fn obey(
     command: Command,
+    started: Instant,
     socket: &UdpSocket,
     session: &mut Session,
     gate: &mut Gate,
 ) -> Option<Event> {
     match command {
-        Command::List => Some(Event::Players(session.players())),
+        Command::List => Some(Event::Players(session.listing(Instant::now()))),
+        Command::Status => {
+            let status = session.status(started.elapsed(), gate.bans().len());
+            Some(Event::Status(Box::new(status)))
+        }
+        Command::Bans => Some(Event::Bans(gate.bans())),
         Command::Kick(player) => {
             let removed = remove_player(socket, session, gate, player, RemoveReason::Kicked);
             // The session reports a kick itself.
@@ -140,8 +158,9 @@ fn obey(
         }
         // Only reported here: `serve_with_console`, which stops for it, tells the players.
         Command::End => Some(Event::Ended),
-        // Whoever starts the server again says so.
-        Command::Restart => None,
+        // Whoever starts the server again says so, and where players reach the server is known
+        // only to the program that runs it.
+        Command::Restart | Command::Invite => None,
     }
 }
 
@@ -150,9 +169,9 @@ fn no_player(player: PlayerId) -> Event {
 }
 
 /// Runs a session as `serve` does, also carrying out the console's commands as they arrive.
-/// It runs until `stop` is set or the session is ended, from the console or the chat;
-/// either way every player's bridge is told the session has ended, so none waits out the
-/// silence to learn it.
+/// It runs until `stop` is set or the session is ended, from the console or the chat, or the
+/// console asks it to restart, and says which. Every player's bridge is told, so none waits out
+/// the silence to learn it: that the session has ended, or to join again.
 ///
 /// # Errors
 /// Fails if the socket stops working. A single failed send does not stop the server.
@@ -162,17 +181,16 @@ pub fn serve_with_console(
     stop: &AtomicBool,
     commands: &Receiver<Command>,
     mut log: impl FnMut(Event),
-) -> io::Result<()> {
-    let mut gate = Gate::new(&config, Instant::now()).map_err(io::Error::other)?;
+) -> io::Result<Stopped> {
+    let started = Instant::now();
+    let mut gate = Gate::new(&config, started).map_err(io::Error::other)?;
     let mut session = Session::with_config(config);
     let mut buffer = [0; MAX_DATAGRAM_SIZE + 1];
     socket.set_nonblocking(true)?;
     let mut next_tick = Instant::now() + TICK_INTERVAL;
-    // What the players' bridges are told as the server stops: that the session is over, unless
-    // the server is to be started again, when they are to come back.
-    let mut parting = RemoveReason::Ended;
-    let mut ended = false;
-    while !ended && !stop.load(Ordering::Relaxed) {
+    // Why the server stops, once a command or the chat says so.
+    let mut stopped = None;
+    while stopped.is_none() && !stop.load(Ordering::Relaxed) {
         // Until nothing waits, and so many at most: a flood must not put the ticks off. The
         // turn's first look is never skipped, or what came in just before a tick would wait
         // for the tick after.
@@ -214,11 +232,12 @@ pub fn serve_with_console(
         // The console's commands, then what the host or a moderator asked for in the chat.
         let orders = session.take_orders();
         for command in commands.try_iter().chain(orders) {
-            if command == Command::Restart {
-                parting = RemoveReason::Restarting;
+            match command {
+                Command::End => stopped = Some(Stopped::Ended),
+                Command::Restart => stopped = Some(Stopped::Restarting),
+                _ => {}
             }
-            ended |= matches!(command, Command::End | Command::Restart);
-            let outcome = obey(command, socket, &mut session, &mut gate);
+            let outcome = obey(command, started, socket, &mut session, &mut gate);
             // What the command did to the session, such as removing a banned player, comes
             // before the command's own report, as it happened.
             session.take_events().into_iter().for_each(&mut log);
@@ -238,8 +257,15 @@ pub fn serve_with_console(
                 .min(longest_wait),
         );
     }
+    let stopped = stopped.unwrap_or(Stopped::Asked);
+    // What the players' bridges are told as the server stops: that the session is over, unless
+    // the server is to be started again, when they are to come back.
+    let parting = match stopped {
+        Stopped::Restarting => RemoveReason::Restarting,
+        Stopped::Asked | Stopped::Ended => RemoveReason::Ended,
+    };
     for (_, address) in session.players() {
         notify_removed(socket, &mut gate, address, parting);
     }
-    Ok(())
+    Ok(stopped)
 }

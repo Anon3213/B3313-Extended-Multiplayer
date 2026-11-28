@@ -1,4 +1,4 @@
-//! Gives the program its icon.
+//! Gives the program its icon, and the version of the release it is part of.
 
 use std::path::Path;
 
@@ -15,4 +15,23 @@ fn main() {
         let icon = Path::new(&folder).join(icon);
         println!("cargo::rustc-link-arg-bins={}", icon.display());
     }
+    release_version();
+}
+
+/// Sets `B3313_VERSION` to the version of the release, which `panel/Cargo.toml` holds: this
+/// crate's own stays 0.1.0, and a server owner asked which version they run means the
+/// release's.
+fn release_version() {
+    let panel = Path::new("../panel/Cargo.toml");
+    println!("cargo::rerun-if-changed={}", panel.display());
+    let version = std::fs::read_to_string(panel)
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let quoted = line.strip_prefix("version = \"")?;
+                quoted.strip_suffix('"').map(str::to_owned)
+            })
+        })
+        .unwrap_or_else(|| "unknown".to_owned());
+    println!("cargo::rustc-env=B3313_VERSION={version}");
 }

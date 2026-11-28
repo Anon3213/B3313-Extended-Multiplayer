@@ -575,7 +575,7 @@ mod tests {
         let mut sender = ObjectSender::default();
         let published = out(vec![object(1, 0), object(2, 0)]);
         assert_eq!(ids(&sender.pick(&published, start)), [1, 2]);
-        assert_eq!(ids(&sender.pick(&published, start)), []);
+        assert_eq!(ids(&sender.pick(&published, start)), [0_u16; 0]);
 
         let moved = out(vec![object(1, 1), object(2, 0)]);
         assert_eq!(ids(&sender.pick(&moved, start)), [1]);
@@ -613,7 +613,7 @@ mod tests {
         sender.pick(&out(vec![state]), now);
         state[33] = 1; // The low byte of `timer`.
         state[45] = 1; // And of `animFrame`.
-        assert_eq!(ids(&sender.pick(&out(vec![state]), now)), []);
+        assert_eq!(ids(&sender.pick(&out(vec![state]), now)), [0_u16; 0]);
         state[34] = 1; // `subAction`, just after the timer.
         assert_eq!(ids(&sender.pick(&out(vec![state]), now)), [1]);
     }

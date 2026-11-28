@@ -1,9 +1,10 @@
-//! Asks the user's router to send the server's port to this PC (`UPnP`), so players over the
-//! internet can join without the user forwarding a port by hand, and learns the address they
-//! join at: the router's public one.
+//! Asks the server owner's router to send the server's port to this machine (`UPnP`), so
+//! players over the internet can join without the owner forwarding a port by hand, and learns
+//! the address they join at: the router's public one. The panel and `b3313-server` both ask.
 //!
-//! Everything here waits on the network, so it runs off the panel's own thread.
+//! Everything here waits on the network, so it runs off the caller's own thread.
 
+use crate::address::is_public;
 use igd_next::aio::Gateway;
 use igd_next::aio::tokio::{Tokio, search_gateway};
 use igd_next::{AddPortError, PortMappingProtocol, SearchOptions};
@@ -16,12 +17,12 @@ use std::time::{Duration, Instant};
 
 /// How long to wait for a router to answer; one that supports this answers within a second.
 const SEARCH: Duration = Duration::from_secs(3);
-/// How long the router keeps the port open unless asked again, so one left behind by a panel
+/// How long the router keeps the port open unless asked again, so one left behind by a program
 /// that crashed closes by itself.
 const LEASE: Duration = Duration::from_hours(2);
 /// How often the thread keeping the port open looks whether it is to close it.
 const CLOSING_CHECK: Duration = Duration::from_millis(100);
-/// How long a closing panel waits for the router to be told; one that answers does so sooner.
+/// How long a closing program waits for the router to be told; one that answers does so sooner.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// What the router lists the port under.
 const DESCRIPTION: &str = "B3313 Extended Multiplayer";
@@ -38,7 +39,7 @@ pub struct PortMap {
 
 impl PortMap {
     /// Closes the port and waits for the router to have been told, `CLOSE_WAIT` at most: for
-    /// a panel about to exit, whose process would otherwise end before the router heard, and
+    /// a program about to exit, whose process would otherwise end before the router heard, and
     /// leave the port open for the rest of its lease.
     pub fn close(self) {
         self.closing.store(true, Ordering::Relaxed);
@@ -51,25 +52,6 @@ impl Drop for PortMap {
     fn drop(&mut self) {
         // The thread keeping the port open closes it and ends; nothing waits on the router.
         self.closing.store(true, Ordering::Relaxed);
-    }
-}
-
-/// Whether `ip` is an address the internet can reach, not one a home or a provider's network
-/// keeps to itself.
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [first, second, ..] = ip.octets();
-            // 100.64.0.0/10 is what providers give customers who share one public address.
-            let shared = first == 100 && second & 0xC0 == 64;
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || shared)
-        }
-        IpAddr::V6(ip) => !(ip.is_loopback() || ip.is_unspecified()),
     }
 }
 
@@ -137,7 +119,7 @@ fn serve_port(
     answer: &mpsc::Sender<Result<IpAddr, String>>,
 ) {
     // A small runtime of this thread's own: the library that speaks UPnP is written for tokio,
-    // and the panel is not.
+    // and the server and the panel are not.
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -151,7 +133,7 @@ fn serve_port(
     runtime.block_on(async {
         match ask_router(local).await {
             Ok((gateway, public)) => {
-                // The panel may have stopped waiting; the port is then closed straight away.
+                // The caller may have stopped waiting; the port is then closed straight away.
                 if answer.send(Ok(public)).is_err() {
                     closing.store(true, Ordering::Relaxed);
                 }
@@ -164,8 +146,8 @@ fn serve_port(
     });
 }
 
-/// Opens the UDP port of `local`, this PC's address on its network, on the router. Waits for
-/// the router's answer, a few seconds at most.
+/// Opens the UDP port of `local`, this machine's address on its network, on the router. Waits
+/// for the router's answer, a few seconds at most.
 ///
 /// # Errors
 /// Says, in a sentence for the user, why players over the internet cannot be let in this way.
@@ -193,37 +175,13 @@ pub fn open(local: SocketAddr) -> Result<PortMap, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_public;
-    use std::net::IpAddr;
+    use crate::address::is_public;
 
-    #[test]
-    fn only_addresses_the_internet_reaches_are_public() {
-        let public = ["203.0.113.7", "8.8.8.8", "100.128.0.1", "2001:db8::1"];
-        let kept = [
-            "192.168.1.1",
-            "10.0.0.1",
-            "172.16.4.4",
-            "100.64.0.1",
-            "100.127.255.254",
-            "169.254.1.1",
-            "127.0.0.1",
-            "0.0.0.0",
-            "::1",
-        ];
-        let parse = |text: &str| text.parse::<IpAddr>().ok();
-        for address in public {
-            assert_eq!(parse(address).map(is_public), Some(true), "{address}");
-        }
-        for address in kept {
-            assert_eq!(parse(address).map(is_public), Some(false), "{address}");
-        }
-    }
-
-    /// Asks this PC's own router, opening a port on it for a moment. Run by hand.
+    /// Asks this machine's own router, opening a port on it for a moment. Run by hand.
     #[test]
     #[ignore = "changes the router's settings for a moment, and needs one that supports UPnP"]
     fn this_pcs_router_opens_a_port_and_closes_it() {
-        let Some(ip) = crate::network::local_network_ip() else {
+        let Some(ip) = crate::address::local_network_ip() else {
             unreachable!("this PC must be on a network to run this test");
         };
         match super::open((ip, 41399).into()) {

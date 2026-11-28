@@ -52,30 +52,65 @@ fn create(path: &Path) -> io::Result<ServerKey> {
     Ok(key)
 }
 
-/// The key kept in the file at `path`, which is made, with a new key, if it is not there.
+/// The key kept in the file at `path`, or None if there is no such file yet.
+///
+/// # Errors
+/// Fails, with a message naming the file, if it cannot be read or holds something that is not
+/// a key.
+pub fn read(path: &Path) -> Result<Option<ServerKey>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text)
+            .map(Some)
+            .map_err(|error| format!("{} is not a server's key file: {error}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+/// The key kept in the file at `path`, which is made, with a new key and the folder it is in,
+/// if it is not there.
 ///
 /// # Errors
 /// Fails, with a message naming the file, if it cannot be read or made, or holds something
 /// that is not a key. A file that is there and unreadable is never replaced: that would make
 /// this another server without its owner having asked.
 pub fn load_or_create(path: &Path) -> Result<ServerKey, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text)
-            .map_err(|error| format!("{} is not a server's key file: {error}", path.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => create(path).map_err(|error| {
-            format!(
-                "could not keep this server's key in {}: {error}",
-                path.display()
-            )
-        }),
-        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    if let Some(key) = read(path)? {
+        return Ok(key);
     }
+    let made = |error: io::Error| {
+        format!(
+            "could not keep this server's key in {}: {error}",
+            path.display()
+        )
+    };
+    if let Some(folder) = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(folder).map_err(made)?;
+    }
+    create(path).map_err(made)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{beside, load_or_create};
+    use super::{beside, load_or_create, read};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_key_is_made_in_a_folder_not_there_yet_and_read_without_making_one() -> Result<(), String> {
+        let folder = std::env::temp_dir().join(format!("b3313-key-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("server.key");
+        assert_eq!(read(&path).map(|key| key.is_some()), Ok(false));
+        assert!(!folder.exists(), "reading makes nothing");
+        let made = load_or_create(&path)?;
+        let kept = read(&path)?.map(|key| key.public());
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(kept, Some(made.public()));
+        Ok(())
+    }
 
     /// A file in the temporary folder, removed when the test ends.
     struct Scratch(PathBuf);

@@ -98,10 +98,10 @@ mod tests {
         coins.collect((9, 1), 3);
         assert_eq!(coins.in_area((4, 1)), [7, 0x8185, 0x8185]);
         assert_eq!(coins.in_area((4, 2)), [7]);
-        assert_eq!(coins.in_area((5, 1)), []);
+        assert_eq!(coins.in_area((5, 1)), [0_u16; 0]);
 
         coins.forget_empty_levels(|level| level == 9);
-        assert_eq!(coins.in_area((4, 1)), []);
+        assert_eq!(coins.in_area((4, 1)), [0_u16; 0]);
         assert_eq!(coins.in_area((9, 1)), [3]);
     }
 

@@ -1,7 +1,7 @@
 //! Colors and fonts. The user picks a color scheme; each comes light or dark to follow the
 //! system's choice.
 
-use crate::health::Health;
+use b3313_server::health::Health;
 use gpui::{Global, Hsla, Rems, WindowAppearance, rems, rgb};
 
 /// A length given in pixels at 100% interface size, which grows and shrinks with the size the

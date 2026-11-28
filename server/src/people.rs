@@ -713,7 +713,7 @@ mod tests {
         assert_eq!(said(&mut people), [0]);
         assert_eq!(said(&mut people), [0]);
         people.acknowledged(id(0), 0);
-        assert_eq!(said(&mut people), []);
+        assert_eq!(said(&mut people), [0_u16; 0]);
     }
 
     #[test]

@@ -6,13 +6,13 @@ use super::{Page, Panel, chat};
 use crate::dashboard::Kind;
 use crate::host::{self, Host, Notice};
 use crate::icons::IconName;
-use crate::network::{self, Reach};
-use crate::port_map::{self, PortMap};
 use crate::preferences;
 use crate::settings::SettingsForm;
 use crate::system;
 use crate::widgets::{Button, Tone};
+use b3313_server::address::{self, Reach};
 use b3313_server::bans::{BanList, read_ban_file};
+use b3313_server::port_map::{self, PortMap};
 use b3313_server::{Config, Event};
 use gpui::{AnyElement, Context, Window, prelude::*};
 use std::net::SocketAddr;
@@ -119,7 +119,7 @@ impl Panel {
                 // The chat is this server's own: the last one's lines would take their
                 // speakers' marks from whoever has those players' numbers now.
                 self.server_chat.clear();
-                let reach = network::reach(host.address(), network::local_network_ip());
+                let reach = address::reach(host.address(), address::local_network_ip());
                 let started = Instant::now();
                 self.running = Some(Running {
                     host,
@@ -364,9 +364,12 @@ impl Panel {
                     Event::CommandFailed(message) => {
                         self.show_toast(ToastTone::Error, message.clone());
                     }
-                    // The answer to `/list`, which the Log keeps among its reports, out of
-                    // sight unless asked for: shown, or the command would seem to do nothing.
-                    Event::Players(_) => self.show_toast(ToastTone::Success, event.to_string()),
+                    // The answers to `/list`, `/status` and `/bans`, which the Log keeps among
+                    // its reports, out of sight unless asked for: shown, or the command would
+                    // seem to do nothing.
+                    Event::Players(_) | Event::Status(_) | Event::Bans(_) => {
+                        self.show_toast(ToastTone::Success, event.to_string());
+                    }
                     _ => {}
                 }
                 self.dashboard.apply(&event, now);

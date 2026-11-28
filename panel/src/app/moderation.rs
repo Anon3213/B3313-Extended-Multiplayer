@@ -6,6 +6,7 @@ use super::{Panel, play_page};
 use crate::host::Notice;
 use b3313_protocol::PlayerId;
 use b3313_server::bans::BanList;
+use b3313_server::console::with_numbers;
 use b3313_server::{Command, Event};
 use gpui::{Context, Window};
 use std::net::IpAddr;
@@ -45,7 +46,7 @@ impl Panel {
     /// Says what is typed in the server chat's field to everyone, as the server, and empties
     /// the field. A line that starts with a slash is a command for the server instead, as it
     /// is in the game's chat: `/end` ends the session from here too.
-    pub(super) fn say_as_server(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn say_as_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.say_input.read(cx).text().to_owned();
         if self.running.is_none() {
             return;
@@ -55,7 +56,7 @@ impl Panel {
             let parsed = {
                 let players = self.dashboard.players();
                 let named = players.filter_map(|row| Some((row.id, row.name.as_deref()?)));
-                by_number(&typed, named).and_then(|line| Command::parse(&line))
+                with_numbers(&typed, named).and_then(|line| Command::parse(&line))
             };
             match parsed {
                 Ok(command) => command,
@@ -91,11 +92,24 @@ impl Panel {
         ) {
             self.pending.bans_asked += 1;
         }
-        if let Some(running) = &self.running {
-            running.host.send(command);
-        }
         self.say_input
             .update(cx, |input, cx| input.set_text("", cx));
+        match command {
+            // The panel's own, with its checks and its question, as the button does: the server
+            // stops for a restart and waits for whoever asked to start it again.
+            Command::Restart => self.restart(window, cx),
+            // The panel's invites carry the address it found and the name for invites.
+            Command::Invite => {
+                let where_ = "Invites are copied from Invite players, on the Overview.";
+                self.show_toast(ToastTone::Success, where_.to_owned());
+                self.go_to(super::Page::Overview, cx);
+            }
+            command => {
+                if let Some(running) = &self.running {
+                    running.host.send(command);
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -226,70 +240,5 @@ impl Panel {
             None => BanList::new(None, self.bans.bans().to_vec()),
         };
         Ok(())
-    }
-}
-
-/// A command typed into the server chat, with a player it names by name given by number
-/// instead, which is how the server's console takes one: `/kick Luigi` as `/kick 3`. The
-/// players' own chat takes either, so the server owner's must, or the same line would work in
-/// one chat and not the other. Anything else is as typed.
-///
-/// Fails, with a line for whoever typed it, if nobody playing has the name.
-fn by_number<'a>(
-    typed: &str,
-    mut players: impl Iterator<Item = (PlayerId, &'a str)>,
-) -> Result<String, String> {
-    let line = typed.trim();
-    let (command, who) = line.split_once(' ').unwrap_or((line, ""));
-    let who = who.trim();
-    let takes_a_player = command
-        .strip_prefix('/')
-        .is_some_and(b3313_server::commands::names_a_player);
-    // A number is a player's already, and an address is one to ban.
-    let is_named =
-        !who.is_empty() && who.parse::<u8>().is_err() && who.parse::<std::net::IpAddr>().is_err();
-    if !(takes_a_player && is_named) {
-        return Ok(line.to_owned());
-    }
-    players
-        .find(|(_, name)| name.eq_ignore_ascii_case(who))
-        .map(|(player, _)| format!("{command} {}", player.get()))
-        .ok_or_else(|| format!("Nobody playing is called {who}."))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::by_number;
-    use b3313_protocol::PlayerId;
-
-    #[test]
-    fn the_server_chat_takes_a_player_by_name_as_the_players_chat_does() {
-        let luigi = PlayerId::new(3);
-        let players = || luigi.map(|id| (id, "Luigi")).into_iter();
-
-        assert_eq!(
-            by_number("/kick luigi", players()),
-            Ok("/kick 3".to_owned())
-        );
-        assert_eq!(
-            by_number(" /mod  Luigi ", players()),
-            Ok("/mod 3".to_owned())
-        );
-        assert_eq!(
-            by_number("/host Luigi", players()),
-            Ok("/host 3".to_owned())
-        );
-        // A number, an address and a command that names nobody are as typed.
-        assert_eq!(by_number("/kick 5", players()), Ok("/kick 5".to_owned()));
-        assert_eq!(
-            by_number("/ban 192.168.1.20", players()),
-            Ok("/ban 192.168.1.20".to_owned())
-        );
-        assert_eq!(
-            by_number("/say Luigi", players()),
-            Ok("/say Luigi".to_owned())
-        );
-        assert_eq!(by_number("/end", players()), Ok("/end".to_owned()));
-        assert!(by_number("/kick Peach", players()).is_err_and(|why| why.contains("Peach")));
     }
 }

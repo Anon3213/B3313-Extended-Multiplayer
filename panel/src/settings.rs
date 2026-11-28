@@ -2,7 +2,7 @@
 //! kept in.
 
 use b3313_server::Config;
-use b3313_server::config::SETTINGS;
+use b3313_server::config::{SETTINGS, Standalone};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -141,6 +141,9 @@ pub struct SettingsForm {
     /// As last opened or saved, to tell whether there is anything to save.
     saved: Values,
     path: Option<PathBuf>,
+    /// The settings only `b3313-server` reads, which the form does not show: kept as the file
+    /// had them, so a file both run from is saved whole.
+    standalone: Standalone,
 }
 
 impl SettingsForm {
@@ -152,6 +155,7 @@ impl SettingsForm {
             saved: values.clone(),
             values,
             path: None,
+            standalone: config.standalone.clone(),
         }
     }
 
@@ -196,7 +200,10 @@ impl SettingsForm {
     /// # Errors
     /// Fails, with the first refused field's message, if any value is invalid.
     pub fn config(&self) -> Result<Config, String> {
-        let mut config = Config::default();
+        let mut config = Config {
+            standalone: self.standalone.clone(),
+            ..Config::default()
+        };
         for (key, value) in &self.values {
             config.set(key, value)?;
         }
@@ -308,6 +315,21 @@ mod tests {
         form.set("max_players", "7");
         form.revert();
         assert_eq!(form.value("max_players"), "6");
+        Ok(())
+    }
+
+    #[test]
+    fn settings_only_b3313_server_reads_are_saved_as_the_file_had_them() -> Result<(), String> {
+        let file = ScratchFile::new("standalone");
+        let written = std::fs::write(&file.0, "listen = 0.0.0.0:5000\nreports = yes\n");
+        assert!(written.is_ok());
+        let mut form = SettingsForm::open(&file.0)?;
+        form.set("max_players", "6");
+        form.save_as(&file.0)?;
+        let saved = SettingsForm::open(&file.0)?.config()?;
+        assert_eq!(saved.max_players, 6);
+        assert_eq!(saved.standalone.listen.port(), 5000);
+        assert!(saved.standalone.reports);
         Ok(())
     }
 

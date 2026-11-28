@@ -11,7 +11,6 @@ use super::{Panel, Selected, page_frame};
 use crate::columns::{self, Widths};
 use crate::dashboard::{Dashboard, Kind, PlayerColumn, PlayerRow};
 use crate::format::{byte_rate, clock, millis, scale_millis, scale_percent};
-use crate::health::{self, Health};
 use crate::icons::{IconName, icon};
 use crate::page_layout::ArrangedPage;
 use crate::theme::{MONO, Theme, scaled};
@@ -20,6 +19,7 @@ use crate::widgets::{
     banner, card, card_header, sort_heading, stat_tile,
 };
 use b3313_protocol::{PlayerId, Role};
+use b3313_server::health::{self, Health};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, FontWeight, SharedString, Window, div,
     prelude::*, px,
@@ -237,7 +237,7 @@ impl Panel {
             } else {
                 "Start the server to speak to players"
             })
-            .on_click(cx.listener(|this, _, _, cx| this.say_as_server(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.say_as_server(window, cx)))
             .into_any_element();
         let empty = if running {
             "Nothing has been said yet. What players say, and their commands, show here."

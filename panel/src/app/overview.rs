@@ -8,15 +8,17 @@ use super::server::{RouterPort, Running, server_buttons};
 use super::{NOT_SAVED, Page, Panel, display_name, page_frame};
 use crate::dashboard::{Kind, LogEntry, Series, SessionTrends};
 use crate::format::{byte_rate, clock, millis, scale_count, scale_millis};
-use crate::health::{self, Health};
 use crate::icons::{IconName, icon};
-use crate::network::{Invite, Reach, place_to_give, server_to_give};
 use crate::overview_layout::{PanelKind, PanelState};
 use crate::theme::{MONO, Theme, scaled};
 use crate::widgets::{
     Button, FocusRing as _, OneLine as _, Stat, Tip, Tone, Trend, badge, banner, card_header, dot,
     stat_tile,
 };
+use b3313_protocol::invite::Invite;
+use b3313_protocol::secure::join_code;
+use b3313_server::address::{Reach, place_to_give};
+use b3313_server::health::{self, Health};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, FontWeight, SharedString, Window, div, prelude::*,
 };
@@ -271,7 +273,7 @@ impl Panel {
         // With the server's key, so that a player's panel joins this server and no other.
         let server = place
             .as_deref()
-            .map(|place| server_to_give(place, &running.host.key()));
+            .map(|place| join_code(place, &running.host.key()));
         let copy_buttons: Vec<AnyElement> = Invite::ALL
             .into_iter()
             .map(|invite| {
@@ -351,7 +353,7 @@ impl Panel {
             return;
         };
         let password = &running.config.password;
-        let server = server_to_give(&place, &running.host.key());
+        let server = join_code(&place, &running.host.key());
         let Some(text) = invite.text(&server, password) else {
             return;
         };
