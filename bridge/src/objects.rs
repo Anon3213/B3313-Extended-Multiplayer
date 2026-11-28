@@ -106,16 +106,17 @@ impl ObjectNews {
     }
 }
 
-/// Gives the game the states of others' objects, as they are to be drawn now. `in_count` is
-/// where the bridge is in the game's `objectsIn` ring, from its count when unknown.
+/// Gives the game the states of others' objects, as they are to be drawn now, and says how
+/// many of the first it had room for. `in_count` is where the bridge is in the game's
+/// `objectsIn` ring, from its count when unknown.
 fn deliver<M: ProcessMemory>(
     mailbox: &Mailbox<M>,
     place: Place,
     states: &[ObjectState],
     in_count: &mut Option<u32>,
-) -> io::Result<()> {
+) -> io::Result<usize> {
     if states.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let mut count = match *in_count {
         Some(count) => count,
@@ -133,7 +134,7 @@ fn deliver<M: ProcessMemory>(
     let fitting = states.len().min(usize::try_from(room).unwrap_or(0));
     let given = states.get(..fitting).unwrap_or_default();
     *in_count = Some(mailbox.write_objects_in(count, place, given)?);
-    Ok(())
+    Ok(fitting)
 }
 
 /// Object sync for one session: what to send of the game's objects, and where the bridge is in
@@ -368,7 +369,9 @@ impl ObjectSync {
             return Ok(());
         };
         let states = self.motion.sample(now, |owner| players.clock(owner));
-        deliver(mailbox, place, &states, &mut self.objects_in)
+        let given = deliver(mailbox, place, &states, &mut self.objects_in)?;
+        self.motion.not_given(states.get(given..).unwrap_or_default());
+        Ok(())
     }
 
     /// Queues the coins the game's Mario collected since the last call.
@@ -657,13 +660,14 @@ mod tests {
         let states: Vec<ObjectState> = (1..=40).map(|id| object(id, 0)).collect();
         let mut in_count = None;
 
-        super::deliver(&mailbox, (16, 1), &states, &mut in_count)?;
-        super::deliver(&mailbox, (16, 1), &states, &mut in_count)?;
+        assert_eq!(super::deliver(&mailbox, (16, 1), &states, &mut in_count)?, 40);
+        let fitted = super::deliver(&mailbox, (16, 1), &states, &mut in_count)?;
         assert_eq!(
             mailbox.objects_in_count()?,
             ring,
             "no more than the ring holds"
         );
+        assert_eq!(u32::try_from(fitted).ok(), Some(ring - 40), "and says so");
 
         // The game reads them, and says so.
         let taken = layout::MAILBOX_ADDR + layout::MAILBOX_OBJECTS_IN_TAKEN_OFFSET;

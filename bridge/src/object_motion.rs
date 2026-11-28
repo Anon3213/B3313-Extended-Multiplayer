@@ -258,6 +258,16 @@ impl ObjectMotion {
         }
         due.into_iter().map(|(_, state)| state).collect()
     }
+
+    /// Has `states`, from `sample`, given again at the next draw: the game had no room for
+    /// them, and one that has come to rest would otherwise wait for its owner's refresh.
+    pub fn not_given(&mut self, states: &[ObjectState]) {
+        for state in states {
+            if let Some(track) = self.tracks.get_mut(&object_id(state)) {
+                track.given = None;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +332,20 @@ mod tests {
             given.extend(states.iter().map(|state| state[1]));
         }
         assert_eq!(given.len(), 100, "none is passed over draw after draw");
+    }
+
+    #[test]
+    fn a_state_the_game_had_no_room_for_is_given_again() {
+        let now = Instant::now();
+        let mut motion = ObjectMotion::default();
+        motion.receive(&update(1, object(5.0, 0, 0, 1)), None, now);
+        let states = motion.sample(now, |_| None);
+        assert_eq!(states.len(), 1);
+        // At rest, it is not given twice...
+        assert_eq!(motion.sample(now, |_| None).len(), 0);
+        // ...unless the game never got it.
+        motion.not_given(&states);
+        assert_eq!(motion.sample(now, |_| None), states);
     }
 
     fn x_at(motion: &mut ObjectMotion, clock: &SenderClock, now: Instant) -> Option<f32> {
