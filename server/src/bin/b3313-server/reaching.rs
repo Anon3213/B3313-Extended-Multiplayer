@@ -4,7 +4,6 @@
 
 use b3313_protocol::secure::{PublicKey, join_code};
 use b3313_server::address::{self, Reach, is_public, place_to_give};
-#[cfg(feature = "upnp")]
 use b3313_server::port_map::PortMap;
 use std::net::SocketAddr;
 
@@ -14,7 +13,6 @@ pub enum Router {
     /// `open_port` is no.
     NotAsked,
     Asking,
-    #[cfg(feature = "upnp")]
     Open(PortMap),
     Refused(String),
 }
@@ -63,7 +61,6 @@ impl Reaching {
     /// the router's public address, or the address found on this machine's network.
     fn place(&self) -> Option<String> {
         let (found, port) = match (&self.router, self.reach) {
-            #[cfg(feature = "upnp")]
             (Router::Open(map), _) => (Some(map.public), map.public.port()),
             (_, Reach::ThisPc(heard) | Reach::Network(heard)) => (Some(heard), heard.port()),
             (_, Reach::Unknown { port }) => (None, port),
@@ -88,7 +85,6 @@ impl Reaching {
                 "Only games on this machine can join. To let others in, listen on \
                  0.0.0.0:{port}."
             ),
-            #[cfg(feature = "upnp")]
             (_, Router::Open(map)) => format!(
                 "The router opened UDP port {port}: players anywhere join at {}.",
                 map.public
@@ -137,7 +133,6 @@ impl Reaching {
     }
 
     /// The router's port, to close as the server stops, if the router opened one.
-    #[cfg(feature = "upnp")]
     pub fn take_port(&mut self) -> Option<PortMap> {
         match std::mem::replace(&mut self.router, Router::NotAsked) {
             Router::Open(map) => Some(map),

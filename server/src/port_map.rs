@@ -1,14 +1,13 @@
-//! Asks the server owner's router to send the server's port to this machine (`UPnP`), so
-//! players over the internet can join without the owner forwarding a port by hand, and learns
-//! the address they join at: the router's public one. The panel and `b3313-server` both ask.
+//! Asks the server owner's router to send the server's port to this machine (`UPnP`, spoken by
+//! `upnp`), so players over the internet can join without the owner forwarding a port by
+//! hand, and learns the address they join at: the router's public one. The panel and
+//! `b3313-server` both ask.
 //!
-//! Everything here waits on the network, so it runs off the caller's own thread.
+//! Everything here waits on the network, so it runs on a thread of its own.
 
 use crate::address::is_public;
-use igd_next::aio::Gateway;
-use igd_next::aio::tokio::{Tokio, search_gateway};
-use igd_next::{AddPortError, PortMappingProtocol, SearchOptions};
-use std::net::{IpAddr, SocketAddr};
+use crate::upnp::{self, Gateway, ONLY_PERMANENT_LEASES};
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -56,30 +55,27 @@ impl Drop for PortMap {
 }
 
 /// Asks for the port, for `LEASE` or, from a router that only opens ports for good, for good.
-async fn add_port(gateway: &Gateway<Tokio>, local: SocketAddr) -> Result<(), AddPortError> {
-    let udp = PortMappingProtocol::UDP;
+fn add_port(gateway: &Gateway, local: SocketAddrV4) -> Result<(), upnp::Error> {
     let lease = u32::try_from(LEASE.as_secs()).unwrap_or(u32::MAX);
-    let asked = gateway
-        .add_port(udp, local.port(), local, lease, DESCRIPTION)
-        .await;
-    if matches!(asked, Err(AddPortError::OnlyPermanentLeasesSupported)) {
-        return gateway
-            .add_port(udp, local.port(), local, 0, DESCRIPTION)
-            .await;
+    match gateway.add_port(local.port(), local, lease, DESCRIPTION) {
+        Err(upnp::Error::Refused {
+            code: ONLY_PERMANENT_LEASES,
+            ..
+        }) => gateway.add_port(local.port(), local, 0, DESCRIPTION),
+        asked => asked,
     }
-    asked
 }
 
-/// Finds the router and has it open the port, returning it and its public address.
-async fn ask_router(local: SocketAddr) -> Result<(Gateway<Tokio>, IpAddr), String> {
-    let mut options = SearchOptions::default();
-    options.timeout = Some(SEARCH);
-    let gateway = search_gateway(options).await.map_err(|_| {
+/// Has the router found by `search` open the port, returning it and its public address.
+fn ask_router(
+    local: SocketAddrV4,
+    search: impl FnOnce() -> Result<Gateway, upnp::Error>,
+) -> Result<(Gateway, IpAddr), String> {
+    let gateway = search().map_err(|_| {
         "Your router did not offer to open the port (UPnP is off or unsupported).".to_owned()
     })?;
     let public = gateway
-        .get_external_ip()
-        .await
+        .external_ip()
         .map_err(|error| format!("Your router would not say its public address: {error}."))?;
     if !is_public(public) {
         return Err(
@@ -89,61 +85,44 @@ async fn ask_router(local: SocketAddr) -> Result<(Gateway<Tokio>, IpAddr), Strin
         );
     }
     add_port(&gateway, local)
-        .await
-        .map_err(|error| format!("Your router refused to open the port: {error}"))?;
+        .map_err(|error| format!("Your router refused to open the port: {error}."))?;
     Ok((gateway, public))
 }
 
 /// Keeps the port open, asking again at half the lease, and closes it once `closing` is set.
-async fn keep_open(gateway: &Gateway<Tokio>, local: SocketAddr, closing: &AtomicBool) {
+fn keep_open(gateway: &Gateway, local: SocketAddrV4, closing: &AtomicBool) {
     let mut asked = Instant::now();
     while !closing.load(Ordering::Relaxed) {
-        tokio::time::sleep(CLOSING_CHECK).await;
+        thread::sleep(CLOSING_CHECK);
         if asked.elapsed() >= LEASE / 2 {
             asked = Instant::now();
             // A router that refuses now still holds the port for the lease's other half.
-            let _ = add_port(gateway, local).await;
+            let _ = add_port(gateway, local);
         }
     }
     // Nobody is left to tell if this fails; the lease then closes the port.
-    let _ = gateway
-        .remove_port(PortMappingProtocol::UDP, local.port())
-        .await;
+    let _ = gateway.remove_port(local.port());
 }
 
 /// Talks to the router for as long as the port is open: sends the first answer to `answer`,
 /// then keeps the port until `closing` is set.
 fn serve_port(
-    local: SocketAddr,
+    local: SocketAddrV4,
     closing: &AtomicBool,
     answer: &mpsc::Sender<Result<IpAddr, String>>,
 ) {
-    // A small runtime of this thread's own: the library that speaks UPnP is written for tokio,
-    // and the server and the panel are not.
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            let _ = answer.send(Err(format!("Could not ask the router: {error}.")));
-            return;
-        }
-    };
-    runtime.block_on(async {
-        match ask_router(local).await {
-            Ok((gateway, public)) => {
-                // The caller may have stopped waiting; the port is then closed straight away.
-                if answer.send(Ok(public)).is_err() {
-                    closing.store(true, Ordering::Relaxed);
-                }
-                keep_open(&gateway, local, closing).await;
+    match ask_router(local, || upnp::search(*local.ip(), SEARCH)) {
+        Ok((gateway, public)) => {
+            // The caller may have stopped waiting; the port is then closed straight away.
+            if answer.send(Ok(public)).is_err() {
+                closing.store(true, Ordering::Relaxed);
             }
-            Err(reason) => {
-                let _ = answer.send(Err(reason));
-            }
+            keep_open(&gateway, local, closing);
         }
-    });
+        Err(reason) => {
+            let _ = answer.send(Err(reason));
+        }
+    }
 }
 
 /// Opens the UDP port of `local`, this machine's address on its network, on the router. Waits
@@ -152,6 +131,9 @@ fn serve_port(
 /// # Errors
 /// Says, in a sentence for the user, why players over the internet cannot be let in this way.
 pub fn open(local: SocketAddr) -> Result<PortMap, String> {
+    let SocketAddr::V4(local) = local else {
+        return Err("A router opens ports only for an IPv4 address.".to_owned());
+    };
     let closing = Arc::new(AtomicBool::new(false));
     let keeper = Arc::clone(&closing);
     let (answer, answered) = mpsc::channel();
@@ -175,7 +157,76 @@ pub fn open(local: SocketAddr) -> Result<PortMap, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{ask_router, keep_open};
     use crate::address::is_public;
+    use crate::upnp::fake_router::{self, Record};
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    fn record_of(record: &Mutex<Record>) -> std::sync::MutexGuard<'_, Record> {
+        record.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[test]
+    fn a_router_that_opens_ports_only_for_good_is_asked_again_for_good_and_closes_it()
+    -> std::io::Result<()> {
+        let record = Arc::new(Mutex::new(Record {
+            only_permanent: true,
+            ..Record::default()
+        }));
+        let searched_at = fake_router::start(Arc::clone(&record))?;
+        let local = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 41313);
+        let opened = ask_router(local, || fake_router::find(searched_at));
+        let Ok((gateway, public)) = opened else {
+            unreachable!("the port was not opened: {opened:?}");
+        };
+        assert_eq!(public.to_string(), fake_router::PUBLIC);
+        assert_eq!(
+            record_of(&record).actions,
+            [
+                "GetExternalIPAddress",
+                "AddPortMapping 7200",
+                "AddPortMapping 0"
+            ]
+        );
+        assert_eq!(
+            record_of(&record).open,
+            [(41313, "192.168.1.20:41313".to_owned())]
+        );
+
+        keep_open(&gateway, local, &AtomicBool::new(true));
+        assert_eq!(record_of(&record).open, []);
+        Ok(())
+    }
+
+    #[test]
+    fn no_router_is_said_in_the_users_words() {
+        let local = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 41313);
+        let answer = ask_router(local, || {
+            Err(crate::upnp::Error::Io(std::io::ErrorKind::TimedOut.into()))
+        });
+        assert_eq!(
+            answer.err().as_deref(),
+            Some("Your router did not offer to open the port (UPnP is off or unsupported).")
+        );
+    }
+
+    /// Finds this machine's own router and asks its address, changing nothing. Run by hand.
+    #[test]
+    #[ignore = "needs a router that supports UPnP"]
+    fn this_pcs_router_is_found_and_says_its_public_address() {
+        let Some(std::net::IpAddr::V4(ip)) = crate::address::local_network_ip() else {
+            unreachable!("this PC must be on an IPv4 network to run this test");
+        };
+        let found = crate::upnp::search(ip, super::SEARCH);
+        let Ok(gateway) = found else {
+            unreachable!("no router found: {found:?}");
+        };
+        let public = gateway.external_ip();
+        assert!(public.as_ref().is_ok_and(|ip| !ip.is_unspecified()), "{public:?}");
+        println!("found {gateway:?}; its address is public: {}", public.is_ok_and(is_public));
+    }
 
     /// Asks this machine's own router, opening a port on it for a moment. Run by hand.
     #[test]

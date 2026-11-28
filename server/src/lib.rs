@@ -19,11 +19,11 @@ mod limits;
 pub mod movement;
 pub mod objects;
 pub mod people;
-#[cfg(feature = "upnp")]
 pub mod port_map;
 pub mod progress;
 mod serve;
 mod session;
+pub mod upnp;
 
 pub use config::Config;
 pub use console::Command;

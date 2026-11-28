@@ -1,7 +1,7 @@
 # Dependency policy for the control panel. What it reads from the network, it reads with the
 # server's and the bridge's code, which it runs in its own process and which are under the main
-# workspace's stricter policy, the user's own router included (igd-next, in server/src/
-# port_map.rs). GPUI brings several hundred crates, so this policy accepts more than that one.
+# workspace's stricter policy, the user's own router's answers included (server/src/upnp.rs).
+# GPUI brings several hundred crates, so this policy accepts more than that one.
 [advisories]
 yanked = "deny"
 # Unmaintained crates deep in GPUI's tree, with no maintained release of GPUI that drops them.

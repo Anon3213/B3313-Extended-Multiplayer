@@ -34,6 +34,9 @@ It plays with 0.4.1 to 0.4.3: neither the game nor what the programs tell each o
   process number and a server, works as before.
 - In the panel's Server chat, `/restart` restarts the server as the button does, and
   `/status` and `/bans` answer as at the console.
+- **A smaller server.** Asking your router to open the server's port is now done by code of
+  this project's own instead of a library that brought nearly a hundred others with it, so
+  `b3313-server` is less than half its size.
 
 ## 0.4.3
 

@@ -166,29 +166,20 @@ fn ask_router(shared: &Shared, open_port: bool) {
     let Some(local) = reaching.to_open(open_port) else {
         return;
     };
-    #[cfg(feature = "upnp")]
-    {
-        reaching.router = Router::Asking;
+    reaching.router = Router::Asking;
+    drop(reaching);
+    let shared = shared.clone();
+    thread::spawn(move || {
+        let answer = b3313_server::port_map::open(local);
+        let mut reaching = lock(&shared.reaching);
+        reaching.router = match answer {
+            Ok(map) => Router::Open(map),
+            Err(why) => Router::Refused(why),
+        };
+        let text = reaching.describe();
         drop(reaching);
-        let shared = shared.clone();
-        thread::spawn(move || {
-            let answer = b3313_server::port_map::open(local);
-            let mut reaching = lock(&shared.reaching);
-            reaching.router = match answer {
-                Ok(map) => Router::Open(map),
-                Err(why) => Router::Refused(why),
-            };
-            let text = reaching.describe();
-            drop(reaching);
-            lock(&shared.out).note(Kind::Session, &text);
-        });
-    }
-    #[cfg(not(feature = "upnp"))]
-    {
-        let port = local.port();
-        let why = format!("This build cannot ask the router to open port {port}.");
-        reaching.router = Router::Refused(why);
-    }
+        lock(&shared.out).note(Kind::Session, &text);
+    });
 }
 
 /// Takes the settings a restart read: the log, the bans, the key and where invites lead.
@@ -281,7 +272,6 @@ fn serve_until_stopped(source: Source) -> Result<(), Box<dyn Error>> {
         }
     };
     lock(&shared.out).note(Kind::Session, said);
-    #[cfg(feature = "upnp")]
     if let Some(map) = lock(&shared.reaching).take_port() {
         map.close();
     }
