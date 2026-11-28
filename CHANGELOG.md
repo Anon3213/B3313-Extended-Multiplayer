@@ -5,6 +5,39 @@ those from 0.1.0 to 0.1.4 join each other's servers, as do those from 0.2.0 to 0
 0.4.0 to 0.4.3; a version that does not play with the ones before it says so, as 0.3.0 and
 0.4.1 do.
 
+## Not yet released
+
+It plays with 0.4.1 to 0.4.4: what the programs tell each other did not change. The game did,
+so the panel builds it again by itself the next time you play.
+
+- **Enemies move as their owner's do.** An enemy with more than one animation, such as a
+  Chuckya or a Bully, kept playing whatever it started with in every game but the one running
+  it; each now plays the animation and frame its owner's game does.
+- **Each player's Mario wears their own colors** in every case: one could be drawn for a moment
+  in the colors of a player who had just left, or the local Mario in another's.
+- **Coins are not lost when your game joins again.** Coins you collected as the server went
+  silent, and while your game played on alone, now reach the others when it is back.
+- **Still enemies stay in every game.** In a busy area, enemies standing still could vanish
+  from the other games after a few seconds and not come back.
+- **Bots:** a bot hears every line of the chat, not only those said as it last looked, and
+  none from before it connected; what it asks while the game is reset is answered once the game
+  is back; and a program that connects to the bot port and says nothing for ten seconds is
+  closed, so it cannot keep a real bot out.
+- `/follow` and `/goto` keep going after the same player when the server restarts and
+  everyone joins again with new numbers.
+- **Names:** a name that reads as a player's number, such as `5` or `Player 7`, is no longer
+  given, as commands would take it for that number; a player the server named for saying
+  nothing can no longer take the name of someone whose game went quiet.
+- **The server** keeps a ban typed just before `restart`, writes its ban file whole so that a
+  crash cannot leave it empty, counts a jump made by stepping through another area, and stops
+  waiting on a router that answers slowly.
+- **The panel** keeps a crash report whole when two parts of it fail at once, and no longer
+  writes its settings file for every letter typed in the invite name.
+- **`b3313-bridge play`** uses the password the panel remembered for a server given by its
+  address, and `B3313_CHAT_HOVER=off` and `B3313_MINIMAP=on` now override the panel's setting.
+- Joining again with a mistyped password no longer makes a new save backup each time, which
+  pushed out the older ones.
+
 ## 0.4.4
 
 It plays with 0.4.1 to 0.4.3: neither the game nor what the programs tell each other changed.
