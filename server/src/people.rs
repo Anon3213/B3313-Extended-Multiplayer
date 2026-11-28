@@ -225,7 +225,14 @@ impl People {
 
     /// Gives a player a name and lists them, announcing them if they were not listed before.
     fn set_name(&mut self, player: PlayerId, wanted: &Name) {
-        let name = self.unlike_the_others(player, wanted);
+        let mut name = self.unlike_the_others(player, wanted);
+        // "Player" made unlike another's is "Player 2", which is player 2's name to have.
+        if reads_as_number(name.as_str())
+            && name.as_str() != default_name(player)
+            && let Some(own) = Name::new(&default_name(player))
+        {
+            name = self.unlike_the_others(player, &own);
+        }
         let Some(member) = self.member_mut(player) else {
             return;
         };
@@ -264,7 +271,6 @@ impl People {
         self.roster_version += 1;
     }
 
-    /// Whether a player's bridge has said who they are, which it may once.
     /// Whether `player` has a name, their own or one the server gave them.
     #[must_use]
     pub fn is_named(&self, player: PlayerId) -> bool {
@@ -272,6 +278,7 @@ impl People {
             .is_some_and(|member| member.name.is_some())
     }
 
+    /// Whether a player's bridge has said who they are, which it may once.
     #[must_use]
     pub fn is_introduced(&self, player: PlayerId) -> bool {
         self.member(player).is_some_and(|member| member.introduced)
@@ -656,12 +663,17 @@ fn default_name(player: PlayerId) -> String {
     format!("Player {}", player.get())
 }
 
-/// Whether `name` reads as a player's number, as every command that names a player takes it:
-/// a number, or Player and a number, which is what a player with no name is called.
+/// Whether `name` reads as a player's number, as every command that names a player takes it
+/// (by `parse`, which takes a `+` before the digits too), or as an address, as the console's
+/// commands take one; or is Player and a number, what a player with no name is called.
 fn reads_as_number(name: &str) -> bool {
-    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let is_number = |text: &str| {
+        let digits = text.strip_prefix('+').unwrap_or(text);
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    };
     let name = name.trim().to_ascii_lowercase();
     is_number(&name)
+        || name.parse::<std::net::IpAddr>().is_ok()
         || name
             .strip_prefix("player")
             .is_some_and(|rest| is_number(rest.trim_start()))
@@ -797,10 +809,13 @@ mod tests {
     #[test]
     fn a_name_that_reads_as_a_players_number_is_not_given() {
         let now = Instant::now();
-        let mut people = people(&["Mario", "5", "player 7"], now);
+        let mut people = people(&["Mario", "5", "player 7", "Player", "Player"], now);
         assert_eq!(people.name_of(id(1)), "Player 1");
         assert_eq!(people.name_of(id(2)), "Player 2");
-        for wanted in ["5", "Player 7", "player12"] {
+        // The second Player is not made Player 2, another's name: they are Player 4.
+        assert_eq!(people.name_of(id(3)), "Player");
+        assert_eq!(people.name_of(id(4)), "Player 4");
+        for wanted in ["5", "+5", "Player 7", "player12", "10.0.0.1"] {
             assert!(people.rename(id(0), wanted, now).is_err(), "{wanted}");
         }
         assert_eq!(
