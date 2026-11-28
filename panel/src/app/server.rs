@@ -376,6 +376,11 @@ impl Panel {
                         self.report_ban(event.to_string(), Undo::Reban(*ip));
                     }
                     Event::CommandFailed(message) => {
+                        // Most likely the ban asked for, which brings no ban to count it off
+                        // by: left counted, the next ban a moderator made in the game would
+                        // be taken for the panel's own. The failure does not say which command
+                        // it was, but the server carries out each within a tick of its coming.
+                        self.pending.bans_asked = self.pending.bans_asked.saturating_sub(1);
                         self.show_toast(ToastTone::Error, message.clone());
                     }
                     // The answers to `/list`, `/status` and `/bans`, which the Log keeps among
