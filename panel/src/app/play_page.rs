@@ -213,9 +213,36 @@ struct Filled {
     session: String,
     host: String,
     remember: bool,
+    /// Whether the fields were emptied for another address, and are to be filled again if it
+    /// is typed back.
+    emptied: bool,
+}
+
+/// What a change of the address does to the password fields filled in for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldsChange {
+    Keep,
+    /// Emptied, as the address leaves the one they were filled for.
+    Empty,
+    /// Filled again, the address being theirs again.
+    Refill,
+    /// Left to the player, who typed passwords of their own meanwhile.
+    LetGo,
 }
 
 impl Filled {
+    /// What the address now `typed` does to the fields, `any_typed` saying whether either
+    /// holds something. They are emptied once, as the address leaves the one they were filled
+    /// for: what the player types after that is theirs, for the server they are typing.
+    fn on_address(&self, typed: &str, any_typed: bool) -> FieldsChange {
+        match (self.place == typed, self.emptied) {
+            (false, false) => FieldsChange::Empty,
+            (true, true) if any_typed => FieldsChange::LetGo,
+            (true, true) => FieldsChange::Refill,
+            _ => FieldsChange::Keep,
+        }
+    }
+
     /// What `saved` fills in, if it keeps a password.
     fn from_saved(saved: &SavedServer) -> Option<Self> {
         saved.keeps_a_password().then(|| Self {
@@ -223,6 +250,7 @@ impl Filled {
             session: saved.password.clone().unwrap_or_default(),
             host: saved.host_password.clone().unwrap_or_default(),
             remember: true,
+            emptied: false,
         })
     }
 }
@@ -744,6 +772,7 @@ impl Panel {
             session: password.clone(),
             host: String::new(),
             remember: self.play.remember_password,
+            emptied: false,
         });
         let message = match (self.play.key.is_some(), password.is_empty()) {
             (true, true) => "Invite pasted, with the server's key",
@@ -793,9 +822,6 @@ impl Panel {
     /// not at the next join, which may never come, nor when joining again saves them anew.
     fn forget_kept_passwords(&mut self, cx: &Context<Self>) {
         self.play.kept_passwords = None;
-        if let Some(filled) = &mut self.play.passwords_for {
-            filled.remember = false;
-        }
         let typed = self.play.address.read(cx).text().trim().to_owned();
         self.preferences.forget_passwords(&typed);
         // The server of the session the player is in, not one joined before it.
@@ -815,12 +841,24 @@ impl Panel {
         };
         let typed_in =
             |this: &Self, secret| !this.play.secret(secret).input.read(cx).text().is_empty();
-        if filled.place != typed {
-            self.fill_passwords("", "", cx);
-            self.play.remember_password = false;
-        } else if !typed_in(self, Secret::Session) && !typed_in(self, Secret::Host) {
-            self.fill_passwords(&filled.session, &filled.host, cx);
-            self.play.remember_password = filled.remember;
+        let any_typed = typed_in(self, Secret::Session) || typed_in(self, Secret::Host);
+        match filled.on_address(typed, any_typed) {
+            FieldsChange::Keep => {}
+            FieldsChange::Empty => {
+                self.fill_passwords("", "", cx);
+                self.play.remember_password = false;
+                if let Some(kept) = &mut self.play.passwords_for {
+                    kept.emptied = true;
+                }
+            }
+            FieldsChange::Refill => {
+                self.fill_passwords(&filled.session, &filled.host, cx);
+                self.play.remember_password = filled.remember;
+                if let Some(kept) = &mut self.play.passwords_for {
+                    kept.emptied = false;
+                }
+            }
+            FieldsChange::LetGo => self.play.passwords_for = None,
         }
     }
 
@@ -1406,7 +1444,11 @@ impl Panel {
                 self.play.remember_password,
                 cx.listener(|this, _, _, cx| {
                     this.play.remember_password = !this.play.remember_password;
-                    if !this.play.remember_password {
+                    let remember = this.play.remember_password;
+                    if let Some(filled) = &mut this.play.passwords_for {
+                        filled.remember = remember;
+                    }
+                    if !remember {
                         this.forget_kept_passwords(cx);
                     }
                     cx.notify();
@@ -1999,8 +2041,30 @@ impl Page {
 
 #[cfg(test)]
 mod tests {
-    use super::playing_headline;
+    use super::{FieldsChange, Filled, playing_headline};
     use b3313_bridge::session::HEADLINE_MOST;
+
+    #[test]
+    fn filled_passwords_leave_once_with_their_address_and_come_back_with_it() {
+        let mut filled = Filled {
+            place: "a:1".to_owned(),
+            session: "in".to_owned(),
+            host: "crown".to_owned(),
+            remember: true,
+            emptied: false,
+        };
+        // Typed over, the same address: nothing happens.
+        assert_eq!(filled.on_address("a:1", true), FieldsChange::Keep);
+        // A letter away: emptied, once; what is typed after that is the player's.
+        assert_eq!(filled.on_address("a:12", true), FieldsChange::Empty);
+        filled.emptied = true;
+        assert_eq!(filled.on_address("b:2", true), FieldsChange::Keep);
+        assert_eq!(filled.on_address("b:23", false), FieldsChange::Keep);
+        // Back, with nothing typed in the fields: filled again.
+        assert_eq!(filled.on_address("a:1", false), FieldsChange::Refill);
+        // Back, with passwords the player typed: theirs stand.
+        assert_eq!(filled.on_address("a:1", true), FieldsChange::LetGo);
+    }
 
     #[test]
     fn the_sidebar_names_the_player_only_where_the_name_fits() {
