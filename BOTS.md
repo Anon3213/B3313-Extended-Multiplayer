@@ -27,17 +27,23 @@ Each bot plays its own game, in its own emulator, joined to the session like any
   on, and whether one has; **Stop bot games**, or leaving, closes them. Under **When they
   join**, **Follow you** has their Marios get into the game and follow yours until a bot takes
   the controller; **Wait for a bot** leaves them at the title screen.
-- **From a command line**, for bots on a PC without the panel: start each bot's
-  emulator with the multiplayer ROM, which the panel builds into
-  `%APPDATA%\B3313 Extended Multiplayer\game`.
-  Give each bot a copy of it under a name of its own, as `bot1.z64`, or the emulators all write
-  one save. Then give each bot's bridge a port of its own:
+- **From a command line**, for bots on a PC without the panel: `b3313-bridge play` starts bot
+  games as the Bots page does, once you have joined: `--bots 2` for two, `--follow` to have them
+  follow you. Their ports, `127.0.0.1:33131` and on, are printed as they open. `--bot-port
+  <port>` lets a bot play your own game. (Build the game first with `b3313-bridge setup`;
+  `b3313-bridge --help` lists everything.)
+
+  ```powershell
+  .\b3313-bridge.exe play <server address or join code> --bots 2 --follow
+  ```
+
+  To start a bot's game by hand instead, start its emulator with a copy of the multiplayer ROM
+  under a name of its own, as `bot1.z64`, or the emulators all write one save, and give its
+  bridge a port of its own:
 
   ```powershell
   $env:B3313_NAME = "Bot1"; $env:B3313_BOT_PORT = "33131"; .\b3313-bridge.exe "<multiplayer ROM>" <emulator PID> <server address>
   ```
-
-  `b3313-bridge.exe` without arguments lists its other settings.
 
 The port is open to programs on this PC alone, and only while the session is. One bot at a time
 plays a game; a second one that connects is told so and let go. This has been tried with

@@ -32,6 +32,8 @@ everyone.
 
 When the server listens on `0.0.0.0`, the panel asks your router to open the server's port
 (UPnP) and puts your public address in the invite. **Overview** tells you whether that worked.
+`b3313-server` does the same unless its `open_port` setting is `no`, and says in its log
+whether it worked.
 
 If your router refuses, you have two options:
 
@@ -49,7 +51,8 @@ your players a new invite. Their panels recognize your server by its key, so it 
 replaces the old entry in their recent servers.
 
 If you have a domain name that follows your address (dynamic DNS, which many routers can keep
-up to date), type it under **Name for invites** on **Overview**. Invites then use that name in
+up to date), type it under **Name for invites** on **Overview**, or as `invite_address` in
+`b3313-server`'s settings. Invites then use that name in
 place of the address and keep working when the address changes. Players already in a session
 find the server again by themselves. The name must point to your public address, and your
 router must still let the server's port in.
@@ -63,8 +66,9 @@ because every player knows it.
 
 - The key is kept in a file called `server.key`. The panel keeps it in
   `%APPDATA%\B3313 Extended Multiplayer`. `b3313-server` keeps it beside its settings file, or
-  in the folder it was started from. The **Key file** setting, under **Advanced** in
-  **Server settings**, chooses another place.
+  in the folder it was started from; installed as a service on Linux, in
+  `/var/lib/b3313-server`. The **Key file** setting, under **Advanced** in **Server settings**,
+  chooses another place.
 - **Keep this file** to stay the same server. To move your server to another PC, copy the file
   there.
 - **Show it to nobody.** Whoever has it can pretend to be your server.
@@ -72,23 +76,82 @@ because every player knows it.
 
 ## Running a server without the panel
 
-The release zip includes `b3313-server.exe`. Each release also has a Linux version,
-`b3313-server-v<version>-linux-x64.tar.gz`, for hosting on a machine players can reach. Start
-it with the address to listen on and, optionally, a settings file:
+`b3313-server` does everything the panel's hosting does, from a terminal or as a service: the
+same settings, commands, bans, key and invites. The release zip includes `b3313-server.exe`.
+Each release also has Linux versions for a machine players can reach, such as a rented server:
+`b3313-server-v<version>-linux-x64.tar.gz`, and `-linux-arm64.tar.gz` for ARM servers. They are
+built to run on any distribution.
+
+### On a Linux server, as a service
+
+With systemd, which most distributions have, the download sets itself up as a service that
+starts when the machine does:
 
 ```
-b3313-server 0.0.0.0:41313 --config server.conf
+tar -xzf b3313-server-v<version>-linux-x64.tar.gz
+cd b3313-server-v<version>-linux-x64
+sudo ./install.sh
+```
+
+Then:
+
+1. Set a **password** (and a **host password**, if a player should be the host) in
+   `/etc/b3313-server/server.conf`. Apply the changes with `sudo systemctl reload b3313-server`,
+   which restarts the session; players' games join again by themselves.
+2. Let the server's port through the firewall, for example `sudo ufw allow 41313/udp`.
+3. Give players the join code, which the log shows: `journalctl -u b3313-server -f`.
+
+To moderate, open the server's console with `sudo b3313-server-console`. It shows the log and
+takes the commands below until Ctrl+D. Or give a single command: `sudo b3313-server-console
+status`.
+
+The key and the ban list are kept in `/var/lib/b3313-server`. Running `install.sh` from a newer
+download upgrades the server and keeps your settings, key and bans. To remove the server, run
+`sudo systemctl disable --now b3313-server.socket b3313-server`, then delete
+`/usr/local/bin/b3313-server*`, `/etc/systemd/system/b3313-server.*`, `/etc/b3313-server` and
+`/var/lib/b3313-server`.
+
+### From a terminal
+
+Write a settings file, edit it, then start the server with it:
+
+```
+b3313-server --init server.conf
+b3313-server --config server.conf
 ```
 
 `server.example.conf`, which comes with the server (and is in this repository at
 [`server/server.example.conf`](server/server.example.conf)), lists every setting with its
-default and allowed range. Without `--config`, every setting keeps its default. When the
-server starts, it prints a join code (your address, `#`, and the key) to give your players.
+default and allowed range. A few are read by `b3313-server` alone; the panel keeps its own for
+them:
+
+| Setting | What it does |
+|---|---|
+| `listen` | The address and port to listen on. `127.0.0.1:41313` (the default) lets in games on this machine only; `0.0.0.0:41313` lets in others. An address given on the command line takes its place. |
+| `invite_address` | Where players reach the server, for the join code: a domain name that follows your address, or the machine's public address. Left empty, the server finds one. |
+| `open_port` | `yes` asks your router to open the port, as the panel does; `no` leaves it to you. A server on a public address doesn't ask. |
+| `log_file` | A file every line of the log is added to, with its date and time. |
+| `reports` | `yes` adds each player's link and the server's tick times to the log every 10 seconds; `list` and `status` show the latest whenever you ask. |
+
+`b3313-server --check --config server.conf` checks a settings file without starting the server.
+When the server starts, it says who can join and prints the join code (your address, `#`, and
+the key) to give your players; `invite` prints it again.
+
+To keep a server running after you close the terminal, run it in `tmux` or `screen`, or as a
+service. Ctrl+C, or a stop from a service manager (SIGTERM), ends the session for everyone, and
+SIGHUP restarts it with its settings read again, as `restart` does.
 
 A server run this way has no host until you name one with `host <player>`, or a player joins
 with its `host_password`: they open **Advanced** on the panel's **Play** page and type it
-under **Host password**, or give it to the command-line bridge, `b3313-bridge` (run it
-without arguments for help).
+under **Host password**, or give it to the command-line bridge as `B3313_HOST_PASSWORD`.
+
+### Hosting and playing from one command line
+
+`b3313-bridge host` hosts a session inside the bridge and joins it as its host, as the panel
+does when you host and play: `b3313-bridge host 0.0.0.0:41313 --config server.conf`. It prints
+the join code to give your players. Lines you type after a `!` are the server's console
+commands, such as `!status`; other lines go to the chat. `b3313-bridge --help` lists its other
+options.
 
 ## Moderating a session
 
@@ -115,18 +178,22 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 
 | Command | What it does |
 |---|---|
-| `list` | Lists who is in the session, with their numbers |
+| `list` | Lists who is in the session: numbers, names, roles, addresses, how long they've been in, and their connection |
+| `status` | Sums the session up: players, the host, the game, tick times, traffic, password and bans |
 | `kick <player>` | Removes a player |
 | `ban <player or IP>` | Removes a player and keeps their IP address out |
 | `unban <IP>` | Lets a banned IP address in again |
+| `bans` | Lists the banned IP addresses |
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `say <message>` | Sends a message to everyone as `[Server]` |
+| `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
+| `restart` | Reads the settings file again and restarts the session with them; players' games join again by themselves. The server keeps running as it was if the settings have a mistake |
 | `end` | Ends the session for everyone and stops the server |
 
-In the console, `<player>` is a number from `list`. In the panel's **Server chat**, it can
-also be a name. Bans last until the server stops, unless the **Ban file** setting names a
-file to keep them in.
+`<player>` is a number from `list`, or a name. A number or name that is out of date doesn't
+remove anyone else: the command fails and says so. Bans last until the server stops, unless
+the **Ban file** setting names a file to keep them in.
 
 The players' own chat commands are listed in the
 [README](README.md#roles-and-chat-commands).

@@ -7,8 +7,33 @@ those from 0.1.0 to 0.1.4 join each other's servers, as do those from 0.2.0 to 0
 
 ## Not yet released
 
+It plays with 0.4.1 to 0.4.3: neither the game nor what the programs tell each other changed.
+
 - **Smaller arrows on the minimap**, about half the size, so that players a few steps apart
   are separate arrows instead of one blob.
+- **`b3313-server` does everything hosting from the panel does.** `list` now shows names,
+  roles, how long each player has been in and their connection; `status` sums the session
+  up; `bans` lists the bans; `invite` shows the join code again; `restart` reads the settings
+  file again and restarts the session, as the panel's Restart does. Players can be named by
+  name as well as number. It finds the address players reach it at for its join code, asks
+  your router to open its port as the panel does, and marks each line of its log with the time
+  and what kind of thing it is. New settings it alone reads: `listen`, `invite_address`,
+  `open_port`, `log_file` and `reports` (the 10-second reports are no longer logged unless
+  asked for). `--init` writes a settings file, `--check` checks one, and `--version` says
+  which version it is.
+- **Linux servers for any distribution, and for ARM.** The Linux download now runs on any
+  distribution, and there is one for ARM servers too. Each comes with `install.sh`, which sets
+  the server up as a systemd service, and `b3313-server-console`, which gives it commands;
+  [HOSTING.md](HOSTING.md#on-a-linux-server-as-a-service) says how.
+- **`b3313-bridge` joins as the panel does.** `b3313-bridge setup` builds the game from your
+  Super Mario 64 ROM and a B3313 patch; `b3313-bridge play` backs up your save, starts the
+  emulator with the panel's changes and joins, by default the server the panel joined last,
+  with the panel's settings; `b3313-bridge host` hosts a session and joins it as its host.
+  `--bots` starts bot games beside yours. Every setting has an option as well as its
+  environment variable; `b3313-bridge --help` lists them. The old form, a ROM, an emulator's
+  process number and a server, works as before.
+- In the panel's Server chat, `/restart` restarts the server as the button does, and
+  `/status` and `/bans` answer as at the console.
 
 ## 0.4.3
 

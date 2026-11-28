@@ -61,7 +61,8 @@ the game's ROM, and the game's own code is left as it is.
    uv run --no-sync python scripts/build_game.py
    ```
 
-4. Make the patches the panel carries from the new ROMs, and commit them:
+4. Make the patches the panel and `b3313-bridge setup` carry (in `bridge/assets`) from the
+   new ROMs, and commit them:
 
    ```bash
    uv run --no-sync python scripts/make_patch.py
@@ -87,9 +88,9 @@ To add a version:
 
    It stops rather than guess. If the version loads the engine differently, or a function
    the hooks rely on is not as expected, it says which, and that part needs work by hand.
-4. Build it and make its patch, as above, then give the panel its row (`GAMES` in the panel's
-   `game_setup` module) and the bridge and server its name (the protocol crate's `game`
-   module). Tests fail while those two differ from `scripts/game_versions.py`.
+4. Build it and make its patch, as above, then give the panel and `b3313-bridge` its row
+   (`GAMES` in the bridge's `game_setup` module) and the bridge and server its name (the
+   protocol crate's `game` module). Tests fail while those two differ from `scripts/game_versions.py`.
 
 The build checks each instruction it changes against the ROM first, and stops if the ROM
 holds something else there.
@@ -120,8 +121,10 @@ uv run --no-sync python scripts/release.py
 ```
 
 It writes the players' zip and its SHA-256 under `dist/`. Pushing a tag `v<version>` has
-GitHub build the same zip and a Linux server and attach them to a draft release, whose text
-is that version's part of the changelog.
+GitHub build the same zip and the Linux servers, for x64 and ARM64, and attach them to a draft
+release, whose text is that version's part of the changelog. The Linux servers are linked
+statically with musl, by Rust's own linker, so they run on any distribution; each carries
+`server/linux/`, the systemd service and its installer.
 
 A release is built from the files git has, committed or staged, in a folder of its own,
 `C:\b3313-release` unless `B3313_RELEASE_DIR` names another, with a Rust toolchain and crates

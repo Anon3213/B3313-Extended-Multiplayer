@@ -228,11 +228,14 @@ B3313 was made for one player, so this project adds three pieces around it:
 - **The multiplayer ROM.** The panel patches your copy of B3313 with extra code that draws the
   other players' Marios and shares objects such as enemies and coins. The rest of the game is
   left exactly as it was.
-- **The bridge,** which runs inside the panel. It reads the game's memory in the emulator, sends
+- **The bridge,** which runs inside the panel, or on its own as `b3313-bridge`, which sets the
+  game up, joins and hosts from a command line (`b3313-bridge --help`). It reads the game's
+  memory in the emulator, sends
   your Mario's state and what happens around you to the server, and writes back what the other
   players are doing.
 - **The server,** which passes everything between the players in a session and enforces the
-  roles and rules. The panel can run one, or you can run `b3313-server` on its own.
+  roles and rules. The panel can run one, or you can run `b3313-server` on its own, on Windows
+  or as a Linux service ([HOSTING.md](HOSTING.md#running-a-server-without-the-panel)).
 
 All traffic between players and the server is encrypted. Every server also has its own key,
 which invites carry so that your panel connects to the right server and nobody else's.
