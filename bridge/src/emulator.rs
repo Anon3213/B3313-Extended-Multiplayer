@@ -585,6 +585,11 @@ impl Install {
         if found.is_empty() {
             return Ok(0);
         }
+        // Joining again with the saves as they were, as after a mistyped password, makes no new
+        // backup: thirty such tries would otherwise push out every one from before.
+        if newest_backup_holds(backups, &found) {
+            return Ok(found.len());
+        }
         let seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
@@ -765,11 +770,11 @@ fn save_directory(settings: &str) -> Option<&Path> {
     })
 }
 
-/// Removes all but the newest `BACKUPS_KEPT` backups, so joining daily for years does not fill
-/// the disk. Only folders this module named, by the second they were made, are touched.
-fn forget_old_backups(backups: &Path) {
+/// The backups in `backups`, oldest first: the folders this module named, by the second they
+/// were made.
+fn backup_folders(backups: &Path) -> Vec<(u64, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(backups) else {
-        return;
+        return Vec::new();
     };
     let mut made: Vec<(u64, PathBuf)> = entries
         .filter_map(|entry| {
@@ -779,6 +784,26 @@ fn forget_old_backups(backups: &Path) {
         })
         .collect();
     made.sort_unstable();
+    made
+}
+
+/// Whether the newest backup holds `saves`, and nothing else, as they are now.
+fn newest_backup_holds(backups: &Path, saves: &[PathBuf]) -> bool {
+    let Some((_, newest)) = backup_folders(backups).pop() else {
+        return false;
+    };
+    let held = std::fs::read_dir(&newest).map_or(0, Iterator::count);
+    held == saves.len()
+        && saves.iter().all(|save| {
+            let kept = save.file_name().map(|name| std::fs::read(newest.join(name)));
+            matches!((kept, std::fs::read(save)), (Some(Ok(kept)), Ok(now)) if kept == now)
+        })
+}
+
+/// Removes all but the newest `BACKUPS_KEPT` backups, so joining daily for years does not fill
+/// the disk. Only folders this module named, by the second they were made, are touched.
+fn forget_old_backups(backups: &Path) {
+    let made = backup_folders(backups);
     let extra = made.len().saturating_sub(BACKUPS_KEPT);
     for (_, folder) in made.into_iter().take(extra) {
         // One that cannot be removed now is tried again at the next join.
@@ -1024,6 +1049,25 @@ mod tests {
         assert_eq!(std::fs::read(copied.join("game.srm"))?, b"progress");
         assert!(copied.join("game.eep").exists());
         assert!(!copied.join("another game.srm").exists());
+        // Joining again, as after a mistyped password, with the saves as they were: the newest
+        // backup, made a while ago, has them, and older ones are not pushed out by copies of it.
+        let seconds: u64 = copied
+            .file_name()
+            .and_then(|name| name.to_str()?.parse().ok())
+            .unwrap_or_default();
+        let earlier = backups.join((seconds - 10).to_string());
+        std::fs::rename(copied, &earlier)?;
+        assert_eq!(
+            install.back_up_saves(Path::new("C:/games/game.z64"), &backups)?,
+            2
+        );
+        assert!(backups.join("2").exists());
+        assert_eq!(std::fs::read_dir(&backups)?.count(), BACKUPS_KEPT + 1);
+        // Changed since, they are backed up again.
+        std::fs::write(saves.join("game.srm"), b"further")?;
+        install.back_up_saves(Path::new("C:/games/game.z64"), &backups)?;
+        assert!(!backups.join("2").exists());
+        assert!(earlier.exists());
         // A game never played has nothing to copy, and that is no failure.
         assert_eq!(
             install.back_up_saves(Path::new("unplayed.z64"), &backups)?,
