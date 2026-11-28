@@ -297,14 +297,20 @@ impl People {
             self.crown(player);
         }
         let fallback = Name::new(&default_name(player))?;
-        self.set_name(player, name.unwrap_or(&fallback));
+        let usable = name.filter(|wanted| !reads_as_number(wanted.as_str()));
+        self.set_name(player, usable.unwrap_or(&fallback));
         let given = self.member(player)?.name.clone()?;
         // Said, or a player would only wonder at the number after their name.
         if let Some(wanted) = name.filter(|&wanted| *wanted != given) {
+            let why = if usable.is_some() {
+                "is taken".to_owned()
+            } else {
+                READS_AS_NUMBER.to_owned()
+            };
             self.tell(
                 player,
                 &format!(
-                    "{} is taken, so you are {}. /name changes it.",
+                    "{} {why}, so you are {}. /name changes it.",
                     wanted.as_str(),
                     given.as_str()
                 ),
@@ -342,6 +348,9 @@ impl People {
             })?;
         if name.as_str() == current {
             return Err(format!("You are {current} already."));
+        }
+        if reads_as_number(name.as_str()) {
+            return Err(format!("{} {READS_AS_NUMBER}.", name.as_str()));
         }
         if self.holder_of(name.as_str(), player).is_some() {
             return Err(format!(
@@ -647,6 +656,20 @@ fn default_name(player: PlayerId) -> String {
     format!("Player {}", player.get())
 }
 
+/// Whether `name` reads as a player's number, as every command that names a player takes it:
+/// a number, or Player and a number, which is what a player with no name is called.
+fn reads_as_number(name: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let name = name.trim().to_ascii_lowercase();
+    is_number(&name)
+        || name
+            .strip_prefix("player")
+            .is_some_and(|rest| is_number(rest.trim_start()))
+}
+
+/// What a player who asked for a name like a number is told.
+const READS_AS_NUMBER: &str = "reads as a player's number, which commands would take it for";
+
 #[cfg(test)]
 mod tests {
     use super::{ChatCommand, INTRODUCTION_GRACE, People, SAY_INTERVAL, Spoken, Target};
@@ -767,6 +790,23 @@ mod tests {
         assert_eq!(names, ["Mario", "mario 2", "Player 2"]);
         assert_eq!(people.role_of(id(0)), Role::Host);
         assert_eq!(people.role_of(id(1)), Role::Player);
+    }
+
+    /// A number, or Player and a number, would be taken for another player's number by every
+    /// command that names a player.
+    #[test]
+    fn a_name_that_reads_as_a_players_number_is_not_given() {
+        let now = Instant::now();
+        let mut people = people(&["Mario", "5", "player 7"], now);
+        assert_eq!(people.name_of(id(1)), "Player 1");
+        assert_eq!(people.name_of(id(2)), "Player 2");
+        for wanted in ["5", "Player 7", "player12"] {
+            assert!(people.rename(id(0), wanted, now).is_err(), "{wanted}");
+        }
+        assert_eq!(
+            people.rename(id(0), "Player One", now),
+            Ok(Some(name("Player One")))
+        );
     }
 
     #[test]
