@@ -53,7 +53,8 @@ mod windows_codes {
         .chain(0x30..=0x39)
         .chain(0x41..=0x5A)
         .chain(0x60..=0x6F)
-        .chain(0xBA..=0xC0)
+        // 0xC1 and 0xC2 are Brazilian ABNT2's /? key and its number pad's dot.
+        .chain(0xBA..=0xC2)
         .chain(0xDB..=0xDF)
         .chain([0xE2])
         .collect()
@@ -346,8 +347,10 @@ mod system {
                     layout,
                 )
             };
-            // One unit: neither nothing, nor an accent waiting for its letter.
-            let unit = typed.first().filter(|_| count == 1)?;
+            // One unit; or a dead key, an accent waiting for its letter, for which Windows writes
+            // the accent as it stands alone: the chat has no accented letters to join it to,
+            // and on US-International ' and " are dead keys, which nothing else would type.
+            let unit = typed.first().filter(|_| count == 1 || count == -1)?;
             char::from_u32(u32::from(*unit))
         }
     }
@@ -506,13 +509,20 @@ mod system {
 
     /// The character a keysym stands for, if it is one: Latin-1's are their own code, the
     /// rest of Unicode's are theirs plus `0x0100_0000`, and the keypad's have names of their
-    /// own. A dead key, waiting for its letter, is none.
+    /// own. A dead key, waiting for its letter, is its accent as it stands alone, as Windows
+    /// gives it: the chat has no accented letters to join it to, and on US-International ' and
+    /// " are dead keys, which nothing else would type.
     fn keysym_char(keysym: u32) -> Option<char> {
         match keysym {
             0x20..=0x7e | 0xa0..=0xff => char::from_u32(keysym),
             0x0100_00a0..=0x0110_ffff => char::from_u32(keysym - 0x0100_0000),
             0xff80 => Some(' '),
             0xffaa..=0xffaf | 0xffb0..=0xffb9 | 0xffbd => char::from_u32(keysym - 0xff80),
+            0xfe50 => Some('`'),
+            0xfe51 => Some('\''),
+            0xfe52 => Some('^'),
+            0xfe53 => Some('~'),
+            0xfe57 => Some('"'),
             _ => None,
         }
     }
@@ -916,7 +926,10 @@ mod system {
             assert_eq!(keysym_char(0x0100_20ac), Some('€'));
             assert_eq!(keysym_char(0xffab), Some('+'));
             assert_eq!(keysym_char(0xffb5), Some('5'));
-            assert_eq!(keysym_char(0xfe51), None, "a dead acute accent");
+            // A dead key types its accent alone: on US-International, ' and ".
+            assert_eq!(keysym_char(0xfe51), Some('\''), "a dead acute accent");
+            assert_eq!(keysym_char(0xfe57), Some('"'), "a dead diaeresis");
+            assert_eq!(keysym_char(0xfe60), None, "a dead key of no ASCII accent");
             assert_eq!(keysym_char(0xff0d), None, "Return");
         }
     }
