@@ -41,6 +41,8 @@ static WRITER: OnceLock<Thread> = OnceLock::new();
 /// The failing thread's exception, valid while it waits in the filter.
 static POINTERS: AtomicPtr<EXCEPTION_POINTERS> = AtomicPtr::new(std::ptr::null_mut());
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
+/// The crash reporter thread's ID, so that a fault of its own does not wait for itself.
+static WRITER_ID: AtomicU32 = AtomicU32::new(0);
 /// The failing thread's name and stack trace, if it could take them.
 static TRACE: Mutex<Option<(String, String)>> = Mutex::new(None);
 
@@ -66,6 +68,12 @@ extern "system" fn on_unhandled_exception(pointers: *const EXCEPTION_POINTERS) -
         .compare_exchange(IDLE, CRASHED, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok();
     let Some(writer) = WRITER.get().filter(|_| first) else {
+        // A second thread failing while the first's report is written waits for it too:
+        // ending the process before then would leave the report half written.
+        // SAFETY: GetCurrentThreadId has no preconditions.
+        if WRITER.get().is_some() && unsafe { GetCurrentThreadId() } != WRITER_ID.load(Ordering::SeqCst) {
+            wait_for(REPORTED, || thread::sleep(Duration::from_millis(10)));
+        }
         return EXCEPTION_CONTINUE_SEARCH;
     };
     POINTERS.store(pointers.cast_mut(), Ordering::SeqCst);
@@ -105,6 +113,8 @@ fn wait_for(step: u8, pause: impl Fn()) -> bool {
 
 /// The crash reporter thread: waits for a crash, then writes its minidump and report.
 fn report_when_crashed() {
+    // SAFETY: GetCurrentThreadId has no preconditions.
+    WRITER_ID.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
     while STEP.load(Ordering::SeqCst) < CRASHED {
         thread::park();
     }

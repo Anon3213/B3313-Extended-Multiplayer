@@ -392,6 +392,7 @@ impl Preferences {
                 preferences.read_behavior(key, value);
             }
         }
+        preferences.servers.truncate(RECENT_SERVERS);
         preferences
     }
 
@@ -522,7 +523,9 @@ impl Preferences {
             "map_key" => self.map_key = chat_key(value),
             // A port; anything else, as the "off" this writes, is none.
             "bot_port" => self.bot_port = value.parse().ok().filter(|&port| port != 0),
-            "server" if !value.is_empty() && self.servers.len() < RECENT_SERVERS => {
+            // Kept past `RECENT_SERVERS` until `parse` cuts the list, so the password lines
+            // after a server line too many never land on the server before it.
+            "server" if !value.is_empty() => {
                 self.servers.push(SavedServer {
                     address: value.to_owned(),
                     password: None,
@@ -1182,6 +1185,22 @@ mod tests {
             preferences.servers.first().map(|s| s.address.as_str()),
             Some("host8:1")
         );
+    }
+
+    #[test]
+    fn passwords_past_the_server_limit_stay_with_their_own_server() {
+        let lines: Vec<String> = (0..=super::RECENT_SERVERS)
+            .map(|n| format!("server = host{n}:1\nserver_password = pass{n}\n"))
+            .collect();
+        let text = lines.concat();
+        let preferences = Preferences::parse(&text);
+        assert_eq!(preferences.servers.len(), super::RECENT_SERVERS);
+        let n = super::RECENT_SERVERS - 1;
+        let last = preferences
+            .servers
+            .last()
+            .map(|server| (server.address.clone(), server.password.clone()));
+        assert_eq!(last, Some((format!("host{n}:1"), Some(format!("pass{n}")))));
     }
 
     #[test]

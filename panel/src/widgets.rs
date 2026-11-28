@@ -391,7 +391,7 @@ pub fn column_handle(
         .right_0()
         .w(scaled(COLUMN_HANDLE_WIDTH))
         // The line stands a little inside the column, clear of the next one's text.
-        .pr(px(5.))
+        .pr(scaled(5.))
         .flex()
         .justify_end()
         .cursor(CursorStyle::ResizeLeftRight)

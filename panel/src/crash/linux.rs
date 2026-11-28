@@ -37,6 +37,8 @@ static WRITER: OnceLock<Thread> = OnceLock::new();
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 static ADDRESS: AtomicUsize = AtomicUsize::new(0);
 static THREAD_ID: AtomicI32 = AtomicI32::new(0);
+/// The crash reporter thread's ID, so that a fault of its own does not wait for itself.
+static WRITER_ID: AtomicI32 = AtomicI32::new(0);
 /// Whether a program sent the signal, as the crash test does, rather than a fault raising it.
 static SENT: AtomicBool = AtomicBool::new(false);
 /// What handled each signal before, put back once the report is written.
@@ -88,6 +90,8 @@ extern "C" fn on_signal(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut
     let info = unsafe { info.as_ref() };
     // Above 0 for a fault the kernel raised; 0 or below for a signal a program sent.
     let is_fault = info.is_some_and(|info| info.si_code > 0);
+    // SAFETY: gettid takes nothing and cannot fail.
+    let this_thread = unsafe { libc::gettid() };
     if let Some(writer) = WRITER.get().filter(|_| first) {
         SIGNAL.store(signal, Ordering::SeqCst);
         // SAFETY: for a fault of the signals handled here, si_addr is the address it was about.
@@ -96,9 +100,12 @@ extern "C" fn on_signal(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut
             .map_or(0, |info| unsafe { info.si_addr() }.addr());
         ADDRESS.store(address, Ordering::SeqCst);
         SENT.store(!is_fault, Ordering::SeqCst);
-        // SAFETY: gettid takes nothing and cannot fail.
-        THREAD_ID.store(unsafe { libc::gettid() }, Ordering::SeqCst);
+        THREAD_ID.store(this_thread, Ordering::SeqCst);
         writer.unpark();
+    }
+    // A second thread failing while the first's report is written waits for it too: putting
+    // back the handler before then would end the process with the report half written.
+    if WRITER.get().is_some() && this_thread != WRITER_ID.load(Ordering::SeqCst) {
         let started = Instant::now();
         while STEP.load(Ordering::SeqCst) < REPORTED && started.elapsed() < PATIENCE {
             thread::sleep(Duration::from_millis(10));
@@ -140,6 +147,8 @@ fn put_back(signal: libc::c_int) {
 
 /// The crash reporter thread: waits for a crash, then writes its report.
 fn report_when_crashed() {
+    // SAFETY: gettid takes nothing and cannot fail.
+    WRITER_ID.store(unsafe { libc::gettid() }, Ordering::SeqCst);
     while STEP.load(Ordering::SeqCst) < CRASHED {
         thread::park();
     }
