@@ -466,6 +466,10 @@ impl Request {
                 let _ = notify.send(Notice::SaveNotCopied);
             }
         }
+        // Copying the save takes a moment too.
+        if stop.load(Ordering::SeqCst) {
+            return Err((headline::LEFT, "You left the session.".to_owned()));
+        }
         let (pid, started) = self
             .emulator()
             .map_err(failed(headline::EMULATOR_NOT_STARTED))?;
