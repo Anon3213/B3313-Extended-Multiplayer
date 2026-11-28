@@ -147,8 +147,11 @@ pub fn player_request(
         ),
         None => saved.bot_port,
     };
+    // A variable that is set says on or off over the panel's setting, either way.
     let variable_is = |variable: &str, wanted: &str| {
-        std::env::var(variable).is_ok_and(|value| value.trim().eq_ignore_ascii_case(wanted))
+        std::env::var(variable)
+            .ok()
+            .map(|value| value.trim().eq_ignore_ascii_case(wanted))
     };
     let rom = game_rom(flags, saved)?;
     // The ROM is built again from these when it is older than this program, as the panel does.
@@ -166,10 +169,10 @@ pub fn player_request(
         chat_seconds,
         chat_lines,
         chat_on_hover: flags.chat_hover
-            || variable_is("B3313_CHAT_HOVER", "on")
-            || saved.chat_on_hover,
+            || variable_is("B3313_CHAT_HOVER", "on").unwrap_or(saved.chat_on_hover),
         chat_size,
-        minimap: !(flags.no_minimap || variable_is("B3313_MINIMAP", "off")) && saved.minimap,
+        minimap: !flags.no_minimap
+            && variable_is("B3313_MINIMAP", "off").map_or(saved.minimap, |off| !off),
         map_key: key_of(flags.map_key.as_ref(), "B3313_MAP_KEY", saved.map_key),
         bot_port,
         hosting: None,
