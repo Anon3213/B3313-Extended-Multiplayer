@@ -396,7 +396,14 @@ impl Read for Deadlined {
             return Err(io::ErrorKind::TimedOut.into());
         }
         self.stream.set_read_timeout(Some(left.min(HTTP_TIMEOUT)))?;
-        self.stream.read(buffer)
+        // A read's timeout is WouldBlock on Unix and TimedOut on Windows: one kind for both.
+        self.stream.read(buffer).map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                io::ErrorKind::TimedOut.into()
+            } else {
+                error
+            }
+        })
     }
 }
 
