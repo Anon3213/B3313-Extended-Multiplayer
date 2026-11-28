@@ -24,8 +24,20 @@ _COMMANDS = (
     ("cargo", "clippy", "--locked", "--all-targets", *_PANEL, "--", "-D", "warnings"),
     ("cargo", "nextest", "run", "--locked", *_PANEL),
     ("cargo", "deny", *_PANEL, "check"),
-    ("uv", "run", "--no-sync", "ruff", "check"),
-    ("uv", "run", "--no-sync", "ruff", "format", "--check"),
+    # Every script, those git is told to ignore too, as pyright and pytest check them: ruff
+    # alone would leave out what .git/info/exclude names.
+    ("uv", "run", "--no-sync", "ruff", "check", "--no-respect-gitignore", "scripts", "tests"),
+    (
+        "uv",
+        "run",
+        "--no-sync",
+        "ruff",
+        "format",
+        "--check",
+        "--no-respect-gitignore",
+        "scripts",
+        "tests",
+    ),
     ("uv", "run", "--no-sync", "pyright"),
     ("uv", "run", "--no-sync", "pytest", "-q"),
 )
