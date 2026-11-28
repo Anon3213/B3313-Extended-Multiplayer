@@ -225,8 +225,13 @@ impl<K: Keys> Keyboard<K> {
         let Key::Character(character) = typed else {
             return None;
         };
-        let is =
-            |named: Option<char>| named.is_some_and(|named| named.eq_ignore_ascii_case(&character));
+        // By the character, or by the key that types it on a Latin layout: with a Russian one,
+        // the T key types another letter, and the chat would never open.
+        let is = |named: Option<char>| {
+            named.is_some_and(|named| {
+                named.eq_ignore_ascii_case(&character) || self.keys.key_for(named) == Some(key)
+            })
+        };
         if is(self.opener) {
             Some(Key::Chat)
         } else if character == '/' && self.opener.is_some() {
@@ -418,9 +423,16 @@ mod system {
             // SAFETY: takes no pointers.
             let found = unsafe { VkKeyScanExW(unit, layout) };
             // The key's code in the low byte, and the Shift it needs in the high one, which
-            // `typed` sees for itself; or -1 if no key types it.
+            // `typed` sees for itself; or -1 if no key types it, as with a layout of another
+            // alphabet, where a Latin letter or a digit is the key of its own code, its capital.
             let [key, _] = found.to_le_bytes();
-            (found != -1).then_some(u16::from(key))
+            if found == -1 {
+                let capital = character.to_ascii_uppercase();
+                return u16::try_from(u32::from(capital))
+                    .ok()
+                    .filter(|_| capital.is_ascii_alphanumeric());
+            }
+            Some(u16::from(key))
         }
     }
 }
@@ -957,6 +969,8 @@ mod tests {
         unfocused: Cell<bool>,
         down: RefCell<BTreeSet<u16>>,
         german: bool,
+        /// Its letter keys type Cyrillic letters, as a Russian layout's do.
+        russian: bool,
     }
 
     impl FakeKeys {
@@ -989,6 +1003,9 @@ mod tests {
                 ENTER => Some(Key::Enter),
                 SEVEN if self.german && shifted => Some(Key::Character('/')),
                 SLASH if !self.german => Some(Key::Character('/')),
+                0x41..=0x5A if self.russian => {
+                    char::from_u32(0x430 + u32::from(key - 0x41)).map(Key::Character)
+                }
                 0x30..=0x39 | 0x41..=0x5A => {
                     let character = char::from(u8::try_from(key).ok()?);
                     Some(Key::Character(if shifted {
@@ -1054,6 +1071,24 @@ mod tests {
             keys.hold(key);
         }
         assert_eq!(keyboard.poll(false, now), [Key::Map]);
+    }
+
+    #[test]
+    fn the_chats_key_opens_it_on_a_layout_of_another_alphabet() {
+        let keys = FakeKeys {
+            russian: true,
+            ..FakeKeys::default()
+        };
+        let mut keyboard = Keyboard::new(&keys, Some('t'));
+        let now = Instant::now();
+        assert_eq!(keyboard.poll(false, now), []);
+        // The T key types another letter here, and is still the chat's key.
+        keys.hold(T);
+        assert_eq!(keyboard.poll(false, now), [Key::Chat]);
+        keys.release(T);
+        assert_eq!(keyboard.poll(true, now), []);
+        keys.hold(T);
+        assert_eq!(keyboard.poll(true, now), [Key::Character('у')]);
     }
 
     #[test]
