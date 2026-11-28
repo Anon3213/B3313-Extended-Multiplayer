@@ -433,31 +433,19 @@ fn node_into(areas: &[Area], level: i16, area: u8) -> Result<u8, String> {
         .ok_or_else(|| format!("Area {area} of level {level} has no way in to warp to."))
 }
 
-/// The player named `name` of those in a level: the one whose name it is, whatever the case,
-/// or the only one whose name begins with it.
-/// The player an order is after: by the number they had when it was given while it still has
-/// their name, or else by their name, taking the number they have now. Joining again after a
-/// server restarts gives players new numbers, and an order kept through it would otherwise go
-/// after whoever has the old one. A number still there with no one else of the name is the
-/// same player renamed.
-fn find_again<'a>(
-    others: &'a [Other],
-    player: &mut PlayerId,
-    name: &mut String,
-) -> Option<&'a Other> {
-    let by_number = others.iter().find(|other| other.player == *player);
-    if by_number.is_some_and(|other| other.name == *name) {
-        return by_number;
-    }
-    if let Some(other) = others.iter().find(|other| other.name == *name) {
-        *player = other.player;
-        return Some(other);
-    }
-    let other = by_number?;
-    name.clone_from(&other.name);
+/// The player an order is after, by their name, taking the number they have now. Joining again
+/// after a server restarts gives players new numbers, and an order kept through it would
+/// otherwise go after whoever has the old one. The number alone is no sign of the player: they
+/// may be at a menu, or not back yet, while someone else has it; and one who renames is lost,
+/// as one who leaves is.
+fn find_again<'a>(others: &'a [Other], player: &mut PlayerId, name: &str) -> Option<&'a Other> {
+    let other = others.iter().find(|other| other.name == name)?;
+    *player = other.player;
     Some(other)
 }
 
+/// The player named `name` of those in a level: the one whose name it is, whatever the case,
+/// or the only one whose name begins with it.
 fn find<'a>(others: &'a [Other], name: &str) -> Result<&'a Other, String> {
     let wanted = name.trim().to_ascii_lowercase();
     if let Some(exact) = others
@@ -857,8 +845,7 @@ impl Travel {
                 }
             }
         }
-        let Some(other) = find_again(seen.others, &mut following.player, &mut following.name)
-        else {
+        let Some(other) = find_again(seen.others, &mut following.player, &following.name) else {
             let lost_since = following.last.map_or(seen.now, |(_, _, at)| at);
             if seen.now.saturating_duration_since(lost_since) >= LOST_AFTER {
                 let name = &following.name;
@@ -1076,20 +1063,16 @@ mod tests {
     #[test]
     fn an_order_goes_after_its_player_by_name_once_their_number_is_another_s() {
         let number = |n| PlayerId::new(n).unwrap_or_else(|| unreachable!());
-        let (mut player, mut name) = (number(2), "Luigi".to_owned());
-        // Joined again after the server restarted: Luigi is 5 now, and 2 is somebody else.
+        let mut player = number(2);
+        // Back after the server restarted, Wario first: he has 2, and Luigi is not here yet.
+        let others = [numbered(2, "Wario")];
+        assert!(find_again(&others, &mut player, "Luigi").is_none());
+
+        // Luigi is back, as 5.
         let others = [numbered(2, "Wario"), numbered(5, "Luigi")];
-        let found = find_again(&others, &mut player, &mut name).map(|other| other.player);
+        let found = find_again(&others, &mut player, "Luigi").map(|other| other.player);
         assert_eq!(found, Some(number(5)));
         assert_eq!(player, number(5), "and kept for the turns after");
-
-        // The same number with no one else of the name: Luigi renamed himself.
-        let others = [numbered(5, "Mario 2")];
-        let found = find_again(&others, &mut player, &mut name).map(|other| other.player);
-        assert_eq!(found, Some(number(5)));
-        assert_eq!(name, "Mario 2");
-
-        assert!(find_again(&[numbered(1, "Peach")], &mut player, &mut name).is_none());
     }
 
     fn area(index: u8, nodes: &[u8]) -> Area {
