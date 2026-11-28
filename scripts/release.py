@@ -14,8 +14,9 @@ The version is the panel's, in panel/Cargo.toml. The zip holds no ROM: the panel
 this project's own patches (run make_patch.py first if a ROM changed) and builds the game on
 the player's PC.
 
-The second form writes the license texts of the crates the server alone is built from, for
-the Linux server's download, which GitHub builds (.github/workflows/release.yml).
+The second form writes the license texts of the crates the server alone is built from, and of
+the C library it is linked with, for the Linux server's downloads, which GitHub builds
+(.github/workflows/release.yml).
 """
 
 import hashlib
@@ -205,6 +206,38 @@ def third_party_licenses(
     return "\n".join(lines) + "\n"
 
 
+# The Linux server is linked statically with musl, from Rust's toolchain, so that it runs on
+# any distribution: its copy of musl is in the program, and its notice goes with it.
+MUSL_NOTICE = """
+==============================================================================
+Applies to: musl libc, linked into the Linux server
+==============================================================================
+
+musl as a whole is licensed under the following standard MIT license:
+
+Copyright © 2005-2020 Rich Felker, et al.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+
+
 def _write_text(file: Path, text: str) -> None:
     file.write_text(text, encoding="utf-8", newline="\n")
 
@@ -269,7 +302,7 @@ def build_zip() -> None:
 def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "server-licenses":
         licenses = third_party_licenses(((ROOT, ("b3313-server",)),), _SERVER_PLATFORM)
-        _write_text(Path(sys.argv[2]), licenses)
+        _write_text(Path(sys.argv[2]), licenses + MUSL_NOTICE)
     elif len(sys.argv) == 1:
         build_zip()
     else:

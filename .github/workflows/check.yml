@@ -25,10 +25,15 @@ jobs:
       - run: uv sync --locked
       - run: uv run --no-sync python scripts/check.py
 
-  # The server alone must also build and pass its tests on Linux, where a host may run it.
+  # The server alone must also build and pass its tests on Linux, where a server owner may run
+  # it, and link statically as the release links it.
   linux-server:
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup toolchain install --no-self-update
       - run: cargo test --locked -p b3313-protocol -p b3313-server
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --locked -p b3313-server --target x86_64-unknown-linux-musl

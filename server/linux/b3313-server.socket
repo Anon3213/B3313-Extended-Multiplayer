@@ -1,0 +1,13 @@
+# The console of the b3313-server service: a pipe whose lines are its commands, as if typed.
+# b3313-server-console writes into it; so can `echo list > /run/b3313-server/console` as root.
+[Unit]
+Description=Console of the B3313 Extended Multiplayer server
+
+[Socket]
+ListenFIFO=/run/b3313-server/console
+SocketMode=0600
+RemoveOnStop=yes
+Service=b3313-server.service
+
+[Install]
+WantedBy=sockets.target

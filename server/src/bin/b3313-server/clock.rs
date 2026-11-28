@@ -11,7 +11,9 @@ pub fn now() -> String {
 #[cfg(unix)]
 fn local() -> Option<String> {
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    let seconds = libc::time_t::try_from(seconds).ok()?;
+    // Of the type localtime_r takes, unnamed: the libc crate deprecates musl's `time_t` name, as
+    // musl's type changed size once.
+    let seconds = seconds.try_into().ok()?;
     let mut fields = std::mem::MaybeUninit::<libc::tm>::uninit();
     // SAFETY: `seconds` is read and `fields` written, both live for the call; localtime_r is
     // the form any thread may call.

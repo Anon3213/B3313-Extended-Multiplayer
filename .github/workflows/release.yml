@@ -1,7 +1,7 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds the players' zip and a Linux server, and attaches them to
-# a draft release for a person to look over and publish.
+# Pushing a tag such as v0.1.0 builds the players' zip and the Linux servers, for x64 and ARM64,
+# and attaches them to a draft release for a person to look over and publish.
 on:
   push:
     tags: ["v*"]
@@ -38,17 +38,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # Linked statically with musl, so each runs on any distribution whatever its C library, and
+  # linked by Rust's own linker, so no C toolchain for musl is needed. Each is built on a runner
+  # of its own processor.
   linux-server:
     needs: windows
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup toolchain install --no-self-update
-      - run: cargo build --release --locked -p b3313-server
+      - run: rustup toolchain install --no-self-update && rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p b3313-server --target ${{ matrix.target }}
       - run: |
-          name="b3313-server-${{ github.ref_name }}-linux-x64"
+          name="b3313-server-${{ github.ref_name }}-linux-${{ matrix.arch }}"
           mkdir "$name"
-          cp target/release/b3313-server server/server.example.conf HOSTING.md LICENSE.txt NOTICE.md "$name/"
+          cp target/${{ matrix.target }}/release/b3313-server server/server.example.conf \
+            server/linux/* HOSTING.md LICENSE.txt NOTICE.md "$name/"
           python3 scripts/release.py server-licenses "$name/THIRD-PARTY-LICENSES.txt"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"

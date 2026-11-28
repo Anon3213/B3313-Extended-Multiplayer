@@ -1,0 +1,60 @@
+# b3313-server as a systemd service, which install.sh sets up. Its settings are in
+# /etc/b3313-server/server.conf, and its key and bans in /var/lib/b3313-server. Its log is in
+# the journal (journalctl -u b3313-server -f), and b3313-server-console gives it commands.
+[Unit]
+Description=B3313 Extended Multiplayer server
+Documentation=file:///usr/local/share/doc/b3313-server/HOSTING.md
+Wants=network-online.target
+After=network-online.target
+# The console: lines written into /run/b3313-server/console are its commands.
+Requires=b3313-server.socket
+After=b3313-server.socket
+
+[Service]
+ExecStart=/usr/local/bin/b3313-server --config /etc/b3313-server/server.conf
+# systemctl reload restarts the session with the settings read again, as `restart` does.
+ExecReload=/bin/kill -HUP $MAINPID
+StandardInput=socket
+# Set, or the server's output would go into its own console's pipe.
+StandardOutput=journal
+StandardError=journal
+# A session the host ends with /end, and a crash, are followed by a fresh session; systemctl
+# stop is not.
+Restart=always
+RestartSec=5
+
+User=b3313
+Group=b3313
+StateDirectory=b3313-server
+WorkingDirectory=/var/lib/b3313-server
+# The one other place it may write: for a log_file such as /var/log/b3313-server/server.log,
+# if the journal is not enough.
+LogsDirectory=b3313-server
+UMask=0077
+
+# The server needs its port, its own files and nothing else.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

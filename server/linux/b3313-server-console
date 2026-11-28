@@ -1,0 +1,34 @@
+#!/bin/sh
+# Gives the b3313-server service its console's commands, as if typed into it, and shows what
+# it says. With a command, gives it and shows the answer; with none, follows the log and gives
+# each line typed, until Ctrl+D or Ctrl+C. Run it as root.
+set -eu
+
+console=/run/b3313-server/console
+
+if [ ! -p "$console" ]; then
+    echo "$console is not there: is the service running? (systemctl status b3313-server)" >&2
+    exit 1
+fi
+if [ ! -w "$console" ]; then
+    echo "Only root may give the server commands: sudo $0 $*" >&2
+    exit 1
+fi
+
+if [ "$#" -gt 0 ]; then
+    since=$(date '+%Y-%m-%d %H:%M:%S')
+    printf '%s\n' "$*" > "$console"
+    # The answer comes within a tick; a second is plenty.
+    sleep 1
+    journalctl --unit b3313-server --since "$since" --output cat --no-pager
+    exit 0
+fi
+
+echo "Type the server's commands (help lists them); Ctrl+D or Ctrl+C leaves, and the server goes on."
+journalctl --unit b3313-server --follow --output cat --lines 20 &
+follower=$!
+trap 'kill "$follower" 2>/dev/null' EXIT
+trap 'exit 0' INT TERM
+while IFS= read -r line; do
+    printf '%s\n' "$line" > "$console"
+done
