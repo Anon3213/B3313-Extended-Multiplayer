@@ -1,5 +1,6 @@
 //! Another process's memory, through the Win32 API.
 
+use super::add_run;
 use crate::ram::{ProcessMemory, Region};
 use std::ffi::c_void;
 use std::io;
@@ -249,14 +250,6 @@ impl ProcessMemory for WindowsProcess {
             }
         }
         in_use
-    }
-}
-
-/// Adds the range to `runs`, as part of the last one if it begins where that ends.
-fn add_run(runs: &mut Vec<Region>, address: usize, size: usize) {
-    match runs.last_mut() {
-        Some(last) if last.address + last.size == address => last.size += size,
-        _ => runs.push(Region { address, size }),
     }
 }
 

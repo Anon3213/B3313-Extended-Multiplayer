@@ -52,7 +52,31 @@ fn leave_on_ctrl_c() {
     }
 }
 
-#[cfg(not(windows))]
+/// Has Ctrl+C, and the signal that asks a program to stop, set `STOP`, where they would end the
+/// program at once.
+#[cfg(target_os = "linux")]
+fn leave_on_ctrl_c() {
+    extern "C" fn on_stop(_: libc::c_int) {
+        STOP.store(true, Ordering::Relaxed);
+    }
+
+    let stop: extern "C" fn(libc::c_int) = on_stop;
+    #[expect(
+        clippy::as_conversions,
+        reason = "signal takes its handler as a number, and a function's address is one"
+    )]
+    let handler = stop as libc::sighandler_t;
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: the handler lives as long as the program, and all it does is store to an
+        // atomic, which a signal handler may.
+        let before = unsafe { libc::signal(signal, handler) };
+        if before == libc::SIG_ERR {
+            eprintln!("Ctrl+C will end the bridge at once, without leaving the session in order.");
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn leave_on_ctrl_c() {}
 
 /// Sends each line typed into the console to the chat, until the console closes.

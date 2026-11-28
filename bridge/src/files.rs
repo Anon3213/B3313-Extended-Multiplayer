@@ -6,10 +6,31 @@ use std::path::{Path, PathBuf};
 
 /// `%APPDATA%\B3313 Extended Multiplayer`: the panel's preferences, the games it builds, save
 /// backups and bot games' copies. None where there is no such folder.
+#[cfg(windows)]
 #[must_use]
 pub fn folder() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(base).join("B3313 Extended Multiplayer"))
+}
+
+/// `$XDG_DATA_HOME/b3313-extended-multiplayer`, which is `~/.local/share/...` unless the user
+/// says otherwise: the panel's preferences, the games it builds, save backups and bot games'
+/// copies, together, as on Windows, in the folder Linux keeps programs' data in. None without a
+/// home folder.
+#[cfg(not(windows))]
+#[must_use]
+pub fn folder() -> Option<PathBuf> {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            Some(
+                PathBuf::from(std::env::var_os("HOME")?)
+                    .join(".local")
+                    .join("share"),
+            )
+        })?;
+    Some(data_home.join("b3313-extended-multiplayer"))
 }
 
 /// Writes `text` as the whole of the file at `path`, which keeps what it had until all of

@@ -35,24 +35,161 @@ pub fn is_over_chat(width: i32, height: i32, x: i32, y: i32, size: ChatSize) -> 
     (0.0..=right).contains(&across) && (0.0..=chat_top).contains(&up)
 }
 
+/// How often the pointer is looked at: often enough to seem at once, and not at every turn of
+/// the bridge's loop, as it takes several calls to the system.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[cfg(windows)]
-pub use system::WindowsPointer;
+pub use system::WindowsPointer as SystemPointer;
+#[cfg(target_os = "linux")]
+pub use x11::X11Pointer as SystemPointer;
+
+#[cfg(target_os = "linux")]
+mod x11 {
+    use super::{LOOK_EVERY, is_over_chat};
+    use crate::text::ChatSize;
+    use crate::x11::Display;
+    use std::time::Instant;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    /// How many windows deep the game's is looked for under the pointer: under a window
+    /// manager's frame, or two.
+    const DEEPEST: usize = 8;
+
+    /// The pointer over the windows of one emulator, as the X server says.
+    #[derive(Debug)]
+    pub struct X11Pointer {
+        display: Display,
+        /// The emulator's process: only its windows count.
+        pid: u32,
+        /// What was found when the pointer was last looked at, and when.
+        last: Option<(bool, Instant)>,
+    }
+
+    impl X11Pointer {
+        /// The pointer, over the game in process `pid`, if there is an X server to ask.
+        #[must_use]
+        pub fn open(pid: u32) -> Option<Self> {
+            Some(Self {
+                display: Display::open()?,
+                pid,
+                last: None,
+            })
+        }
+
+        /// Whether the pointer rests on the chat's corner of the emulator's game window, as of
+        /// a moment ago at most.
+        pub fn is_over_chat(&mut self, size: ChatSize, now: Instant) -> bool {
+            match self.last {
+                Some((over, at)) if now.saturating_duration_since(at) < LOOK_EVERY => over,
+                _ => {
+                    let over = self.look(size).unwrap_or(false);
+                    self.last = Some((over, now));
+                    over
+                }
+            }
+        }
+
+        /// Follows the windows under the pointer down from the screen's root to the first that
+        /// is the game's, and asks where in it the pointer is. Only a window shown on the
+        /// screen is ever under it, so a minimized one is not.
+        fn look(&self, size: ChatSize) -> Option<bool> {
+            let mut window = self.display.pointer(self.display.root)?.child;
+            for _ in 0..DEEPEST {
+                if window == 0 {
+                    return Some(false);
+                }
+                let pointer = self.display.pointer(window)?;
+                if self.display.process_of(window) == Some(self.pid) {
+                    let inside = self
+                        .display
+                        .connection
+                        .get_geometry(window)
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                    return Some(is_over_chat(
+                        i32::from(inside.width),
+                        i32::from(inside.height),
+                        i32::from(pointer.win_x),
+                        i32::from(pointer.win_y),
+                        size,
+                    ));
+                }
+                window = pointer.child;
+            }
+            Some(false)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::X11Pointer;
+        use crate::text::ChatSize;
+        use std::time::{Duration, Instant};
+
+        #[test]
+        #[ignore = "needs an X server with XTest, as under xvfb-run"]
+        fn the_pointer_over_the_games_window_is_found_on_its_chat_or_not()
+        -> Result<(), Box<dyn std::error::Error>> {
+            use x11rb::COPY_DEPTH_FROM_PARENT;
+            use x11rb::connection::Connection as _;
+            use x11rb::protocol::xproto::{
+                ConnectionExt as _, CreateWindowAux, MOTION_NOTIFY_EVENT, WindowClass,
+            };
+            use x11rb::protocol::xtest::ConnectionExt as _;
+
+            let (connection, screen) = x11rb::connect(None)?;
+            let root = connection
+                .setup()
+                .roots
+                .get(screen)
+                .ok_or("no screen")?
+                .root;
+            let window = connection.generate_id()?;
+            connection.create_window(
+                COPY_DEPTH_FROM_PARENT,
+                window,
+                root,
+                0,
+                0,
+                640,
+                480,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new(),
+            )?;
+            connection.map_window(window)?;
+            let move_to = |x: i16, y: i16| -> Result<(), Box<dyn std::error::Error>> {
+                connection.xtest_fake_input(MOTION_NOTIFY_EVENT, 0, 0, root, x, y, 0)?;
+                connection.get_input_focus()?.reply()?;
+                Ok(())
+            };
+            // The game's process is this test's own, which made the window.
+            let mut pointer = X11Pointer::open(std::process::id()).ok_or("no X server")?;
+            let now = Instant::now();
+            move_to(40, 460)?;
+            assert!(pointer.is_over_chat(ChatSize::Normal, now));
+            move_to(40, 100)?;
+            let later = now + Duration::from_secs(1);
+            assert!(!pointer.is_over_chat(ChatSize::Normal, later), "the HUD");
+            Ok(())
+        }
+    }
+}
 
 #[cfg(windows)]
 mod system {
-    use super::is_over_chat;
+    use super::{LOOK_EVERY, is_over_chat};
     use crate::text::ChatSize;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GA_ROOT, GetAncestor, GetClientRect, GetCursorPos, GetWindowThreadProcessId, IsIconic,
         WindowFromPoint,
     };
-
-    /// How often the pointer is looked at: often enough to seem at once, and not at every turn
-    /// of the bridge's loop, as it takes several calls to the system.
-    const LOOK_EVERY: Duration = Duration::from_millis(100);
 
     /// The pointer over the windows of one emulator.
     #[derive(Debug)]
@@ -64,9 +201,10 @@ mod system {
     }
 
     impl WindowsPointer {
+        /// The pointer, over the game in process `pid`. Windows always has one to ask.
         #[must_use]
-        pub const fn new(pid: u32) -> Self {
-            Self { pid, last: None }
+        pub const fn open(pid: u32) -> Option<Self> {
+            Some(Self { pid, last: None })
         }
 
         /// Whether the pointer rests on the chat's corner of the emulator's game window, as of

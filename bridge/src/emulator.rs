@@ -214,6 +214,7 @@ fn bot_picture_change(path: &Path) -> Change {
 /// game's emulator does as its window opens (`win32_set_window` calls `SetForegroundWindow`),
 /// which Windows allows a program started by the one in front. It does nothing unless the
 /// panel is in front, and a click or the Alt key anywhere ends it.
+#[cfg(windows)]
 pub fn hold_focus(held: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow,
@@ -222,6 +223,10 @@ pub fn hold_focus(held: bool) {
     // SAFETY: takes no pointers. It fails, changing nothing, when the panel is not in front.
     let _ = unsafe { LockSetForegroundWindow(code) };
 }
+
+/// Nothing on Linux, where a window manager keeps a new window from taking the focus.
+#[cfg(target_os = "linux")]
+pub const fn hold_focus(_held: bool) {}
 
 /// The keys a line of chat is typed with, as `RetroArch`'s settings name them, besides the
 /// letters, which are their own names: the marks and the space of a keyboard's main part, its
@@ -368,38 +373,117 @@ fn overrides(changes: &[Change]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Install {
     program: PathBuf,
+    /// What the program is given before `RetroArch`'s own arguments: for one in a Flatpak,
+    /// `flatpak`'s, to run it. Nothing for a program that is `RetroArch` itself.
+    before: Vec<OsString>,
     settings: PathBuf,
     core: PathBuf,
 }
 
 impl Install {
     /// The install under Parallel Launcher's data folder, if all of it is there.
+    #[cfg(windows)]
     fn under(data: &Path) -> Option<Self> {
-        let install = Self {
+        Self {
             program: data.join("retroarch").join("retroarch.exe"),
+            before: Vec::new(),
             settings: data.join("retroarch.cfg"),
             core: data
                 .join("retro-data")
                 .join("cores")
                 .join("parallel_n64_next_libretro.dll"),
-        };
-        [&install.program, &install.settings, &install.core]
+        }
+        .if_whole()
+    }
+
+    /// The install under Parallel Launcher's data folder, if all of it is there: `RetroArch` as
+    /// the launcher downloads it, an `AppImage`.
+    #[cfg(target_os = "linux")]
+    fn under(data: &Path) -> Option<Self> {
+        Self {
+            program: data
+                .join("appimage")
+                .join("RetroArch-Linux-x86_64.AppImage"),
+            before: Vec::new(),
+            settings: data.join("retroarch.cfg"),
+            core: data
+                .join("retro-data")
+                .join("cores")
+                .join("parallel_n64_next_libretro.so"),
+        }
+        .if_whole()
+    }
+
+    /// This install, if each of its files is there.
+    fn if_whole(self) -> Option<Self> {
+        [&self.program, &self.settings, &self.core]
             .iter()
             .all(|path| path.is_file())
-            .then_some(install)
+            .then_some(self)
     }
 
     /// This PC's install, if Parallel Launcher is installed and has run a game once, which is
     /// when it writes `RetroArch`'s settings.
+    #[cfg(windows)]
     #[must_use]
     pub fn find() -> Option<Self> {
         let local = std::env::var_os("LOCALAPPDATA")?;
         Self::under(&PathBuf::from(local).join("parallel-launcher").join("data"))
     }
 
-    /// What `RetroArch` is started with to run `rom`, `overrides` laid over its settings.
+    /// This PC's install, if Parallel Launcher is installed and has run a game once, which is
+    /// when it writes `RetroArch`'s settings: from its packages, which keep their data under
+    /// `$XDG_DATA_HOME`, or else from Flathub, whose `RetroArch` runs in the Flatpak's sandbox
+    /// and is started through `flatpak`.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn find() -> Option<Self> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .filter(|folder| !folder.is_empty())
+            .map_or_else(|| home.join(".local").join("share"), PathBuf::from);
+        Self::under(&data_home.join("parallel-launcher")).or_else(|| Self::in_flatpak(&home))
+    }
+
+    /// Parallel Launcher from Flathub, if it is installed and has run a game once. The paths
+    /// are the same inside its sandbox as outside, which shares the home folder.
+    #[cfg(target_os = "linux")]
+    fn in_flatpak(home: &Path) -> Option<Self> {
+        const APP: &str = "ca.parallel_launcher.ParallelLauncher";
+        let data = home
+            .join(".var")
+            .join("app")
+            .join(APP)
+            .join("data")
+            .join("parallel-launcher");
+        let program = std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .map(|folder| folder.join("flatpak"))
+            .find(|program| program.is_file())?;
+        let mut before: Vec<OsString> = vec!["run".into(), "--command=retroarch".into()];
+        if wayland_with_x11() {
+            // As for an AppImage (`XWAYLAND`), told to the sandbox, which gives no X11 to an
+            // app that may use Wayland.
+            before.extend(["--nosocket=wayland".into(), "--socket=x11".into()]);
+        }
+        before.push(APP.into());
+        Self {
+            program,
+            before,
+            settings: data.join("retroarch.cfg"),
+            core: data
+                .join("retro-data")
+                .join("cores")
+                .join("parallel_n64_next_libretro.so"),
+        }
+        .if_whole()
+    }
+
+    /// What the program is started with to run `rom`, `overrides` laid over its settings.
     fn arguments(&self, rom: &Path, overrides: &Path) -> Vec<OsString> {
-        vec![
+        let mut arguments = self.before.clone();
+        arguments.extend([
             "-c".into(),
             self.settings.clone().into(),
             "--appendconfig".into(),
@@ -407,7 +491,8 @@ impl Install {
             "-L".into(),
             self.core.clone().into(),
             rom.into(),
-        ]
+        ]);
+        arguments
     }
 
     /// What starting a game changes in the emulator, for the player to be shown: for that
@@ -417,7 +502,9 @@ impl Install {
     /// # Errors
     /// Fails if the player's settings cannot be read.
     pub fn changes(&self, typing: bool) -> io::Result<Vec<Change>> {
-        Ok(changes_to(&self.read_settings()?, typing))
+        let mut changes = changes_to(&self.read_settings()?, typing);
+        changes.extend(window_change());
+        Ok(changes)
     }
 
     /// The player's settings as text. A byte that is no text, as in a path typed in another
@@ -468,10 +555,9 @@ impl Install {
     fn launch(&self, rom: &Path, changes: &[Change], file: &str) -> io::Result<u32> {
         let overrides = panel_file(rom, file);
         write_creating_folder(&overrides, &self::overrides(changes))?;
-        let child = Command::new(&self.program)
-            .args(self.arguments(rom, &overrides))
-            .spawn()?;
-        Ok(child.id())
+        let mut command = Command::new(&self.program);
+        command.args(self.arguments(rom, &overrides));
+        spawn(command)
     }
 
     /// Copies `rom`'s save files into a new folder under `backups`, named by the time, and
@@ -514,6 +600,94 @@ impl Install {
     }
 }
 
+/// Starts the emulator and returns its process ID.
+#[cfg(windows)]
+fn spawn(mut command: Command) -> io::Result<u32> {
+    Ok(command.spawn()?.id())
+}
+
+/// Starts the emulator and returns its process ID: that of the `RetroArch` it comes to run,
+/// which is the program started only once an `AppImage` has mounted itself, and another process
+/// for one in a Flatpak.
+///
+/// It runs in a process group of its own, so the Ctrl+C that ends `b3313-bridge` in a terminal
+/// leaves the game running, as a game started from Parallel Launcher is left; and it lets any
+/// of the player's own programs read its memory, as on Windows, where Linux would let only this
+/// one (`allow_reading`).
+#[cfg(target_os = "linux")]
+fn spawn(mut command: Command) -> io::Result<u32> {
+    use std::os::unix::process::CommandExt as _;
+    if wayland_with_x11() {
+        // Under XWayland (`XWAYLAND`): `RetroArch` takes a Wayland desktop where it finds
+        // one, and finds none by this name.
+        command.env("WAYLAND_DISPLAY", "b3313-under-xwayland");
+    }
+    // What it prints is its own, as on Windows, where it has no console: not the terminal's
+    // that `b3313-bridge` runs in.
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command.process_group(0);
+    // SAFETY: the closure runs in the new process between fork and exec, where only calls safe
+    // in a signal handler may be made: `allow_reading` makes one system call, and touches no
+    // memory.
+    unsafe {
+        command.pre_exec(|| {
+            allow_reading();
+            Ok(())
+        })
+    };
+    let mut child = command.spawn()?;
+    let started = child.id();
+    // Waited for, so that it does not stay in the process list as a zombie once it ends.
+    std::thread::spawn(move || child.wait());
+    Ok(crate::process::emulator_started_by(started))
+}
+
+/// Lets any program of the same user read and write this process's memory, as Windows lets
+/// any: under Yama's usual `ptrace_scope` of 1, Linux lets only its parent, and a panel opened
+/// again, or `b3313-bridge` run beside the panel, could not join a game already running. It
+/// lasts through `exec`. A system without Yama, or where it is stricter, refuses this, and the
+/// game starts all the same.
+#[cfg(target_os = "linux")]
+fn allow_reading() {
+    // SAFETY: takes no pointers: the arguments are plain numbers.
+    let _ = unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
+}
+
+/// Whether the desktop is a Wayland one that also has X11, through `XWayland`, as GNOME's and
+/// KDE's have.
+#[cfg(target_os = "linux")]
+fn wayland_with_x11() -> bool {
+    let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    is_set("WAYLAND_DISPLAY") && is_set("DISPLAY")
+}
+
+/// How a game the panel starts is changed on a Wayland desktop, in the player's words: there
+/// the emulator is started as an X11 window, through `XWayland`. No setting does it.
+#[cfg(target_os = "linux")]
+const XWAYLAND: (&str, &str) = (
+    "It opens as an X11 window, through XWayland.",
+    "Wayland lets no program read the keys typed into another's window. Through XWayland, the \
+     bridge can read the keys the chat is typed with in the game's window, and the mouse over \
+     it, as on Windows and X11 desktops.",
+);
+
+/// The change made in how the game's window is opened on this desktop, if any.
+fn window_change() -> Option<Change> {
+    #[cfg(target_os = "linux")]
+    if wayland_with_x11() {
+        let (what, why) = XWAYLAND;
+        return Some(Change {
+            what: what.to_owned(),
+            why,
+            settings: Vec::new(),
+        });
+    }
+    None
+}
+
 /// Closes the emulator with the process ID `pid`, as a bot's game is closed when its bot
 /// games are stopped. Nothing is done if no emulator runs under that ID any more: the player
 /// may have closed it, and another program have the ID now.
@@ -521,24 +695,41 @@ impl Install {
 /// # Errors
 /// Fails if the running programs cannot be listed, or the emulator cannot be closed.
 pub fn close(pid: u32) -> io::Result<()> {
-    use std::os::windows::process::CommandExt as _;
-    /// Runs a console program without opening a window for it.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if !crate::process::find_processes(crate::process::EMULATOR)?.contains(&pid) {
         return Ok(());
     }
     // Ended at once: nobody plays a bot's game, and what it saved is the session's.
-    let status = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut command = force_end(pid);
+    let status = command
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()?;
     if status.success() {
         Ok(())
     } else {
-        Err(io::Error::other(format!("taskkill ended with {status}")))
+        Err(io::Error::other(format!("{command:?} ended with {status}")))
     }
+}
+
+/// The command that ends process `pid` at once.
+#[cfg(windows)]
+fn force_end(pid: u32) -> Command {
+    use std::os::windows::process::CommandExt as _;
+    /// Runs a console program without opening a window for it.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new("taskkill");
+    command
+        .args(["/PID", &pid.to_string(), "/F"])
+        .creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+/// The command that ends process `pid` at once.
+#[cfg(target_os = "linux")]
+fn force_end(pid: u32) -> Command {
+    let mut command = Command::new("kill");
+    command.args(["-s", "KILL", &pid.to_string()]);
+    command
 }
 
 /// Where the panel keeps a file named `file` that a game it starts reads: among the panel's own
@@ -740,25 +931,40 @@ mod tests {
 
     #[test]
     fn the_game_starts_with_the_players_settings_and_ours_over_them() {
-        let install = Install {
+        let mut install = Install {
             program: PathBuf::from("retroarch.exe"),
+            before: Vec::new(),
             settings: PathBuf::from("their.cfg"),
             core: PathBuf::from("core.dll"),
         };
-        let arguments = install.arguments(Path::new("game.z64"), Path::new("ours.cfg"));
-        let arguments: Vec<&str> = arguments.iter().filter_map(|a| a.to_str()).collect();
+        let given = |install: &Install| -> Vec<String> {
+            let arguments = install.arguments(Path::new("game.z64"), Path::new("ours.cfg"));
+            arguments
+                .iter()
+                .filter_map(|a| a.to_str())
+                .map(str::to_owned)
+                .collect()
+        };
         // `RetroArch` reads `--appendconfig` after `-c`, so ours win; the ROM comes last.
+        let own = [
+            "-c",
+            "their.cfg",
+            "--appendconfig",
+            "ours.cfg",
+            "-L",
+            "core.dll",
+            "game.z64",
+        ];
+        assert_eq!(given(&install), own);
+        // A program that runs `RetroArch`, as `flatpak` does, takes its own arguments first.
+        install.before = vec!["run".into(), "app".into()];
         assert_eq!(
-            arguments,
-            [
-                "-c",
-                "their.cfg",
-                "--appendconfig",
-                "ours.cfg",
-                "-L",
-                "core.dll",
-                "game.z64"
-            ]
+            given(&install).get(..2),
+            Some(["run", "app"].map(str::to_owned).as_slice())
+        );
+        assert_eq!(
+            given(&install).get(2..),
+            Some(own.map(str::to_owned).as_slice())
         );
     }
 
@@ -788,6 +994,7 @@ mod tests {
         )?;
         let install = Install {
             program: PathBuf::from("retroarch.exe"),
+            before: Vec::new(),
             settings,
             core: PathBuf::from("core.dll"),
         };

@@ -951,7 +951,10 @@ mod tests {
         // A second bot is told this game has one, and the first goes on.
         let second = TcpStream::connect(bots.address()?)?;
         second.set_read_timeout(Some(Duration::from_secs(5)))?;
-        bots.poll(Instant::now());
+        // Polled for a moment, not once: on Linux a connection made may not yet be waiting to
+        // be accepted as `connect` returns.
+        let until = Instant::now() + Duration::from_millis(200);
+        poll_until(&mut bots, |_, _| Instant::now() > until);
         let mut second = BufReader::new(second);
         assert_eq!(
             next(&mut second)?.get("type").and_then(Value::as_str),

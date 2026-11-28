@@ -438,8 +438,8 @@ mod tests {
 
     #[test]
     fn each_bot_game_has_a_rom_of_its_own_and_the_ports_after_the_players() {
-        let rom = Path::new(r"C:\b3313\game\a2ae-multiplayer.z64");
-        let (first, second) = (rom_copy(rom, 1), rom_copy(rom, 2));
+        let rom = Path::new("game").join("a2ae-multiplayer.z64");
+        let (first, second) = (rom_copy(&rom, 1), rom_copy(&rom, 2));
         assert_ne!(first, second);
         assert!(first.ends_with("a2ae-multiplayer-bot1.z64"));
         assert_eq!(port(None, 1), Some(crate::bots::DEFAULT_PORT + 1));

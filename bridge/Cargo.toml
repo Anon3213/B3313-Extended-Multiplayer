@@ -18,6 +18,19 @@ b3313-server = { path = "../server", version = "0.1.0" }
 # Checks the player's ROM, the B3313 patch and the ROM built from them (src/game_setup.rs).
 sha2 = "0.11"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The emulator's memory (src/process/linux.rs), and what an emulator started allows
+# (src/emulator.rs).
+libc = "0.2"
+# The keys and the mouse over the game's window (src/x11.rs), which a game under XWayland has
+# on a Wayland desktop too. It speaks X11 itself, linking no C library; X-Resource says which
+# program a window is.
+x11rb = { version = "0.14", features = ["res"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Presses keys on a test's own X server (src/keyboard.rs).
+x11rb = { version = "0.14", features = ["res", "xtest"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

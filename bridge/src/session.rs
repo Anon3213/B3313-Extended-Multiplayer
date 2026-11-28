@@ -8,14 +8,14 @@ use crate::client::{
     slot_for,
 };
 use crate::interpolation::Interpolator;
-use crate::keyboard::{Keyboard, WindowsKeys};
+use crate::keyboard::{Keyboard, SystemKeys};
 use crate::mailbox::{Mailbox, RemoteSlot};
 use crate::minimap_turn::Minimap;
 use crate::objects::ObjectSync;
 use crate::pacing::{FRAME_INTERVAL, SEND_INTERVAL, Schedule};
 use crate::people::People;
-use crate::pointer::WindowsPointer;
-use crate::process::WindowsProcess;
+use crate::pointer::SystemPointer;
+use crate::process::Process;
 use crate::progress::ProgressSync;
 use crate::ram::{N64Ram, ProcessMemory, Search, attach};
 use crate::text::{self, ChatSize};
@@ -257,7 +257,7 @@ pub fn run(
     input: &Receiver<Input>,
     mut events: impl FnMut(Event),
 ) -> io::Result<End> {
-    let process = WindowsProcess::open(options.pid)?;
+    let process = Process::open(options.pid)?;
     let Some(ram) = attach_when_running(&process, &options.rom, stop, &mut events)? else {
         return Ok(End::Left);
     };
@@ -367,13 +367,17 @@ pub fn run(
 /// What the session reads of the player at the PC: the keyboard, for a player who types in the
 /// game or has a key for the minimap, and the mouse, for one who asked for the chat to show
 /// under it.
-fn player_devices(options: &Options) -> (Option<Keyboard<WindowsKeys>>, Option<WindowsPointer>) {
-    let keyboard = (options.chat_key.is_some() || options.map_key.is_some()).then(|| {
-        Keyboard::new(WindowsKeys::new(options.pid), options.chat_key).with_map_key(options.map_key)
-    });
+fn player_devices(options: &Options) -> (Option<Keyboard<SystemKeys>>, Option<SystemPointer>) {
+    // On Linux, none without an X server to ask, as on a Wayland desktop without XWayland:
+    // the panel's or the console's chat is all there is then.
+    let keyboard = (options.chat_key.is_some() || options.map_key.is_some())
+        .then(|| SystemKeys::open(options.pid))
+        .flatten()
+        .map(|keys| Keyboard::new(keys, options.chat_key).with_map_key(options.map_key));
     let pointer = options
         .chat_on_hover
-        .then(|| WindowsPointer::new(options.pid));
+        .then(|| SystemPointer::open(options.pid))
+        .flatten();
     (keyboard, pointer)
 }
 
@@ -382,8 +386,8 @@ fn player_devices(options: &Options) -> (Option<Keyboard<WindowsKeys>>, Option<W
 /// returned.
 fn take_player_input(
     (keyboard, pointer): (
-        Option<&mut Keyboard<WindowsKeys>>,
-        Option<&mut WindowsPointer>,
+        Option<&mut Keyboard<SystemKeys>>,
+        Option<&mut SystemPointer>,
     ),
     people: &mut People,
     connection: &mut Connection,
@@ -566,11 +570,11 @@ fn leave_game<M: ProcessMemory>(
 /// Attaches as soon as the game is running, so a session can start with the emulator. None if
 /// asked to stop while waiting.
 fn attach_when_running<'a>(
-    process: &'a WindowsProcess,
+    process: &'a Process,
     rom: &[u8],
     stop: &AtomicBool,
     events: &mut impl FnMut(Event),
-) -> io::Result<Option<N64Ram<'a, WindowsProcess>>> {
+) -> io::Result<Option<N64Ram<'a, Process>>> {
     let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut full_search_due = Instant::now() + FULL_SEARCH_EVERY;
     let mut waiting_said = false;
