@@ -180,7 +180,10 @@ mod tests {
         };
         assert!(last.is("here:1"));
         assert!(last.is(&format!("here:1#{one}")));
-        assert!(!last.is(&format!("here:1#{other}")), "another server at that address");
+        assert!(
+            !last.is(&format!("here:1#{other}")),
+            "another server at that address"
+        );
         assert!(!last.is("there:1"));
         Ok(())
     }

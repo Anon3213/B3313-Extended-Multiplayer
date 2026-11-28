@@ -71,7 +71,8 @@ extern "system" fn on_unhandled_exception(pointers: *const EXCEPTION_POINTERS) -
         // A second thread failing while the first's report is written waits for it too:
         // ending the process before then would leave the report half written.
         // SAFETY: GetCurrentThreadId has no preconditions.
-        if WRITER.get().is_some() && unsafe { GetCurrentThreadId() } != WRITER_ID.load(Ordering::SeqCst) {
+        let this_thread = unsafe { GetCurrentThreadId() };
+        if WRITER.get().is_some() && this_thread != WRITER_ID.load(Ordering::SeqCst) {
             wait_for(REPORTED, || thread::sleep(Duration::from_millis(10)));
         }
         return EXCEPTION_CONTINUE_SEARCH;

@@ -795,7 +795,9 @@ fn newest_backup_holds(backups: &Path, saves: &[PathBuf]) -> bool {
     let held = std::fs::read_dir(&newest).map_or(0, Iterator::count);
     held == saves.len()
         && saves.iter().all(|save| {
-            let kept = save.file_name().map(|name| std::fs::read(newest.join(name)));
+            let kept = save
+                .file_name()
+                .map(|name| std::fs::read(newest.join(name)));
             matches!((kept, std::fs::read(save)), (Some(Ok(kept)), Ok(now)) if kept == now)
         })
 }

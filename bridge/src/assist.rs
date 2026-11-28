@@ -387,7 +387,13 @@ mod tests {
             // Nothing asked and no look due, as on most turns between a watching bot's looks.
             let mut assist = Assist::default();
             let drawn = Interpolator::default();
-            assist.turn(&mailbox, &mut connection, &mut people, (&drawn, true), &mut |_| {})?;
+            assist.turn(
+                &mailbox,
+                &mut connection,
+                &mut people,
+                (&drawn, true),
+                &mut |_| {},
+            )?;
 
             assert_eq!(people.take_heard(), [(None, "hello".to_owned())]);
             Ok(())

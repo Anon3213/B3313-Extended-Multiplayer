@@ -103,7 +103,11 @@ fn every_snapshot_that_waited_is_given_oldest_first() -> io::Result<()> {
             moving.poll(Instant::now() + Duration::from_millis(33))?;
         }
         let received = waiting.poll(Instant::now())?;
-        assert!(received.snapshots.len() >= 2, "{}", received.snapshots.len());
+        assert!(
+            received.snapshots.len() >= 2,
+            "{}",
+            received.snapshots.len()
+        );
         let arrived: Vec<Instant> = received.snapshots.iter().map(|s| s.arrived).collect();
         assert!(arrived.is_sorted(), "oldest first");
         Ok(())

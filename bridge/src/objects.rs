@@ -370,7 +370,8 @@ impl ObjectSync {
         };
         let states = self.motion.sample(now, |owner| players.clock(owner));
         let given = deliver(mailbox, place, &states, &mut self.objects_in)?;
-        self.motion.not_given(states.get(given..).unwrap_or_default());
+        self.motion
+            .not_given(states.get(given..).unwrap_or_default());
         Ok(())
     }
 
@@ -660,7 +661,10 @@ mod tests {
         let states: Vec<ObjectState> = (1..=40).map(|id| object(id, 0)).collect();
         let mut in_count = None;
 
-        assert_eq!(super::deliver(&mailbox, (16, 1), &states, &mut in_count)?, 40);
+        assert_eq!(
+            super::deliver(&mailbox, (16, 1), &states, &mut in_count)?,
+            40
+        );
         let fitted = super::deliver(&mailbox, (16, 1), &states, &mut in_count)?;
         assert_eq!(
             mailbox.objects_in_count()?,
