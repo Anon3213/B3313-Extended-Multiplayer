@@ -155,10 +155,10 @@ pub(super) struct Play {
     /// The passwords to keep with the server being joined, once it is joined, if the player
     /// asked for them to be remembered: the session's, then the host's.
     kept_passwords: Option<(String, String)>,
-    /// The address the password fields were filled in with, from an invite or a recent server:
-    /// once another is typed, they are emptied, so that one server's passwords are never sent
-    /// to another, nor kept under its name.
-    passwords_for: Option<String>,
+    /// What the password fields were filled in with, from an invite or a recent server, and
+    /// for which address: once another is typed, they are emptied, so that one server's
+    /// passwords are never sent to another, nor kept under its name; typed back, they return.
+    passwords_for: Option<Filled>,
     password: SecretField,
     /// The server's host password, which its owner gives to whoever is to be the host; most
     /// players have none. It is the field's for whatever server is joined next, so it is
@@ -204,6 +204,27 @@ pub(super) struct Play {
     /// its name to hide it there.
     joined: Vec<String>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The passwords filled in for a server, and whether they were to be remembered.
+#[derive(Clone)]
+struct Filled {
+    place: String,
+    session: String,
+    host: String,
+    remember: bool,
+}
+
+impl Filled {
+    /// What `saved` fills in, if it keeps a password.
+    fn from_saved(saved: &SavedServer) -> Option<Self> {
+        saved.keeps_a_password().then(|| Self {
+            place: server_parts(&saved.address).0.to_owned(),
+            session: saved.password.clone().unwrap_or_default(),
+            host: saved.host_password.clone().unwrap_or_default(),
+            remember: true,
+        })
+    }
 }
 
 impl std::fmt::Debug for Play {
@@ -259,9 +280,7 @@ impl Play {
                 }
             }),
         );
-        let passwords_for = last
-            .filter(|server| server.keeps_a_password())
-            .map(|_| place.to_owned());
+        let passwords_for = last.and_then(Filled::from_saved);
         Self {
             address,
             key,
@@ -720,8 +739,12 @@ impl Panel {
         // An invite carries no host password, and one typed for another server is not this
         // server's to be sent.
         self.fill_passwords(&password, "", cx);
-        self.play.passwords_for =
-            (!password.is_empty()).then(|| server_parts(&invite.address).0.to_owned());
+        self.play.passwords_for = (!password.is_empty()).then(|| Filled {
+            place: server_parts(&invite.address).0.to_owned(),
+            session: password.clone(),
+            host: String::new(),
+            remember: self.play.remember_password,
+        });
         let message = match (self.play.key.is_some(), password.is_empty()) {
             (true, true) => "Invite pasted, with the server's key",
             (true, false) => "Invite pasted, with the server's key and its password",
@@ -770,28 +793,35 @@ impl Panel {
     /// not at the next join, which may never come, nor when joining again saves them anew.
     fn forget_kept_passwords(&mut self, cx: &Context<Self>) {
         self.play.kept_passwords = None;
+        if let Some(filled) = &mut self.play.passwords_for {
+            filled.remember = false;
+        }
         let typed = self.play.address.read(cx).text().trim().to_owned();
         self.preferences.forget_passwords(&typed);
-        let joined = self.play.server.clone();
-        if !joined.is_empty() {
+        // The server of the session the player is in, not one joined before it.
+        if self.play.bridge.is_some() {
+            let joined = self.play.server.clone();
             self.preferences.forget_passwords(&joined);
         }
         self.save_preferences();
     }
 
-    /// Empties the password fields, if they were filled in for another server than `typed`.
+    /// Empties the password fields if they were filled in for another server than `typed`, and
+    /// fills them again when it is that server's address again, unless the player has typed
+    /// passwords of their own meanwhile.
     fn forget_passwords_unless_for(&mut self, typed: &str, cx: &mut Context<Self>) {
-        if self
-            .play
-            .passwords_for
-            .as_deref()
-            .is_none_or(|filled| filled == typed)
-        {
+        let Some(filled) = self.play.passwords_for.clone() else {
             return;
+        };
+        let typed_in =
+            |this: &Self, secret| !this.play.secret(secret).input.read(cx).text().is_empty();
+        if filled.place != typed {
+            self.fill_passwords("", "", cx);
+            self.play.remember_password = false;
+        } else if !typed_in(self, Secret::Session) && !typed_in(self, Secret::Host) {
+            self.fill_passwords(&filled.session, &filled.host, cx);
+            self.play.remember_password = filled.remember;
         }
-        self.play.passwords_for = None;
-        self.fill_passwords("", "", cx);
-        self.play.remember_password = false;
     }
 
     /// Fills the fields from a recent server.
@@ -802,9 +832,7 @@ impl Panel {
             saved.host_password.as_deref().unwrap_or_default(),
             cx,
         );
-        self.play.passwords_for = saved
-            .keeps_a_password()
-            .then(|| server_parts(&saved.address).0.to_owned());
+        self.play.passwords_for = Filled::from_saved(saved);
         self.play.remember_password = saved.keeps_a_password();
         // Left open once the field is emptied by hand, so it does not fold under the cursor.
         self.play.advanced_open |= saved.host_password.is_some();
