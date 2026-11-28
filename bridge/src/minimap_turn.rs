@@ -35,6 +35,9 @@ impl Minimap {
     pub(crate) fn new(wanted: bool) -> Self {
         Self {
             wanted,
+            // Not known: a bridge before this one, closed or killed, may have left the map
+            // shown, which the game would go on drawing under this one's lease.
+            shown: true,
             ..Self::default()
         }
     }
@@ -132,9 +135,49 @@ impl Minimap {
     }
 
     fn hide<M: ProcessMemory>(&mut self, mailbox: &Mailbox<M>) -> io::Result<()> {
-        if std::mem::take(&mut self.shown) {
+        // Only into a game that has marked its mailbox: any other uses that RAM as its own.
+        if self.shown && mailbox.is_ready()? {
             mailbox.hide_map()?;
+            self.shown = false;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Minimap;
+    use crate::interpolation::Interpolator;
+    use crate::layout;
+    use crate::mailbox::Mailbox;
+    use crate::mailbox::testing::{game, make_ready};
+    use crate::people::People;
+    use crate::ram::N64Ram;
+    use crate::session::testing::options;
+    use b3313_protocol::PlayerId;
+    use std::io;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn a_map_an_earlier_bridge_left_shown_is_hidden_once_the_game_is_ready() -> io::Result<()> {
+        let process = game();
+        let ram = N64Ram::new(&process, 0);
+        let shown = layout::MAP_ADDR + layout::MAP_SHOWN_OFFSET;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let me = PlayerId::new(0).ok_or_else(|| io::Error::other("no player 0"))?;
+        let drawn = Interpolator::default();
+        // The session starts with the map hidden.
+        let mut minimap = Minimap::new(false);
+
+        // A game not marked ready: its RAM is its own, and nothing is written there.
+        ram.write(shown, &1_u32.to_be_bytes())?;
+        minimap.turn(&mailbox, &mut people, me, (&drawn, false))?;
+        assert_eq!(ram.read_u32(shown)?, 1);
+
+        make_ready(&process)?;
+        minimap.turn(&mailbox, &mut people, me, (&drawn, false))?;
+        assert_eq!(ram.read_u32(shown)?, 0);
         Ok(())
     }
 }
