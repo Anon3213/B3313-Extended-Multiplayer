@@ -5,8 +5,9 @@
 //!
 //! The bridge takes one bot at a time, and only when the player asked it to (`Options::bot_port`):
 //! the port is opened for this PC alone, a connection is closed at a line before its `hello`
-//! that is no request the bridge can read, and every request before the `hello` is refused, so
-//! a web page that has a browser send something to the port does nothing. The player's own
+//! that is no request the bridge can read, or if it has not said hello within ten seconds, and
+//! every request before the `hello` is refused, so a web page that has a browser send something
+//! to the port does nothing. The player's own
 //! programs can reach the game's memory as the bridge does, so the port gives them nothing they
 //! could not take; another user of the same PC could not, and the port is for the player alone
 //! only as far as the PC keeps its users apart.
@@ -33,6 +34,9 @@ pub const API_VERSION: u8 = 1;
 /// what it is sent before it gives the connection up.
 const LINE_MOST: usize = 64 * 1024;
 const OUTBOX_MOST: usize = 4 * 1024 * 1024;
+/// How long a connection has to say hello. One bot plays at a time, so a program that opened
+/// the port and says nothing, or a bot that hung, would otherwise keep the real one out.
+const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// How often a bot may be sent the state it watches, at most: as often as the session looks
 /// at the game for a bot that only watches.
 pub const WATCH_FASTEST: Duration = Duration::from_millis(100);
@@ -214,6 +218,8 @@ struct Client {
     inbox: Vec<u8>,
     outbox: Vec<u8>,
     greeted: bool,
+    /// When it was taken, which `HELLO_WITHIN` counts from.
+    connected: Instant,
     /// How often it is sent the state, and when next.
     watch: Option<(Duration, Instant)>,
 }
@@ -263,7 +269,7 @@ impl Bots {
     /// is not JSON before its hello; the returned flag says one was, so that what it held is
     /// let go too.
     pub fn poll(&mut self, now: Instant) -> (Vec<Asked>, bool) {
-        self.accept();
+        self.accept(now);
         let Some(client) = &mut self.client else {
             return (Vec::new(), false);
         };
@@ -286,6 +292,9 @@ impl Bots {
                 }
             }
         }
+        closed |= self.client.as_ref().is_some_and(|client| {
+            !client.greeted && now.saturating_duration_since(client.connected) >= HELLO_WITHIN
+        });
         if closed {
             let had_greeted = self.has_bot();
             self.client = None;
@@ -296,7 +305,7 @@ impl Bots {
     }
 
     /// Accepts a connection; while a bot is connected, says so to another and closes it.
-    fn accept(&mut self) {
+    fn accept(&mut self, now: Instant) {
         while let Ok((mut stream, _)) = self.listener.accept() {
             if self.client.is_some() {
                 let busy = Value::object([
@@ -314,6 +323,7 @@ impl Bots {
                 inbox: Vec::new(),
                 outbox: Vec::new(),
                 greeted: false,
+                connected: now,
                 watch: None,
             });
         }
@@ -998,6 +1008,29 @@ mod tests {
         };
         assert!(closed);
         assert_eq!(taken, []);
+        Ok(())
+    }
+
+    #[test]
+    fn a_connection_that_never_says_hello_is_closed_for_the_bot_after_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut bots = Bots::open(0)?;
+        let silent = TcpStream::connect(bots.address()?)?;
+        silent.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let connected = Instant::now();
+        // Taken, and given its while to say hello.
+        let deadline = connected + Duration::from_secs(5);
+        while bots.client.is_none() && Instant::now() < deadline {
+            bots.poll(Instant::now());
+        }
+        assert!(bots.client.is_some());
+        bots.poll(connected + super::HELLO_WITHIN / 2);
+        assert!(bots.client.is_some(), "not yet");
+
+        bots.poll(connected + super::HELLO_WITHIN + Duration::from_secs(1));
+        assert!(bots.client.is_none(), "so another bot can connect");
+        let mut reader = BufReader::new(silent);
+        assert_eq!(reader.read_line(&mut String::new())?, 0, "closed");
         Ok(())
     }
 }
