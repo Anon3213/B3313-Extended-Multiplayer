@@ -413,9 +413,11 @@ impl Warping {
     }
 }
 
-/// The first warp node id of a level's own: those from it on are the level script's ways out,
-/// after a star or a death, which have no object, and Mario arriving by one stops the game
-/// (`init_mario_after_warp` reads the node's object unchecked).
+/// The first warp node id of a level's own: by Super Mario 64's convention, which B3313's
+/// levels follow as far as is known, those from it on are the level script's ways out, after a
+/// star or a death, with no object, and Mario arriving by one stops the game
+/// (`init_mario_after_warp` reads the node's object unchecked). A node under it is not known to
+/// have one either, for an area not loaded, whose objects cannot be looked at.
 const FIRST_SPECIAL_NODE: u8 = 0xF0;
 
 /// The warp node of `area` to arrive by, of the areas of `level`, which is loaded: the one
