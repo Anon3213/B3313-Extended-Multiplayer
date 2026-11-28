@@ -229,11 +229,15 @@ impl People {
         let Some(member) = self.member_mut(player) else {
             return;
         };
-        let is_new = member.name.is_none();
-        member.name = Some(name.clone());
+        let before = member.name.replace(name.clone());
         self.roster_version += 1;
-        if is_new {
-            self.announce(&format!("{} joined", name.as_str()));
+        match before {
+            None => self.announce(&format!("{} joined", name.as_str())),
+            // A bridge's word come after the server named its player for saying nothing.
+            Some(before) if before != name => {
+                self.announce(&format!("{} is now {}", before.as_str(), name.as_str()));
+            }
+            Some(_) => {}
         }
     }
 
@@ -261,6 +265,13 @@ impl People {
     }
 
     /// Whether a player's bridge has said who they are, which it may once.
+    /// Whether `player` has a name, their own or one the server gave them.
+    #[must_use]
+    pub fn is_named(&self, player: PlayerId) -> bool {
+        self.member(player)
+            .is_some_and(|member| member.name.is_some())
+    }
+
     #[must_use]
     pub fn is_introduced(&self, player: PlayerId) -> bool {
         self.member(player).is_some_and(|member| member.introduced)

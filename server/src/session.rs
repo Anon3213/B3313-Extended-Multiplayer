@@ -526,7 +526,11 @@ impl Session {
         // Whoever has the name and has gone silent is most likely this player's own game from
         // before it was closed or lost the server, not yet timed out: it goes now, so that the
         // player has their name back and not a number after it.
-        let namesake = name.and_then(|name| self.people.holder_of(name.as_str(), player));
+        // Not for a player the server already named for saying nothing: they have been playing
+        // here, and are no one's game come back.
+        let namesake = name
+            .filter(|_| !self.people.is_named(player))
+            .and_then(|name| self.people.holder_of(name.as_str(), player));
         if let Some(stale) = namesake.filter(|&stale| self.is_silent(stale, now)) {
             let how = "lost their connection";
             self.remove(usize::from(stale.get()), Event::TimedOut, how);
@@ -2615,6 +2619,33 @@ mod tests {
 
         assert_eq!(names(&session), ["Mario", "Luigi", "Peach"]);
         assert_eq!(session.take_events(), []);
+    }
+
+    /// Named by the server for saying nothing, a player is no one's game come back: a late word
+    /// from its bridge is a change of name like any, said to everyone, and removes nobody.
+    #[test]
+    fn a_player_named_for_saying_nothing_cannot_remove_another_by_claiming_their_name() {
+        let now = Instant::now();
+        let mut session = named_session(now);
+        send(&mut session, client(3), &hello(), now);
+        let later = now + Duration::from_secs(4);
+        session.tick(later);
+        assert_eq!(names(&session), ["Mario", "Luigi", "Peach", "Player 3"]);
+        // Read by Luigi, whose acknowledging it says nothing of Mario: Mario stays silent.
+        chat_for(&mut session, 1, later);
+
+        let claim = Packet::Introduce {
+            name: Name::new("Mario"),
+            outfit: None,
+            host_password: String::new(),
+        };
+        send(&mut session, client(3), &claim, later);
+
+        assert_eq!(names(&session), ["Mario", "Luigi", "Peach", "Mario 2"]);
+        assert_eq!(
+            chat_for(&mut session, 1, later),
+            ["Player 3 is now Mario 2"]
+        );
     }
 
     /// A ban is of an address, and shuts out everyone who plays from it.
