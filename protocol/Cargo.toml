@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 argon2 = "0.6.0"
-# Only the pure-Rust primitives of Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s. The default features
+# Only the pure-Rust primitives of Noise_NXpsk0_25519_ChaChaPoly_BLAKE2s. The default features
 # also pull in `ring`, through `std`, which this project does not need.
 snow = { version = "0.10.0", default-features = false, features = [
     "use-chacha20poly1305",

@@ -291,17 +291,25 @@ pub struct Whereabouts {
 }
 
 impl Whereabouts {
-    /// Reads the game's `struct MpPlayerSlot` layout: `areaIndex` at 1, `levelNum` at 2, `pos` at 4.
+    /// Where the game's `struct MpPlayerSlot` keeps `areaIndex`, `levelNum` and `pos`, as its
+    /// header lays them out: the bridge checks these against it as it is compiled.
+    pub const AREA_AT: usize = 1;
+    pub const LEVEL_AT: usize = 2;
+    pub const POSITION_AT: usize = 4;
+
+    /// Reads a player's state as the game's `struct MpPlayerSlot` lays it out.
     #[must_use]
     pub fn of(state: &PlayerState) -> Self {
         let float = |at: usize| {
             let bytes = state.get(at..at + 4).and_then(|b| b.try_into().ok());
             bytes.map_or(f32::NAN, f32::from_be_bytes)
         };
+        let byte = |at: usize| state.get(at).copied().unwrap_or(0);
+        let at = Self::POSITION_AT;
         Self {
-            level: i16::from_be_bytes([state[2], state[3]]),
-            area: state[1],
-            position: [float(4), float(8), float(12)],
+            level: i16::from_be_bytes([byte(Self::LEVEL_AT), byte(Self::LEVEL_AT + 1)]),
+            area: byte(Self::AREA_AT),
+            position: [float(at), float(at + 4), float(at + 8)],
         }
     }
 
@@ -448,7 +456,8 @@ pub enum Packet {
         state: PlayerState,
     },
     /// Who else is in the session, and the latest state of those the receiver needs now: players
-    /// in its level and area every tick, others now and then. A player not in `present` has left.
+    /// in its level and area every tick, others now and then. A player not in `present` is not
+    /// to be shown: gone, or away, as at a menu.
     Snapshot {
         tick: u32,
         /// One bit per player, `1 << id`.
@@ -466,7 +475,8 @@ pub enum Packet {
         /// where he was.
         away: bool,
     },
-    /// Client's world, offered until the session has one; only the session owner's is taken.
+    /// Client's world, offered until the session has one; only the world owner's, the player
+    /// longest in the session, is taken.
     OfferWorld(Box<WorldInputs>),
     /// The session's world, which every player generates levels from. Resent while players stay.
     World(Box<WorldInputs>),

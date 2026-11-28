@@ -2,9 +2,9 @@
 //! of it are in memory, and `process_vm_readv` and `process_vm_writev` move the bytes, each in
 //! one call. The kernel allows them only to a process allowed to trace the other: under Yama's
 //! usual `ptrace_scope` of 1, its parent or a process it named, which the emulators the panel
-//! and `b3313-bridge` start name any of the player's own (`emulator::Install::start`).
+//! and `b3313-bridge` start name any of the player's own (`emulator::spawn`).
 
-use super::add_run;
+use super::{MAX_SCANNED_REGION, PAGE_SIZE, PAGES_PER_QUERY, add_run};
 use crate::ram::{ProcessMemory, Region};
 use std::fs::File;
 use std::io;
@@ -17,13 +17,6 @@ use std::time::{Duration, Instant};
 /// The emulator's program, as Linux names its process.
 pub const EMULATOR: &str = "retroarch";
 
-/// RDRAM is 8 MB, so regions this large only waste time and memory to scan.
-const MAX_SCANNED_REGION: usize = 1 << 31;
-/// The size of a page of memory on x86-64, the one processor Parallel Launcher runs on under
-/// Linux.
-const PAGE_SIZE: usize = 4096;
-/// How many pages `/proc/<pid>/pagemap` is asked about at once: 64 MiB of them, in 128 KiB.
-const PAGES_PER_QUERY: usize = 1 << 14;
 /// The size of each page's entry in `pagemap`.
 const PAGEMAP_ENTRY: usize = 8;
 /// The bits of a page's entry that say the process holds it: in memory, or swapped out.

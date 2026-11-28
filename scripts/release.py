@@ -320,9 +320,12 @@ def build_release() -> None:
     system = "windows" if _ON_WINDOWS else "linux"
     name = f"B3313-Extended-Multiplayer-{version}-{system}-x64"
 
-    # The toolchain rust-toolchain.toml names, into the release folder if it is not there.
-    # Nothing else: left to itself, rustup would update itself too, for the whole PC.
-    install = ("rustup", "toolchain", "install", "--no-self-update")
+    # The toolchain rust-toolchain.toml names, into the release folder if it is not there,
+    # named here, as a rustup older than 1.28 (Ubuntu's) installs nothing unnamed. Nothing
+    # else: left to itself, rustup would update itself too, for the whole PC.
+    with (SOURCES / "rust-toolchain.toml").open("rb") as pinned:
+        channel = tomllib.load(pinned)["toolchain"]["channel"]
+    install = ("rustup", "toolchain", "install", channel, "--no-self-update")
     subprocess.run(install, cwd=SOURCES, check=True, env=environment)
     built = (SOURCES, panel)
     for workspace in built:

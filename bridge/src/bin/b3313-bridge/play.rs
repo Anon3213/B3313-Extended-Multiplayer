@@ -11,16 +11,17 @@ use b3313_bridge::host::{self, Host};
 use b3313_bridge::join::{Bridge, Hosting, Notice, Request};
 use b3313_bridge::player::PlayerSettings;
 use b3313_bridge::process::{EMULATOR, find_processes};
-use b3313_bridge::session::Event;
+use b3313_bridge::session::{End, Event};
 use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{chat_key, chat_lines, chat_seconds};
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
 use b3313_protocol::{Outfit, PlayerId};
-use b3313_server::address::{Reach, local_network_ip, reach};
+use b3313_server::address::{Reach, is_public, local_network_ip, place_to_give, reach};
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::console::with_numbers;
-use b3313_server::{Command, Config, Event as ServerEvent, Kind};
+use b3313_server::port_map::{self, PortMap};
+use b3313_server::{Command, Config, Kind};
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -31,9 +32,6 @@ use std::time::Duration;
 
 /// How often the session's reports are looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
-
-/// The endings a player chose or expects, which are no failure.
-const ENDED_AS_MEANT: [&str; 3] = ["Left", "Game closed", "Session ended"];
 
 /// An option's value: given on the command line, or else in its environment variable.
 fn chosen(flag: Option<&String>, variable: &str) -> Option<String> {
@@ -253,14 +251,24 @@ pub fn host(address: Option<SocketAddr>, flags: &Flags, stop: &AtomicBool) -> Re
     let bans = BanList::new(config.ban_file.clone(), config.bans.clone());
     config.key = host::server_key(&config, files::folder().as_deref())?;
     let password = config.password.clone();
+    let standalone = config.standalone.clone();
     let host = Host::start(&listen.to_string(), config)?;
     let heard = host.address();
-    let code = match reach(heard, local_network_ip()) {
-        Reach::ThisPc(place) | Reach::Network(place) => join_code(&place.to_string(), &host.key()),
-        Reach::Unknown { port } => {
-            join_code(&format!("<this machine's address>:{port}"), &host.key())
-        }
+    let reach = reach(heard, local_network_ip());
+    let router = ask_router(reach, standalone.open_port);
+    let (found, port) = match (&router, reach) {
+        (Some(map), _) => (Some(map.public), map.public.port()),
+        (None, Reach::ThisPc(place) | Reach::Network(place)) => (Some(place), place.port()),
+        (None, Reach::Unknown { port }) => (None, port),
     };
+    // A server that hears this machine alone cannot be reached by a name.
+    let name = match reach {
+        Reach::ThisPc(_) => "",
+        Reach::Network(_) | Reach::Unknown { .. } => &standalone.invite_address,
+    };
+    let place = place_to_give(name, port, found)
+        .unwrap_or_else(|| format!("<this machine's address>:{port}"));
+    let code = join_code(&place, &host.key());
     println!(
         "Hosting a session on {heard}. Give players this join code:\n  {code}\nYou join as its \
          host. Lines typed after a ! are the server's console commands, as !list or !status."
@@ -279,7 +287,40 @@ pub fn host(address: Option<SocketAddr>, flags: &Flags, stop: &AtomicBool) -> Re
         key: host.key(),
         host_password: host.host_password().to_owned(),
     });
-    run_session(&request, Some(Hosted { host, bans }), flags, stop)
+    let ended = run_session(&request, Some(Hosted { host, bans }), flags, stop);
+    if let Some(map) = router {
+        // Waited for, so the router hears before the program ends.
+        map.close();
+    }
+    ended
+}
+
+/// Asks the router to open the server's port, as `b3313-server` and the panel do: only for an
+/// address on a private network, which a router stands in front of, and only if `open_port`
+/// says to. Says what it answered.
+fn ask_router(reach: Reach, open_port: bool) -> Option<PortMap> {
+    let Reach::Network(local) = reach else {
+        return None;
+    };
+    if !open_port || is_public(local.ip()) {
+        return None;
+    }
+    let port = local.port();
+    match port_map::open(local) {
+        Ok(map) => {
+            println!(
+                "The router opened UDP port {port}: players anywhere join at {}.",
+                map.public
+            );
+            Some(map)
+        }
+        Err(why) => {
+            println!(
+                "{why} For players over the internet, forward UDP port {port} to this machine."
+            );
+            None
+        }
+    }
 }
 
 /// Each line typed into the console, until it closes.
@@ -349,7 +390,7 @@ fn run_session(
                             server_notice(notice, Some(&mut bans));
                         }
                     }
-                    return if leaving || ENDED_AS_MEANT.contains(&headline) {
+                    return if leaving || End::is_expected_headline(headline) {
                         Ok(())
                     } else {
                         Err(headline.to_owned())
@@ -426,11 +467,7 @@ fn server_notice(notice: host::Notice, bans: Option<&mut BanList>) {
             {
                 println!("[server] {why}");
             }
-            let routine = matches!(
-                event,
-                ServerEvent::Link(..) | ServerEvent::Movement(..) | ServerEvent::Ticks(_)
-            );
-            if !routine && Kind::of(&event) != Kind::Chat {
+            if !event.is_routine() && Kind::of(&event) != Kind::Chat {
                 for line in event.to_string().lines() {
                     println!("[server] {line}");
                 }

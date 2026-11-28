@@ -40,7 +40,7 @@ pub trait ProcessMemory {
     /// Fails if the whole range cannot be written.
     fn write(&self, address: usize, data: &[u8]) -> io::Result<()>;
 
-    /// Returns each committed, readable region.
+    /// Returns each readable region the process has mapped (on Windows, committed).
     fn readable_regions(&self) -> Vec<Region>;
 
     /// Returns the parts of those regions the process has in use: the memory it has touched
@@ -50,7 +50,7 @@ pub trait ProcessMemory {
     }
 }
 
-/// A committed, readable range of another process's memory.
+/// A readable range of another process's memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Region {
     pub address: usize,
@@ -63,10 +63,12 @@ pub enum Search {
     /// Only the memory the emulator has in use, which a running game's RAM is. An emulator
     /// sets aside far more than it uses, and Windows gives it real memory for none of that
     /// until it is touched; reading it counts. Searching all of the emulator took 5 seconds
-    /// and left it holding 1.5 GB more, for as long as it ran.
+    /// and left it holding 1.5 GB more, for as long as it ran. Linux makes no such charge,
+    /// and the search is only quicker for it.
     InUse,
     /// All of it, at that price: for a game whose code Windows has taken out of memory, as
-    /// it may from a program long idle or a PC short of memory.
+    /// it may from a program long idle or a PC short of memory. Linux counts a page it has
+    /// swapped out as in use, so there this finds nothing `InUse` did not.
     Everything,
 }
 

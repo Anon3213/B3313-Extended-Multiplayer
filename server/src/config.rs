@@ -3,8 +3,8 @@
 //! Every setting has a safe default, and every value is checked against a range, so a typo fails
 //! at startup instead of weakening the server. `server/server.example.conf` lists them all.
 
-use b3313_protocol::MAX_HOST_PASSWORD_LENGTH;
 use b3313_protocol::secure::ServerKey;
+use b3313_protocol::{MAX_HOST_PASSWORD_LENGTH, MAX_PLAYERS};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
@@ -90,7 +90,7 @@ pub const SETTINGS: [Setting; 13] = [
                keep the file to stay the same server,\ncopy it to move the server to another \
                PC, and show it to nobody, as whoever has it can pose as\nthis server. Empty \
                keeps it in server.key beside this file, or in the control panel's own \
-               folder when\nthe panel runs the server.",
+               folder when\nthe panel or `b3313-bridge host` runs the server.",
     },
 ];
 
@@ -113,9 +113,9 @@ pub const STANDALONE: [Setting; 5] = [
     },
     Setting {
         key: "open_port",
-        help: "yes asks the router to open the server's port (UPnP) while it listens on every \
-               network, as the\ncontrol panel does; no leaves forwarding the port to you, as \
-               on a rented server, which has no router\nto ask.",
+        help: "yes asks the router to open the server's port (UPnP) while it listens on this \
+               machine's private\nnetwork, as the control panel does; no leaves forwarding the \
+               port to you, as on a rented server,\nwhich has no router to ask.",
     },
     Setting {
         key: "log_file",
@@ -147,7 +147,7 @@ pub struct Standalone {
     pub listen: SocketAddr,
     /// Where players reach the server, as its join code gives it; empty to find out.
     pub invite_address: String,
-    /// Whether to ask the router to open the port while listening on every network.
+    /// Whether to ask the router to open the port while listening on a private address.
     pub open_port: bool,
     pub log_file: Option<PathBuf>,
     /// Whether the ten-second reports go to the log.
@@ -181,7 +181,7 @@ fn yes_no(value: bool) -> &'static str {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
-    /// Players admitted at once, up to the protocol's 16.
+    /// Players admitted at once, up to the protocol's `MAX_PLAYERS`.
     pub max_players: u8,
     /// A player who sends nothing for this long has left without saying so.
     pub player_timeout: Duration,
@@ -203,8 +203,8 @@ pub struct Config {
     /// The session password. Empty lets anyone join; traffic is encrypted either way.
     pub password: String,
     /// The password that makes the first player whose bridge gives it the host. Empty means no
-    /// player is the host until the console names one, and moderators are appointed from the
-    /// console only.
+    /// player is the host until the console names one, and until then only the console
+    /// appoints moderators.
     pub host_password: String,
     /// A file of banned IP addresses, one a line, read at startup and kept up to date as
     /// players are banned and unbanned. None keeps bans only until the server stops.
@@ -225,7 +225,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            max_players: 16,
+            max_players: MAX_PLAYERS,
             player_timeout: Duration::from_secs(5),
             // Each game sees the other player about 150 ms late, in which a running Mario covers
             // about 150 units; a punch reaches under 140.
@@ -397,7 +397,7 @@ impl Config {
             return Err(format!("{key} cannot start or end with a space"));
         }
         match key {
-            "max_players" => self.max_players = number(value, 1, 16)?,
+            "max_players" => self.max_players = number(value, 1, MAX_PLAYERS)?,
             "player_timeout_seconds" => {
                 self.player_timeout = Duration::from_secs(number(value, 1, 60)?);
             }
@@ -471,6 +471,18 @@ mod tests {
         };
         assert_eq!(config, Ok(expected));
         assert_eq!(Config::parse(""), Ok(Config::default()));
+    }
+
+    #[test]
+    fn the_player_limit_is_the_protocols_in_the_help_and_the_check() {
+        let help = super::SETTINGS
+            .iter()
+            .find(|setting| setting.key == "max_players")
+            .map(|setting| setting.help);
+        let limit = b3313_protocol::MAX_PLAYERS;
+        assert!(help.is_some_and(|help| help.contains(&format!("(1-{limit})"))));
+        assert!(Config::parse(&format!("max_players = {limit}")).is_ok());
+        assert!(Config::parse(&format!("max_players = {}", limit + 1)).is_err());
     }
 
     #[test]

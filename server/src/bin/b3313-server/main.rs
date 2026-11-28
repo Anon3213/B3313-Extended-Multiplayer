@@ -47,8 +47,12 @@ which lets in games on this machine only; 0.0.0.0:41313 lets in other machines. 
 --config every setting has its default, and the server's key is kept in server.key in the
 folder it is run from. server.example.conf lists every setting.
 
-While it runs, type help for the commands. Ctrl+C, or SIGTERM, ends the session for everyone
-and stops the server; SIGHUP restarts it with its settings read again, as restart does.";
+While it runs, type help for the commands.";
+
+/// The help: how to use the program, and what stops it on this system.
+fn usage() -> String {
+    format!("{USAGE}\n{}", signals::HOW_TO_STOP)
+}
 
 /// What the command line asks for.
 enum Mode {
@@ -72,14 +76,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
             "--check" => check = true,
             "--init" => init = Some(PathBuf::from(args.next().ok_or("--init needs a file")?)),
             other if other.starts_with('-') => {
-                return Err(format!("{other} is no option of b3313-server.\n\n{USAGE}"));
+                return Err(format!(
+                    "{other} is no option of b3313-server.\n\n{}",
+                    usage()
+                ));
             }
             other if address.is_none() => {
                 address = Some(other.parse().map_err(|_| {
                     format!("{other} is not an address and port, such as 0.0.0.0:41313")
                 })?);
             }
-            other => return Err(format!("{other} is one argument too many.\n\n{USAGE}")),
+            other => return Err(format!("{other} is one argument too many.\n\n{}", usage())),
         }
     }
     let source = Source { file, address };
@@ -325,7 +332,7 @@ fn init(path: &std::path::Path) -> Result<String, String> {
 
 fn run() -> Result<(), Box<dyn Error>> {
     match parse_args(std::env::args().skip(1))? {
-        Mode::Help => println!("{USAGE}"),
+        Mode::Help => println!("{}", usage()),
         Mode::Version => println!("b3313-server {VERSION} (protocol {PROTOCOL_VERSION})"),
         Mode::Init(path) => println!("{}", init(&path)?),
         Mode::Check(source) => println!("{}", source.check()?),

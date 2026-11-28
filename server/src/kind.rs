@@ -8,9 +8,9 @@ use crate::Event;
 pub enum Kind {
     /// Players joining and leaving, and the server starting and stopping.
     Session,
-    /// Kicks, bans and unbans.
+    /// Kicks, bans and unbans, and changes of role: moderators and the host.
     Moderation,
-    /// Unusual movement or impossible progress, which may be cheating.
+    /// Unusual movement, or progress faster than play allows, which may be cheating.
     Flag,
     /// Hits and shared progress.
     Gameplay,
@@ -19,7 +19,8 @@ pub enum Kind {
     /// The regular link, movement and tick reports, and the answers to `list`, `status` and
     /// `bans`.
     Report,
-    /// Something the server's owner asked for that failed.
+    /// Something that failed: a command of the server's owner, or a file that could not be
+    /// read or kept.
     Problem,
 }
 
@@ -110,12 +111,17 @@ impl Kind {
     pub fn description(self) -> &'static str {
         match self {
             Self::Session => "Players joining and leaving, and the server starting and stopping",
-            Self::Moderation => "Kicks, bans and unbans, and moderators appointed and removed",
-            Self::Flag => "Unusual movement or impossible progress, which may be cheating",
+            Self::Moderation => {
+                "Kicks, bans and unbans, and moderators and the host appointed and removed"
+            }
+            Self::Flag => {
+                "Unusual movement, or progress faster than play allows, which may be cheating"
+            }
             Self::Gameplay => "Hits between players and progress everyone shares",
             Self::Chat => "What players and the server's owner say in the chat, commands included",
             Self::Report => {
-                "Each player's link and movement, and the server's tick times, every 10 seconds"
+                "Each player's link and movement, and the server's tick times, every 10 \
+                 seconds, and the answers to list, status and bans"
             }
             Self::Problem => "Something that failed, such as a file that could not be saved",
         }

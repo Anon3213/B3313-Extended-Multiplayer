@@ -30,7 +30,8 @@ everyone.
 
 ## Letting players in over the internet
 
-When the server listens on `0.0.0.0`, the panel asks your router to open the server's port
+When the server listens on your home network (on `0.0.0.0`, or on this PC's own address there),
+the panel asks your router to open the server's port
 (UPnP) and puts your public address in the invite. **Overview** tells you whether that worked.
 `b3313-server` does the same unless its `open_port` setting is `no`, and says in its log
 whether it worked.
@@ -106,13 +107,15 @@ Then:
 
 To moderate, open the server's console with `sudo b3313-server-console`. It shows the log and
 takes the commands below until Ctrl+D. Or give a single command: `sudo b3313-server-console
-status`.
+status`. As a service, the server starts a fresh session after `end`, or a host's `/end`; `sudo
+systemctl stop b3313-server` stops it.
 
 The key and the ban list are kept in `/var/lib/b3313-server`. Running `install.sh` from a newer
 download upgrades the server and keeps your settings, key and bans. To remove the server, run
 `sudo systemctl disable --now b3313-server.socket b3313-server`, then delete
-`/usr/local/bin/b3313-server*`, `/etc/systemd/system/b3313-server.*`, `/etc/b3313-server` and
-`/var/lib/b3313-server`.
+`/usr/local/bin/b3313-server*`, `/etc/systemd/system/b3313-server.*`, `/etc/b3313-server`,
+`/var/lib/b3313-server`, `/var/log/b3313-server` and `/usr/local/share/doc/b3313-server`, and
+remove its user with `sudo userdel b3313`.
 
 ### From a terminal
 
@@ -151,8 +154,10 @@ under **Host password**, or give it to the command-line bridge as `B3313_HOST_PA
 ### Hosting and playing from one command line
 
 `b3313-bridge host` hosts a session inside the bridge and joins it as its host, as the panel
-does when you host and play: `b3313-bridge host 0.0.0.0:41313 --config server.conf`. It prints
-the join code to give your players. Lines you type after a `!` are the server's console
+does when you host and play: `b3313-bridge host 0.0.0.0:41313 --config server.conf`. Like
+`b3313-server`, it asks your router to open the port unless `open_port` is `no`, and prints the
+join code to give your players, naming `invite_address` if you set one. Lines you type after a
+`!` are the server's console
 commands, such as `!status`; other lines go to the chat. `b3313-bridge --help` lists its other
 options.
 
@@ -192,10 +197,11 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
 | `restart` | Reads the settings file again and restarts the session with them; players' games join again by themselves. The server keeps running as it was if the settings have a mistake |
-| `end` | Ends the session for everyone and stops the server |
+| `end` | Ends the session for everyone and stops the server (installed as a Linux service, the service starts a fresh session) |
 
-`<player>` is a number from `list`, or a name. A number or name that is out of date doesn't
-remove anyone else: the command fails and says so. Bans last until the server stops, unless
+`<player>` is a number from `list`, or a name. A name nobody has, or a number nobody holds, makes
+the command fail and say so. A number is given to the next player who joins after its holder
+leaves, so look at `list` again before acting on an old one. Bans last until the server stops, unless
 the **Ban file** setting names a file to keep them in.
 
 The players' own chat commands are listed in the

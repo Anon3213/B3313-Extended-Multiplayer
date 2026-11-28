@@ -101,12 +101,12 @@ impl fmt::Display for SetupError {
             Self::WrongPatch => {
                 return write!(
                     f,
-                    "The patch is damaged, or is for a version of B3313 this panel does not \
+                    "The patch is damaged, or is for a version of B3313 this program does not \
                      play; it plays {}",
                     game_names()
                 );
             }
-            Self::Damaged => "This copy of the panel is damaged; download it again",
+            Self::Damaged => "This copy of the program is damaged; download it again",
         })
     }
 }

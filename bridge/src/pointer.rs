@@ -42,10 +42,10 @@ const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 #[cfg(windows)]
 pub use system::WindowsPointer as SystemPointer;
 #[cfg(target_os = "linux")]
-pub use x11::X11Pointer as SystemPointer;
+pub use system::X11Pointer as SystemPointer;
 
 #[cfg(target_os = "linux")]
-mod x11 {
+mod system {
     use super::{LOOK_EVERY, is_over_chat};
     use crate::text::ChatSize;
     use crate::x11::Display;

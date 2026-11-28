@@ -61,11 +61,7 @@ impl Output {
     /// Logs what the session reported, unless it is a routine report and those are not
     /// wanted.
     pub fn event(&mut self, event: &Event) {
-        let routine = matches!(
-            event,
-            Event::Link(..) | Event::Movement(..) | Event::Ticks(_)
-        );
-        if routine && !self.reports {
+        if event.is_routine() && !self.reports {
             return;
         }
         self.line(Kind::of(event), &event.to_string());

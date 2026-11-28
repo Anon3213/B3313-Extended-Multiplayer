@@ -1,7 +1,8 @@
 //! The RAM mailbox shared with the game; the layout is `TrollEngine/Multiplayer/mailbox.h`.
 //!
-//! Every address here is fixed. Data from other players only ever fills a whole `PlayerState`, so
-//! it can never choose where a write lands.
+//! Every address here is fixed. Data from other players (their states, names, chat, objects,
+//! coins, progress and the world) only ever fills fields of a fixed size at fixed places, so it
+//! can never choose where a write lands.
 
 use crate::layout::{self, byte, len};
 use crate::minimap::Picture;
@@ -9,8 +10,8 @@ use crate::ram::{N64Ram, ProcessMemory};
 use crate::text::{self, ChatSize, NAME_BYTES, ROW_BYTES, TEXT_END};
 use b3313_protocol::objects::{OBJECT_SET_SIZE, is_object_id, object_id};
 use b3313_protocol::{
-    MAX_LIVE_CHILDREN, MAX_OBJECT_ID, OBJECT_STATE_SIZE, ObjectSet, ObjectState, Outfit,
-    PLAYER_STATE_SIZE, PROGRESS_SIZE, PlayerState, Progress, Role, WorldInputs,
+    HitKind, MAX_LIVE_CHILDREN, MAX_OBJECT_ID, OBJECT_STATE_SIZE, ObjectSet, ObjectState, Outfit,
+    PLAYER_STATE_SIZE, PROGRESS_SIZE, PlayerState, Progress, Role, Whereabouts, WorldInputs,
 };
 use std::io;
 
@@ -183,8 +184,25 @@ const TYPING_LEASE: u8 = byte::TYPING_LEASE;
 pub const REMOTE_SLOTS: u8 = byte::PUPPETS;
 /// `REMOTE_SLOTS` as a length.
 pub const REMOTE_SLOT_COUNT: usize = len::PUPPETS;
-// What the game is given must be what the protocol and the font say it is.
+// What the game is given must be what the protocol says it is: the protocol keeps these by
+// hand, as it knows nothing of the game's header, so here they are held to it.
 const _: () = assert!(len::OBJECT_MASK_BYTES == OBJECT_SET_SIZE);
+const _: () = assert!(
+    HitKind::Punch.code() == byte::HIT_PUNCH
+        && HitKind::Kick.code() == byte::HIT_KICK
+        && HitKind::Trip.code() == byte::HIT_TRIP
+);
+const _: () = assert!(
+    Role::Player.code() == byte::ROLE_PLAYER
+        && Role::Moderator.code() == byte::ROLE_MODERATOR
+        && Role::Host.code() == byte::ROLE_HOST
+);
+const _: () = assert!(b3313_protocol::MAX_PLAYERS == byte::PLAYER_SLOTS);
+const _: () = assert!(
+    Whereabouts::AREA_AT == len::PLAYER_SLOT_AREA_INDEX_OFFSET
+        && Whereabouts::LEVEL_AT == len::PLAYER_SLOT_LEVEL_NUM_OFFSET
+        && Whereabouts::POSITION_AT == len::PLAYER_SLOT_POS_OFFSET
+);
 /// A torn read retries this many times before giving up until the next update.
 const READ_ATTEMPTS: usize = 4;
 

@@ -75,7 +75,7 @@ version of B3313 you have. You only need to do this once for each version.
 
 ### 2. Join a session
 
-1. Copy the invite the host sent you.
+1. Copy the invite that whoever runs the server sent you.
 2. On **Play**, select **Paste invite**, then **Join**.
 
 The panel starts the game and connects you. If your game is a different version from the
@@ -197,7 +197,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/mod <player>` | Host | Makes a player a moderator |
 | `/unmod <player>` | Host | Makes a moderator an ordinary player again |
 | `/host <player>` | Host | Hands the host role to another player |
-| `/end` | Host | Ends the session for everyone and stops the server |
+| `/end` | Host | Ends the session for everyone and stops the server (one run as a Linux service starts a fresh session) |
 
 A `<player>` can be a name or a number from `/list`.
 

@@ -7,10 +7,6 @@ use b3313_server::console::{self, HELP};
 use b3313_server::{Command, Event, Kind};
 use std::io::{BufRead as _, IsTerminal as _};
 
-/// What the server says of itself beyond the commands, after `help`.
-const MORE_HELP: &str = "Ctrl+C, or a service manager's stop, ends the session for everyone \
-                         and stops the server; SIGHUP restarts it as restart does.";
-
 /// The names players are listed under, for naming them in commands. Kept from what the session
 /// reports, as the panel keeps its players' table.
 #[derive(Default)]
@@ -59,7 +55,8 @@ pub fn read(shared: &Shared) {
         let command = match numbered.and_then(|line| Command::parse(&line)) {
             Ok(command) => command,
             Err(message) if message == HELP => {
-                lock(&shared.out).note(Kind::Report, &format!("{HELP}\n{MORE_HELP}"));
+                let help = format!("{HELP}\n{}", crate::signals::HOW_TO_STOP);
+                lock(&shared.out).note(Kind::Report, &help);
                 continue;
             }
             Err(message) => {

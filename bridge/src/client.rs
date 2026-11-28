@@ -33,7 +33,7 @@ const PINGS_IN_FLIGHT: usize = 8;
 /// up to the 15.6 ms system timer, which turned a 33 ms wait into 47.
 const POLL_STEP: Duration = Duration::from_millis(1);
 /// The server sends a snapshot every tick, so this much silence means it is gone.
-pub const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The game slot that shows player `other`, as seen by player `me`, who has no slot of their own.
 ///
@@ -141,10 +141,9 @@ pub fn clear_all<M: ProcessMemory>(
     Ok(())
 }
 
-/// Every other player's state at one server tick.
+/// Every other player's state at one server tick, the newest that arrived.
 #[derive(Debug)]
 pub struct Snapshot {
-    pub tick: u32,
     pub arrived: Instant,
     /// Everyone else in the session, one bit each; players elsewhere get no state every tick.
     pub present: u16,
@@ -268,6 +267,28 @@ impl std::error::Error for WrongServer {}
 #[must_use]
 pub fn wrong_server(error: &io::Error) -> Option<WrongServer> {
     error.get_ref()?.downcast_ref().copied()
+}
+
+/// Why a join was refused by the server: the session's password was wrong. Its own type, as
+/// other refusals share its kind, `PermissionDenied`: on Linux, the emulator's memory that the
+/// system will not let the bridge read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrongPassword;
+
+impl fmt::Display for WrongPassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the session password is wrong")
+    }
+}
+
+impl std::error::Error for WrongPassword {}
+
+/// Whether `error` is the server refusing the session's password.
+#[must_use]
+pub fn is_wrong_password(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<WrongPassword>)
 }
 
 /// What a player is told whose game is the version of B3313 numbered `own`, on being refused
@@ -429,7 +450,7 @@ impl Connection {
                 Ok(Packet::Rejected(RejectReason::WrongPassword)) => {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
-                        "the session password is wrong",
+                        WrongPassword,
                     ));
                 }
                 // A server of another version rejects in its own version's packets, which do
@@ -623,7 +644,8 @@ impl Connection {
         }
     }
 
-    /// Offers this game's world to the session, which adopts it if this player is the owner.
+    /// Offers this game's world to the session, which adopts it if this player is the world
+    /// owner, the player longest in the session.
     ///
     /// # Errors
     /// Fails if the socket fails.
@@ -657,7 +679,8 @@ impl Connection {
         self.meter.report_if_due(now)
     }
 
-    /// Waits until `until` and returns what arrived: the newest snapshot and the session's world.
+    /// Waits until `until` and returns what arrived (`Received`): the newest snapshot, the
+    /// world, and what else the server sent.
     ///
     /// It checks the socket every `POLL_STEP` while waiting, so each Pong is timed within that of
     /// its arrival. When `until` has passed, it still takes what is already waiting.
@@ -719,7 +742,6 @@ impl Connection {
             } => {
                 if self.meter.arrived(tick, arrived) {
                     received.snapshot = Some(Snapshot {
-                        tick,
                         arrived,
                         present,
                         players,

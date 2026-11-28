@@ -153,9 +153,9 @@ pub fn describe_wrong_rom(found: Option<u32>) -> String {
         Some(version) => format!(
             "The game running is built for another version of this program (its mailbox is \
              version {version}, and this one's is {}), so the session cannot be shown in it. \
-             Set the game up again on the panel's Play page, or start the ROM this version \
-             of the panel built.",
-            crate::mailbox::VERSION
+             {} Or start the ROM this version built.",
+            crate::mailbox::VERSION,
+            crate::join::SET_UP
         ),
         None => "The game running is not the multiplayer ROM, so the session cannot be shown \
                  in it. Start the multiplayer ROM."
@@ -219,6 +219,27 @@ impl End {
             Self::Refused(error) => format!("Could not join the session again: {error}."),
             Self::NetworkFailing(error) => format!("The connection kept failing: {error}."),
         }
+    }
+
+    /// Whether the player chose this ending or expects it, so that it is no failure: leaving,
+    /// closing the game, or the session ended for everyone.
+    #[must_use]
+    pub const fn is_expected(&self) -> bool {
+        matches!(
+            self,
+            Self::Left | Self::GameClosed(_) | Self::Removed(RemoveReason::Ended)
+        )
+    }
+
+    /// Whether `headline` is one of an ending `is_expected` takes, for what reports only that.
+    #[must_use]
+    pub fn is_expected_headline(headline: &str) -> bool {
+        let expected = [
+            Self::Left,
+            Self::GameClosed(io::Error::other("")),
+            Self::Removed(RemoveReason::Ended),
+        ];
+        expected.iter().any(|end| end.headline() == headline)
     }
 
     /// What the system said when the game could no longer be reached, for whoever wants to
@@ -793,7 +814,8 @@ impl Session {
                 self.progress.send(mailbox, connection, now)?;
             }
         }
-        // Until the session has a world, offer one; the server keeps the owner's. This game's
+        // Until the session has a world, offer one; the server keeps the world owner's, the
+        // player longest in the session. This game's
         // own, or, joining again, the one the session had.
         let offer_due = self
             .last_offer

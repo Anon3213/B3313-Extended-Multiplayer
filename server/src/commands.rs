@@ -125,8 +125,10 @@ static WORDS: [Word; 10] = [
         rule: ANYONE,
         form: Form::Text(ChatCommand::Name),
     },
+    // Not "stop", which a player's own bridge takes for stopping a /warp, /goto or /follow:
+    // typed at the console, it would end the session for everyone instead.
     Word {
-        names: &["end", "stop"],
+        names: &["end"],
         rule: only(May::Host, "Only the host can end the session."),
         form: Form::Alone {
             chat: || ChatCommand::End,
@@ -199,7 +201,8 @@ mod tests {
     #[test]
     fn a_commands_other_words_mean_the_same() {
         assert_eq!(read("/colour red"), read("/color red"));
-        assert_eq!(read("/stop"), read("/end"));
+        // `/stop` is the bridge's own, which stops travel; the server knows no such command.
+        assert!(read("/stop").is_err());
         let color = read("/color  Dark Green ").map(|(command, _)| command);
         assert_eq!(color, Ok(ChatCommand::Color("Dark Green".to_owned())));
     }
@@ -250,7 +253,7 @@ mod tests {
     #[test]
     fn the_console_has_the_chats_words_but_for_help_and_color() {
         assert_eq!(Command::parse("list"), Ok(Command::List));
-        assert_eq!(Command::parse("stop"), Ok(Command::End));
+        assert!(Command::parse("stop").is_err());
         // Its own help answers these, as anything it does not know.
         for line in ["help", "color red", "list 3", "kick", "kick 1 2"] {
             assert_eq!(

@@ -140,7 +140,7 @@ fn obey(
         Command::Unban(ip) => Some(if gate.unban(ip) {
             Event::Unbanned(ip)
         } else {
-            Event::CommandFailed(format!("{ip} is not banned"))
+            Event::CommandFailed(format!("{ip} is not banned."))
         }),
         // The session reports a change of role, and what the server's owner says, itself.
         Command::Mod(player) => session
@@ -165,7 +165,7 @@ fn obey(
 }
 
 fn no_player(player: PlayerId) -> Event {
-    Event::CommandFailed(format!("there is no player {}", player.get()))
+    Event::CommandFailed(format!("There is no player {}.", player.get()))
 }
 
 /// Runs a session as `serve` does, also carrying out the console's commands as they arrive.

@@ -8,7 +8,8 @@ use crate::layout::{self, byte, len};
 
 /// Ends every text, and pads what is left of its field.
 pub const TEXT_END: u8 = byte::TEXT_END;
-/// A name's field in the mailbox: up to 16 characters and the end code.
+/// A name's field in the mailbox: up to `NAME_BYTES - 1` characters and the end code, room
+/// for the protocol's longest name and a number after it.
 pub const NAME_BYTES: usize = len::NAME_BYTES;
 /// A chat row's field in the mailbox: up to `ROW_BYTES - 1` characters and the end code.
 pub const ROW_BYTES: usize = len::CHAT_ROW_BYTES;

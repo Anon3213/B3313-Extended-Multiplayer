@@ -32,10 +32,6 @@ pub enum Notice {
     Ended,
 }
 
-/// The name of the file the panel keeps its server's key in, in its folder, when the server's
-/// settings name no other.
-const KEY_FILE: &str = "server.key";
-
 /// The key a server hosted here is known by: kept in the file its settings name, or else in
 /// `folder`, the panel's own (`files::folder`), and made there the first time. None where there
 /// is no such folder: the server then has a key for one run, and its invites stop working when
@@ -44,7 +40,7 @@ const KEY_FILE: &str = "server.key";
 /// # Errors
 /// Fails, with a message for the user, if the file cannot be read or made, or is not a key.
 pub fn server_key(config: &Config, folder: Option<&Path>) -> Result<Option<ServerKey>, String> {
-    let ours = folder.map(|folder| folder.join(KEY_FILE));
+    let ours = folder.map(|folder| folder.join(b3313_server::key_file::DEFAULT_NAME));
     let Some(path) = config.key_file.clone().or(ours) else {
         return Ok(None);
     };
@@ -192,7 +188,8 @@ struct FailedOnPanic<'a>(&'a Sender<Notice>);
 impl Drop for FailedOnPanic<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            let message = "the server stopped for a fault in the panel; a crash report was written";
+            // The panel writes a crash report and says so itself; `b3313-bridge` has none.
+            let message = "the server stopped for a fault in this program";
             let _ = self.0.send(Notice::Failed(message.to_owned()));
         }
     }

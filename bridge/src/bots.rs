@@ -4,10 +4,12 @@
 //! and how what it sent Mario to do went. `BOTS.md` is the guide for whoever writes one.
 //!
 //! The bridge takes one bot at a time, and only when the player asked it to (`Options::bot_port`):
-//! the port is opened for this PC alone, and a connection whose first line is not a `hello`
-//! is closed, so a web page that has a browser send something to the port does nothing. Any
-//! program on the PC can reach the game's memory as the bridge does, so the port gives it
-//! nothing it could not take.
+//! the port is opened for this PC alone, a connection is closed at a line before its `hello`
+//! that is no request the bridge can read, and every request before the `hello` is refused, so
+//! a web page that has a browser send something to the port does nothing. The player's own
+//! programs can reach the game's memory as the bridge does, so the port gives them nothing they
+//! could not take; another user of the same PC could not, and the port is for the player alone
+//! only as far as the PC keeps its users apart.
 //!
 //! What a bot can do is what a player can: see their own game, hold its controller (through
 //! the mailbox's `padIn`, which the game reads in place of the controller), chat, and send Mario
@@ -32,8 +34,8 @@ pub const API_VERSION: u8 = 1;
 const LINE_MOST: usize = 64 * 1024;
 const OUTBOX_MOST: usize = 4 * 1024 * 1024;
 /// How often a bot may be sent the state it watches, at most: as often as the session looks
-/// at the game for a bot that only watches (`assist`).
-const WATCH_FASTEST: Duration = Duration::from_millis(100);
+/// at the game for a bot that only watches.
+pub const WATCH_FASTEST: Duration = Duration::from_millis(100);
 /// The longest one press may hold the controller, in the game's frames: half a minute at the
 /// game's own speed, so a bot whose bridge is gone leaves no button held for long.
 pub const PAD_FRAMES_MOST: u16 = 900;

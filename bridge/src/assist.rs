@@ -17,8 +17,8 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 /// How often the game is looked at for a bot that asks nothing, and Mario is sent nowhere: for
-/// the news of who moved where, and the state it watches.
-const WATCH_EVERY: Duration = Duration::from_millis(100);
+/// the news of who moved where, and the state it watches, which it is sent no oftener.
+const WATCH_EVERY: Duration = bots::WATCH_FASTEST;
 
 /// What a session reports of its bot API, for the player to know.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,9 +288,10 @@ pub(crate) fn named(
             let whereabouts = Whereabouts::of(state);
             let in_level =
                 whereabouts.level > 0 && whereabouts.position.iter().all(|value| value.is_finite());
-            // The yaw is the second of the state's three angles, at 0x12 (`MpPlayerSlot`).
+            // The yaw is the second of the state's three angles (`MpPlayerSlot`'s `angle`).
+            let yaw_at = crate::layout::len::PLAYER_SLOT_ANGLE_OFFSET + 2;
             let yaw = state
-                .get(0x12..0x14)
+                .get(yaw_at..yaw_at + 2)
                 .and_then(|bytes| bytes.try_into().ok())
                 .map_or(0, i16::from_be_bytes);
             in_level.then(|| Other {

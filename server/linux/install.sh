@@ -6,6 +6,7 @@
 #   /etc/b3313-server/server.conf                        its settings
 #   /var/lib/b3313-server/                               its key and bans
 #   /etc/systemd/system/b3313-server.{service,socket}    the service and its console's pipe
+#   /usr/local/share/doc/b3313-server/                   its guide, notices and licenses
 #
 # DESTDIR=<folder> puts the files under that folder instead, and leaves out the system user,
 # the ownership and systemd, for packaging.

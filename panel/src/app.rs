@@ -137,8 +137,10 @@ pub(crate) const SHORTCUTS: [(&str, &str); 14] = [
     ),
 ];
 
-/// The address offered at first: this PC only. Others must be let in deliberately.
-const DEFAULT_ADDRESS: &str = "127.0.0.1:41313";
+/// The address offered at first, `b3313-server`'s too: this PC only. Others must be let in
+/// deliberately.
+static DEFAULT_ADDRESS: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| b3313_server::config::DEFAULT_LISTEN.to_string());
 /// How often the panel collects what the server reported.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// What every page calls settings that have no file yet, so they read as one state.
@@ -338,7 +340,7 @@ impl Panel {
             .listen_address
             .clone()
             .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned());
-        let address = cx.new(|cx| TextInput::new(cx, &listen, DEFAULT_ADDRESS));
+        let address = cx.new(|cx| TextInput::new(cx, &listen, &DEFAULT_ADDRESS));
         let ban_input = cx.new(|cx| TextInput::new(cx, "", "IP address, such as 203.0.113.7"));
         let say_input = cx.new(|cx| TextInput::new(cx, "", "Say something to everyone"));
         let log_search = cx.new(|cx| TextInput::new(cx, "", "Search the log"));

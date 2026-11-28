@@ -38,7 +38,7 @@ const RATE_LIMITED_MEANING: &str = "Packets the server dropped for coming faster
 const UPTIME_MEANING: &str = "How long the server has run since it last started.";
 const BANS_MEANING: &str = "IP addresses refused from joining; the Bans page lists them.";
 const FLAGS_MEANING: &str = "Times the server flagged a player for unusual movement or \
-                             impossible progress, among the log's entries.";
+                             progress faster than play allows, among the log's entries.";
 
 impl Panel {
     pub(super) fn render_overview(

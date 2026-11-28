@@ -24,8 +24,9 @@ pub enum Command {
     Status,
     /// Show the IP addresses banned.
     Bans,
-    /// Show the join code and the invite to give players. Carried out by the program that
-    /// runs the server, which knows where players reach it; `serve` ignores it.
+    /// Show who can join and the join code to give players: the panel shows its invites.
+    /// Carried out by the program that runs the server, which knows where players reach it;
+    /// `serve` ignores it.
     Invite,
     /// Remove a player; they may join again.
     Kick(PlayerId),
@@ -43,7 +44,8 @@ pub enum Command {
     Host(PlayerId),
     /// Say something to everyone in the chat, as the server.
     Say(Message),
-    /// End the session: every player is told it has ended, and the server stops.
+    /// End the session: every player is told it has ended, and the server stops, unless a
+    /// service manager starts it again, as the Linux service does.
     End,
     /// Stop the server to start it again: every player's bridge is told to join again by
     /// itself. Whoever sends it starts the server again, with its settings read anew: the
@@ -174,7 +176,6 @@ mod tests {
         assert!(Command::parse(&fits).is_ok());
         assert!(Command::parse(&format!("{fits}a")).is_err());
         assert_eq!(Command::parse("end"), Ok(Command::End));
-        assert_eq!(Command::parse("stop"), Ok(Command::End));
     }
 
     #[test]

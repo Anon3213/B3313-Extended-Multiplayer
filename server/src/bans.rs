@@ -74,7 +74,10 @@ impl BanList {
         let mut bans = read_ban_file(&path)?;
         let kept = bans.len();
         for ip in unkept {
-            if !bans.contains(ip) {
+            // In one form, as `update` and the gate compare them: an IPv4 address written as
+            // IPv6 (`::ffff:a.b.c.d`) is the same address.
+            let canonical = ip.to_canonical();
+            if !bans.iter().any(|banned| banned.to_canonical() == canonical) {
                 bans.push(*ip);
             }
         }

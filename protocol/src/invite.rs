@@ -1,5 +1,5 @@
-//! The invite a server's owner gives players, and reading one back: what the panel copies and
-//! `b3313-server` prints, and what a player's panel or `b3313-bridge` is given.
+//! The invite a server's owner gives players, and reading one back: what the panel copies, and
+//! what a player's panel or `b3313-bridge` is given. `b3313-server` prints the join code alone.
 
 use std::fmt::Write as _;
 

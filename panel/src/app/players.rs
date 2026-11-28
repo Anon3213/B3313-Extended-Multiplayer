@@ -73,7 +73,7 @@ const ACTIVITY: usize = 100;
 const LOSS_MEANING: &str = "Their updates lost on the way to the server, in the last report.";
 const GAP_MEANING: &str = "The longest wait between their updates in the last report, which is what makes them \
      stutter for others.";
-const FLAGS_MEANING: &str = "Times the server flagged unusual movement or impossible progress since they joined. \
+const FLAGS_MEANING: &str = "Times the server flagged unusual movement or progress faster than play allows since they joined. \
      Possible cheating, worth a look, but not proof.";
 const WORLD_MEANING: &str =
     "Their game gave the session its world: the shared state everyone else's games follow.";

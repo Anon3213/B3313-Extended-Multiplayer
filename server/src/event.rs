@@ -14,7 +14,7 @@ use std::time::Duration;
 pub enum HitRejection {
     /// The target is the attacker, or nobody is in that slot.
     NoSuchTarget,
-    /// One of the two has sent no state yet.
+    /// One of the two has sent no state yet, or is away, as at a menu.
     NotPlaying,
     /// The target's game is paused, at a menu or between two areas: no state came from it
     /// lately.
@@ -76,8 +76,8 @@ pub struct Status {
     pub running_for: Duration,
     /// The host, by number and name, if anyone is.
     pub host: Option<(PlayerId, String)>,
-    /// The version of B3313 the session plays, once anyone has joined, as
-    /// `b3313_protocol::game` numbers them.
+    /// The version of B3313 the session plays, as `b3313_protocol::game` numbers them: that of
+    /// the players in it, and none while nobody whose game is known is.
     pub game: Option<u8>,
     /// Whether the session's world has been set, by the first player whose game gave it.
     pub has_world: bool,
@@ -130,8 +130,9 @@ pub enum Event {
     Flagged(PlayerId, Verdict),
     /// A player got this much progress, such as stars, which every game now adds to its save.
     ProgressAdded(PlayerId, u32),
-    /// A player reported this much new progress at once, more than anyone could have got; the
-    /// session did not take it.
+    /// A player reported this much new progress while their allowance had nothing left: faster
+    /// than play gets it. The session takes it as the allowance comes back, as the bridge
+    /// reports it again.
     ProgressRefused(PlayerId, u32),
     /// A player reported collecting coins faster than play allows; those did not count for
     /// everyone. Logged at most every two seconds per player.
@@ -256,6 +257,13 @@ impl fmt::Display for Event {
 }
 
 impl Event {
+    /// Whether this is one of the reports made every few seconds, of links, movement and the
+    /// server's ticks, which a log leaves out unless asked for them.
+    #[must_use]
+    pub const fn is_routine(&self) -> bool {
+        matches!(self, Self::Link(..) | Self::Movement(..) | Self::Ticks(_))
+    }
+
     /// Writes the line for something a player asked or reported that the session refused; a
     /// part of `Display`, which is long enough without these.
     fn fmt_refusal(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -269,8 +277,8 @@ impl Event {
             ),
             Self::ProgressRefused(player, count) => write!(
                 f,
-                "FLAG: player {} reported {count} new progress at once, more than play allows; \
-                 refused. `ban {}` removes them",
+                "FLAG: player {} reported {count} new progress faster than play allows; it is \
+                 taken only as their allowance comes back. `ban {}` removes them",
                 player.get(),
                 player.get()
             ),

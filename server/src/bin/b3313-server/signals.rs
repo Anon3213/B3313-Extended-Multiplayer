@@ -12,6 +12,14 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 /// again, as `restart` does.
 pub static RELOAD: AtomicBool = AtomicBool::new(false);
 
+/// What stops or restarts the server from outside it on this system, as its help says.
+#[cfg(unix)]
+pub const HOW_TO_STOP: &str = "Ctrl+C, or SIGTERM as a service manager's stop sends, ends the \
+                               session for everyone and stops the server;\nSIGHUP restarts it \
+                               with its settings read again, as restart does.";
+#[cfg(not(unix))]
+pub const HOW_TO_STOP: &str = "Ctrl+C ends the session for everyone and stops the server.";
+
 /// Has Ctrl+C and Ctrl+Break set `STOP`, where they would end the program at once.
 #[cfg(windows)]
 pub fn listen() {

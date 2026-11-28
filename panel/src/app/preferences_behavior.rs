@@ -455,7 +455,7 @@ impl Panel {
             self.preferences
                 .listen_address
                 .as_deref()
-                .unwrap_or(super::DEFAULT_ADDRESS),
+                .unwrap_or(&super::DEFAULT_ADDRESS),
         );
         let pages: Vec<AnyElement> = StartPage::ALL
             .into_iter()

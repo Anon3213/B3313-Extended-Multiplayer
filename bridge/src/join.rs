@@ -3,7 +3,7 @@
 //!
 //! The caller reads back what the session reports; neither side waits on the other.
 
-use crate::client::{WrongServer, resolve, wrong_server};
+use crate::client::{WrongServer, is_wrong_password, resolve, wrong_server};
 use crate::emulator::Install;
 use crate::game_setup::{self, Built, Game};
 use crate::session::{self, Event, Input, Options};
@@ -17,6 +17,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
+
+/// How a player sets the game up again, from either program that joins.
+pub const SET_UP: &str =
+    "Set the game up again: on the panel's Play page, or with b3313-bridge setup.";
 
 /// What the session's thread reports.
 #[derive(Debug)]
@@ -37,10 +41,11 @@ pub enum Notice {
     },
 }
 
-/// What happened to a session that the panel itself ended or never started, in the few
-/// words the sidebar has room for; `crate::session::End::headline` has the bridge's.
+/// What happened to a session that the panel or `b3313-bridge` itself ended or never started,
+/// in the few words the panel's sidebar has room for; `crate::session::End::headline` has the
+/// session's own.
 mod headline {
-    pub const PANEL_FAULT: &str = "Panel fault";
+    pub const PANEL_FAULT: &str = "Program fault";
     pub const DID_NOT_JOIN: &str = "Did not join";
     pub const WRONG_PASSWORD: &str = "Wrong password";
     pub const COULD_NOT_JOIN: &str = "Could not join";
@@ -163,9 +168,8 @@ struct EndedOnPanic<'a>(&'a Sender<Notice>);
 impl Drop for EndedOnPanic<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            let reason = "The session stopped for a fault in the panel; a crash report was \
-                          written."
-                .to_owned();
+            // The panel writes a crash report and says so itself; `b3313-bridge` has none.
+            let reason = "The session stopped for a fault in this program.".to_owned();
             let _ = self.0.send(Notice::Ended {
                 headline: headline::PANEL_FAULT,
                 reason,
@@ -210,7 +214,7 @@ fn not_joined(error: &io::Error) -> (&'static str, String, Option<String>) {
         let (reason, keys) = wrong_server_reason(&wrong);
         return (headline::DID_NOT_JOIN, reason, keys);
     }
-    let headline = if error.kind() == io::ErrorKind::PermissionDenied {
+    let headline = if is_wrong_password(error) {
         headline::WRONG_PASSWORD
     } else {
         headline::COULD_NOT_JOIN
@@ -293,8 +297,8 @@ pub fn read_server(server: &str) -> Result<(&str, Option<PublicKey>), String> {
 fn wrong_server_reason(wrong: &WrongServer) -> (String, Option<String>) {
     let reason = "Did not join: the server at this address is not the one you joined before \
                   or were invited to. This is usual when its owner set it up anew or moved it \
-                  to another PC: ask them for a new invite and paste it. To join what is there \
-                  now anyway, forget this server under Recent and join again."
+                  to another PC: ask them for a new invite or join code. To join what is there \
+                  now anyway, forget this server (the panel's Recent list) and join again."
         .to_owned();
     let keys = format!(
         "The server that answered has the key {}; the one expected was {}.",
@@ -338,24 +342,24 @@ fn current_rom(
         Ok(bytes) if built_here.is_none_or(|game| game.is_current(&bytes)) => Ok(bytes),
         outdated => {
             let Some((game, (sm64, patch))) = built_here.zip(sources) else {
-                return outdated.and(Err(
-                    "This panel is newer than its game. Set the game up again on the Play page."
-                        .to_owned(),
-                ));
+                return outdated.and(Err(format!(
+                    "This program is newer than its game. {SET_UP}"
+                )));
             };
             // The player chose no file just now, so what went wrong with one needs saying.
             let built = rebuild(sm64, patch).map_err(|error| {
                 format!(
-                    "This panel is newer than its game and could not build it again: {error} \
-                     Set the game up again on the Play page."
+                    "This program is newer than its game and could not build it again: {error} \
+                     {SET_UP}"
                 )
             })?;
             // The patch chosen may be another version's than the ROM joined with, and
             // building that one leaves this ROM as old as it was.
             if built.rom != rom {
                 return Err(format!(
-                    "This panel is newer than its game, B3313 {}, and the patch chosen on the \
-                     Play page is for B3313 {}. Choose the patch of the version you play there.",
+                    "This program is newer than its game, B3313 {}, and the patch chosen is for \
+                     B3313 {}. Choose the patch of the version you play, and set the game up \
+                     again.",
                     game.name, built.game.name
                 ));
             }
@@ -631,8 +635,15 @@ mod tests {
             assert!((1..=HEADLINE_MOST).contains(&length), "{headline}");
         }
         // A join that failed is told by what failed, where the panel can tell.
-        let wrong_password = io::Error::new(io::ErrorKind::PermissionDenied, "wrong");
+        let wrong_password = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            crate::client::WrongPassword,
+        );
         assert_eq!(not_joined(&wrong_password).0, headline::WRONG_PASSWORD);
+        // The same kind of error from the system, as Linux refusing the emulator's memory, is
+        // no wrong password.
+        let not_allowed = io::Error::new(io::ErrorKind::PermissionDenied, "ptrace_scope");
+        assert_eq!(not_joined(&not_allowed).0, headline::COULD_NOT_JOIN);
         let full = io::Error::other("the session is full");
         let (headline, reason, _) = not_joined(&full);
         assert_eq!(headline, headline::COULD_NOT_JOIN);

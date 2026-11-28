@@ -20,7 +20,15 @@ pub fn folder() -> Option<PathBuf> {
 #[cfg(not(windows))]
 #[must_use]
 pub fn folder() -> Option<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
+    Some(data_home()?.join("b3313-extended-multiplayer"))
+}
+
+/// The folder Linux keeps programs' data in: `$XDG_DATA_HOME`, or else `~/.local/share`, as
+/// the XDG base directory standard has it. None without either.
+#[cfg(not(windows))]
+#[must_use]
+pub fn data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
         .filter(|folder| !folder.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
@@ -29,8 +37,7 @@ pub fn folder() -> Option<PathBuf> {
                     .join(".local")
                     .join("share"),
             )
-        })?;
-    Some(data_home.join("b3313-extended-multiplayer"))
+        })
 }
 
 /// Writes `text` as the whole of the file at `path`, which keeps what it had until all of

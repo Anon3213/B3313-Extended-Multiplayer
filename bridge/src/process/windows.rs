@@ -1,6 +1,6 @@
 //! Another process's memory, through the Win32 API.
 
-use super::add_run;
+use super::{MAX_SCANNED_REGION, PAGE_SIZE, PAGES_PER_QUERY, add_run};
 use crate::ram::{ProcessMemory, Region};
 use std::ffi::c_void;
 use std::io;
@@ -34,12 +34,6 @@ const UNREADABLE_PROTECTIONS: u32 = PAGE_GUARD | PAGE_NOACCESS;
 const fn is_readable(protection: u32) -> bool {
     protection & READABLE_PROTECTIONS != 0 && protection & UNREADABLE_PROTECTIONS == 0
 }
-/// RDRAM is 8 MB, so regions this large only waste time and memory to scan.
-const MAX_SCANNED_REGION: usize = 1 << 31;
-/// The size of a page of memory, on every processor Windows runs on that this is built for.
-const PAGE_SIZE: usize = 4096;
-/// How many pages Windows is asked about at once: 64 MiB of them, in a list of 256 KiB.
-const PAGES_PER_QUERY: usize = 1 << 14;
 /// The flag, of those Windows gives for a page, that says the process has it in memory.
 const PAGE_IS_VALID: usize = 1;
 

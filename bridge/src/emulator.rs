@@ -313,8 +313,10 @@ fn typing_change(hotkeys: &[(&str, &str)]) -> Option<Change> {
             "These hotkeys of yours, on keys a line of chat is typed with, do nothing: {}.",
             named.join(", ")
         ),
-        why: "You type the chat in the game's window, and the emulator would act on those keys \
-              as you typed. Turn typing in the game off, under Preferences, to keep them.",
+        why: "The chat is typed, or the minimap shown and hidden, with keys in the game's \
+              window, and the emulator would act on those keys as you pressed them. Turn both \
+              off, under Preferences or with b3313-bridge's --chat-key off --map-key off, to \
+              keep them.",
         settings: hotkeys
             .iter()
             .map(|&(name, _)| (name.to_owned(), NO_KEY.to_owned()))
@@ -438,11 +440,9 @@ impl Install {
     #[cfg(target_os = "linux")]
     #[must_use]
     pub fn find() -> Option<Self> {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
-        let data_home = std::env::var_os("XDG_DATA_HOME")
-            .filter(|folder| !folder.is_empty())
-            .map_or_else(|| home.join(".local").join("share"), PathBuf::from);
-        Self::under(&data_home.join("parallel-launcher")).or_else(|| Self::in_flatpak(&home))
+        let packaged =
+            crate::files::data_home().and_then(|data| Self::under(&data.join("parallel-launcher")));
+        packaged.or_else(|| Self::in_flatpak(&PathBuf::from(std::env::var_os("HOME")?)))
     }
 
     /// Parallel Launcher from Flathub, if it is installed and has run a game once. The paths

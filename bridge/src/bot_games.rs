@@ -187,7 +187,7 @@ fn request(joined: &Request, number: u8, port: u16) -> Request {
         chat_on_hover: false,
         chat_size: ChatSize::Normal,
         minimap: true,
-        // Nobody types in a bot game; a bot that wants the map hidden sends `/map`.
+        // Nobody types in a bot game, and a bot's chat goes to the server, so its map shows.
         map_key: None,
         bot_port: Some(port),
         hosting: joined.hosting.as_ref().map(|hosting| Hosting {

@@ -69,7 +69,7 @@ struct Player {
     /// The version of B3313 this player's game is, as `b3313_protocol::game` numbers them, or
     /// 0 if their bridge did not know.
     game: u8,
-    /// Order of joining; the lowest present is the session owner.
+    /// Order of joining; the lowest present is the world owner, whose world the session takes.
     joined: u64,
     /// When they joined, for `list`.
     joined_at: Instant,
@@ -149,7 +149,8 @@ impl Player {
 pub struct Session {
     players: [Option<Player>; SESSION_SIZE],
     joins: u64,
-    /// Fixed for the session once set, even if its owner leaves.
+    /// Kept once set, even when the world owner leaves, until a player of another version of
+    /// the game joins a session everyone has left (`admit`).
     world: Option<Box<WorldInputs>>,
     /// The version of B3313 the world and the progress are of: the last a player came with.
     kept_for_game: Option<u8>,
@@ -219,7 +220,8 @@ impl Session {
         PlayerId::new(u8::try_from(index).ok()?)
     }
 
-    /// The longest-present player, whose world the session adopts.
+    /// The world owner: the longest-present player, whose world the session adopts. Not the
+    /// server's owner, who runs it from outside the session.
     fn owner(&self) -> Option<usize> {
         self.players
             .iter()
@@ -779,7 +781,8 @@ impl Session {
                 .people
                 .host()
                 .map(|host| (host, self.people.name_of(host))),
-            game: self.kept_for_game,
+            // Of the players in it now: one everyone has left takes whichever game comes next.
+            game: self.game(),
             has_world: self.world.is_some(),
             ticks: self.last_ticks,
             traffic,

@@ -126,7 +126,7 @@ impl<K: Keys> Keyboard<K> {
 
     /// Has the next `poll` take nothing for a press: after a while in which the keys were
     /// not looked at, as while joining a server again, a key pressed then was for something
-    /// else, and Windows still reports it as pressed since the last look.
+    /// else, and the system still reports it as pressed since the last look.
     pub fn look_afresh(&mut self) {
         self.watching = None;
         self.repeat = None;
@@ -623,7 +623,6 @@ mod system {
                 || keysyms.iter().any(|&keysym| keysym_char(keysym).is_some())
         }
 
-        /// Whether the window with the keyboard is the game's.
         /// Whether `window`, which has the keyboard, is the game's.
         fn is_games(&mut self, window: Window) -> bool {
             match self.last_window {

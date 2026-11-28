@@ -53,8 +53,8 @@ RetroArch's ParallelN64 core, as Parallel Launcher installs it.
 
 The bot opens a TCP connection to the port and sends requests, one JSON object a line, each
 ending in a newline. The bridge answers each request on a line of its own, and sends news
-between answers as things happen. The first line must be a `hello`; a connection that starts
-with anything else is closed.
+between answers as things happen. Start with a `hello`: every request before it is refused,
+and a connection is closed at a line before it that is not a request at all.
 
 Give a request an `"id"`, any number or text, and every answer to it carries the same value as
 `"re"`. A request that cannot be done is answered `{"type":"error","error":"...","re":...}`.

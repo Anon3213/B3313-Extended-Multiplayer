@@ -10,7 +10,7 @@ mod report;
 use args::{Flags, Mode, USAGE};
 use b3313_bridge::client::resolve;
 use b3313_bridge::player::PlayerSettings;
-use b3313_bridge::session::{self, End, Input, Options};
+use b3313_bridge::session::{self, Input, Options};
 use b3313_protocol::PROTOCOL_VERSION;
 use b3313_protocol::secure::split_join_code;
 use report::Reporter;
@@ -76,9 +76,6 @@ fn leave_on_ctrl_c() {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-fn leave_on_ctrl_c() {}
-
 /// Sends each line typed into the console to the chat, until the console closes.
 fn chat_from_console() -> Receiver<Input> {
     let (lines, says) = mpsc::channel();
@@ -135,15 +132,12 @@ fn attach(rom: PathBuf, pid: u32, server: String, flags: Flags) -> Result<(), Bo
     let says = chat_from_console();
     let mut reporter = Reporter::new(name, flags.reports);
     let end = session::run(&options, &STOP, &says, |event| reporter.event(&event))?;
-    match end {
-        // Closing the game is the usual way to finish.
-        End::GameClosed(_) | End::Left => {
-            println!("{}", end.describe());
-            Ok(())
-        }
-        End::ServerSilent | End::Removed(_) | End::Refused(_) | End::NetworkFailing(_) => {
-            Err(end.describe().into())
-        }
+    // Closing the game is the usual way to finish, as `play` judges too.
+    if end.is_expected() {
+        println!("{}", end.describe());
+        Ok(())
+    } else {
+        Err(end.describe().into())
     }
 }
 

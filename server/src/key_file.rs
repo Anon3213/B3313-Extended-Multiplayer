@@ -9,8 +9,9 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// The name of the key file kept beside a settings file that names no other.
-const DEFAULT_NAME: &str = "server.key";
+/// The name of the key file kept beside a settings file that names no other, or in the panel's
+/// folder for a server the panel or `b3313-bridge host` runs.
+pub const DEFAULT_NAME: &str = "server.key";
 
 const HEADER: &str = "# This server's key. Keep it to stay the same server to your players, \
 copy it to move the\n# server to another PC, and show it to nobody: whoever has it can pose \
