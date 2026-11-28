@@ -651,8 +651,8 @@ pub mod fake_router {
 mod tests {
     use super::fake_router::{self, Record};
     use super::{
-        Error, Gateway, ONLY_PERMANENT_LEASES, Url, element, elements, escape, header,
-        read_answer, soap_body, unescape,
+        Error, Gateway, ONLY_PERMANENT_LEASES, Url, element, elements, escape, header, read_answer,
+        soap_body, unescape,
     };
     use std::net::{Ipv4Addr, SocketAddrV4};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -693,7 +693,8 @@ mod tests {
             <service><serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType>\
             <controlURL>upnp/control?a=1&amp;b=2</controlURL></service></serviceList></device>\
             </root>";
-        let gateway = Gateway::from_description(&url("http://10.0.0.138:1900/igd.xml"), description);
+        let gateway =
+            Gateway::from_description(&url("http://10.0.0.138:1900/igd.xml"), description);
         assert_eq!(
             gateway.map(|gateway| (gateway.control, gateway.service)),
             Some((
@@ -720,9 +721,18 @@ mod tests {
     #[test]
     fn addresses_are_read_from_where_they_are_given() {
         let at = url("http://192.168.1.1:5000/desc/root.xml?x=1");
-        assert_eq!(at.join("/ctl/IP"), Some(url("http://192.168.1.1:5000/ctl/IP")));
-        assert_eq!(at.join("ctl"), Some(url("http://192.168.1.1:5000/desc/ctl")));
-        assert_eq!(at.join("http://10.0.0.1:80/c"), Some(url("http://10.0.0.1:80/c")));
+        assert_eq!(
+            at.join("/ctl/IP"),
+            Some(url("http://192.168.1.1:5000/ctl/IP"))
+        );
+        assert_eq!(
+            at.join("ctl"),
+            Some(url("http://192.168.1.1:5000/desc/ctl"))
+        );
+        assert_eq!(
+            at.join("http://10.0.0.1:80/c"),
+            Some(url("http://10.0.0.1:80/c"))
+        );
         assert_eq!(url("HTTP://10.0.0.1").path, "/");
         assert_eq!(Url::parse("https://10.0.0.1/"), None);
         assert_eq!(Url::parse("http:///x"), None);
@@ -740,7 +750,10 @@ mod tests {
             </u:Answer></s:Body></s:Envelope>";
         assert_eq!(element(xml, "NewExternalIPAddress"), Some("1.2.3.4"));
         let body = element(xml, "Body").unwrap_or_default();
-        assert!(body.starts_with("<u:Answer") && body.ends_with("</u:Answer>"), "{body}");
+        assert!(
+            body.starts_with("<u:Answer") && body.ends_with("</u:Answer>"),
+            "{body}"
+        );
         assert_eq!(elements(xml, "a").collect::<Vec<_>>(), ["1", "2"]);
         assert_eq!(element(xml, "empty"), None);
         assert_eq!(element(xml, "missing"), None);
@@ -756,7 +769,11 @@ mod tests {
 
     #[test]
     fn a_command_names_its_service_and_arguments_in_order() {
-        let body = soap_body("urn:x:1", "Do", &[("A", "1".to_owned()), ("B", "<&>".to_owned())]);
+        let body = soap_body(
+            "urn:x:1",
+            "Do",
+            &[("A", "1".to_owned()), ("B", "<&>".to_owned())],
+        );
         assert!(body.contains("<u:Do xmlns:u=\"urn:x:1\"><A>1</A><B>&lt;&amp;&gt;</B></u:Do>"));
     }
 
@@ -787,13 +804,20 @@ mod tests {
         let local = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 41313);
         gateway.add_port(41313, local, 7200, "B3313 & co")?;
         let open = |record: &Mutex<Record>| {
-            record.lock().unwrap_or_else(PoisonError::into_inner).open.clone()
+            record
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .open
+                .clone()
         };
         assert_eq!(open(&record), [(41313, "192.168.1.20:41313".to_owned())]);
         gateway.remove_port(41313)?;
         assert_eq!(open(&record), []);
 
-        record.lock().unwrap_or_else(PoisonError::into_inner).only_permanent = true;
+        record
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .only_permanent = true;
         match gateway.add_port(41313, local, 7200, "B3313") {
             Err(Error::Refused { code, description }) => {
                 assert_eq!(code, ONLY_PERMANENT_LEASES);

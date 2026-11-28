@@ -224,8 +224,14 @@ mod tests {
             unreachable!("no router found: {found:?}");
         };
         let public = gateway.external_ip();
-        assert!(public.as_ref().is_ok_and(|ip| !ip.is_unspecified()), "{public:?}");
-        println!("found {gateway:?}; its address is public: {}", public.is_ok_and(is_public));
+        assert!(
+            public.as_ref().is_ok_and(|ip| !ip.is_unspecified()),
+            "{public:?}"
+        );
+        println!(
+            "found {gateway:?}; its address is public: {}",
+            public.is_ok_and(is_public)
+        );
     }
 
     /// Asks this machine's own router, opening a port on it for a moment. Run by hand.
