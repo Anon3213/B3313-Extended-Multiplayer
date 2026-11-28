@@ -351,7 +351,7 @@ mod tests {
 
         assert_eq!(meter.report_if_due(start + REPORT_INTERVAL / 2), None);
         let report = meter.report_if_due(start + REPORT_INTERVAL);
-        let (sent, received) = report.map(|report| report.byte_rates()).unwrap_or_default();
+        let (sent, received) = report.map_or_default(|report| report.byte_rates());
         assert!((sent - 100.0).abs() < 1e-9, "sent {sent} B/s");
         assert!((received - 10.0).abs() < 1e-9, "received {received} B/s");
         let later = start + REPORT_INTERVAL * 2;

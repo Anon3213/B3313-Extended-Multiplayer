@@ -122,8 +122,7 @@ pub fn help(key: &str) -> String {
     SETTINGS
         .iter()
         .find(|setting| setting.key == key)
-        .map(|setting| setting.help.replace('\n', " "))
-        .unwrap_or_default()
+        .map_or_default(|setting| setting.help.replace('\n', " "))
 }
 
 type Values = BTreeMap<&'static str, String>;

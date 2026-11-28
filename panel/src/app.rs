@@ -500,8 +500,7 @@ impl Panel {
         let notices = self
             .running
             .as_ref()
-            .map(|running| running.host.drain())
-            .unwrap_or_default();
+            .map_or_default(|running| running.host.drain());
         let mut changed = !notices.is_empty();
         for notice in notices {
             self.handle(notice);

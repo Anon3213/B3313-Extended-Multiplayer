@@ -586,8 +586,7 @@ fn sentence(words: &str) -> String {
     let mut characters = words.chars();
     characters
         .next()
-        .map(|first| first.to_uppercase().chain(characters).collect())
-        .unwrap_or_default()
+        .map_or_default(|first| first.to_uppercase().chain(characters).collect())
 }
 
 /// Mario's travels: the order he is carrying out, if any.

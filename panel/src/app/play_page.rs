@@ -361,12 +361,7 @@ impl Panel {
     /// joined. Whether anything changed, to draw again.
     pub(super) fn poll_play(&mut self) -> bool {
         let mut changed = false;
-        let notices = self
-            .play
-            .bridge
-            .as_ref()
-            .map(Bridge::drain)
-            .unwrap_or_default();
+        let notices = self.play.bridge.as_ref().map_or_default(Bridge::drain);
         for notice in notices {
             changed = true;
             self.play_notice(notice);

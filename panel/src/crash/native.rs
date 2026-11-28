@@ -118,8 +118,7 @@ fn report_when_crashed() {
         let path = path.with_extension("dmp");
         write_minidump(&path, pointers, thread_id).map(|()| {
             path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
+                .map_or_default(|name| name.to_string_lossy().into_owned())
         })
     });
     STEP.store(DUMPED, Ordering::SeqCst);

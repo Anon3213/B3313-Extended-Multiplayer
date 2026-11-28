@@ -931,7 +931,7 @@ mod tests {
         assert_eq!(refused.get("re"), Some(&Value::Number(1.0)));
         assert_eq!(refused.get("type").and_then(Value::as_str), Some("error"));
 
-        let hello = asked.first().map(|one| one.ticket).unwrap_or_default();
+        let hello = asked.first().map_or_default(|one| one.ticket);
         let player = PlayerId::new(1).unwrap_or_else(|| unreachable!());
         bots.reply(hello, welcome(1, player, Some("Bot")));
         bots.flush();

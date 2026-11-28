@@ -203,16 +203,14 @@ fn save(
     let Some(path) = chosen.or_else(|| report_path(written.as_ref())) else {
         return;
     };
-    let opened_for = OPENED.get().map(Instant::elapsed).unwrap_or_default();
+    let opened_for = OPENED.get().map_or_default(Instant::elapsed);
     let adding = written.as_ref().is_some_and(|written| written.is_some());
     let text = if adding {
         report::another(what, opened_for, backtrace)
     } else {
         gather(what, backtrace, dump)
     };
-    let servers = try_lock(&STATE)
-        .map(|state| state.servers.clone())
-        .unwrap_or_default();
+    let servers = try_lock(&STATE).map_or_default(|state| state.servers.clone());
     let text = privacy::hide_servers(&text, servers.iter().map(String::as_str));
     let home = std::env::var("USERPROFILE").ok();
     let text = privacy::hide_in_text(&text, home.as_deref());
@@ -255,7 +253,7 @@ fn gather(what: &What, backtrace: Option<&str>, dump: Option<Result<&str, &str>>
     Report {
         what,
         when: system::local_now(),
-        opened_for: OPENED.get().map(Instant::elapsed).unwrap_or_default(),
+        opened_for: OPENED.get().map_or_default(Instant::elapsed),
         build: &build,
         windows: windows.as_deref(),
         memory: system::memory(),

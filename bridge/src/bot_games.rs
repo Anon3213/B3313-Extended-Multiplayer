@@ -94,7 +94,7 @@ impl BotGame {
 
     /// Takes in what its session reported; whether anything changed.
     pub fn poll(&mut self) -> bool {
-        let notices = self.bridge.as_ref().map(Bridge::drain).unwrap_or_default();
+        let notices = self.bridge.as_ref().map_or_default(Bridge::drain);
         let changed = !notices.is_empty();
         for notice in notices {
             self.take(notice);

@@ -860,8 +860,7 @@ pub fn dismiss_tooltips(cx: &mut App) {
     // an open one keeps showing what it said until the mouse moves.
     let open = cx
         .try_global::<OpenTooltips>()
-        .map(|open| open.0.clone())
-        .unwrap_or_default();
+        .map_or_default(|open| open.0.clone());
     for tooltip in open {
         let _ = tooltip.update(cx, |_, cx| cx.notify());
     }

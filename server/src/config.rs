@@ -365,13 +365,11 @@ impl Config {
             "ban_file" => self
                 .ban_file
                 .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|path| path.display().to_string()),
             "key_file" => self
                 .key_file
                 .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|path| path.display().to_string()),
             "listen" => self.standalone.listen.to_string(),
             "invite_address" => self.standalone.invite_address.clone(),
             "open_port" => yes_no(self.standalone.open_port).to_owned(),
@@ -379,8 +377,7 @@ impl Config {
                 .standalone
                 .log_file
                 .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default(),
+                .map_or_default(|path| path.display().to_string()),
             "reports" => yes_no(self.standalone.reports).to_owned(),
             _ => return None,
         })
@@ -565,7 +562,7 @@ mod tests {
         ] {
             let error = Config::parse(text).err();
             assert_eq!(error.as_ref().map(|e| e.line), Some(line), "{text}");
-            let message = error.map(|e| e.message).unwrap_or_default();
+            let message = error.map_or_default(|e| e.message);
             assert!(message.contains(fragment), "{text}: {message}");
         }
     }
