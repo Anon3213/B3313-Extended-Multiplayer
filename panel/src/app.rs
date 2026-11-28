@@ -143,6 +143,8 @@ static DEFAULT_ADDRESS: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| b3313_server::config::DEFAULT_LISTEN.to_string());
 /// How often the panel collects what the server reported.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// How long typing in a field the preferences keep must pause before they are saved.
+const SAVE_TYPING_AFTER: Duration = Duration::from_millis(500);
 /// What every page calls settings that have no file yet, so they read as one state.
 const NOT_SAVED: &str = "Not saved to a file";
 
@@ -491,7 +493,18 @@ impl Panel {
             if *event == InputEvent::Changed {
                 let name = input.read(cx).text().trim().to_owned();
                 this.preferences.invite_name = (!name.is_empty()).then_some(name);
-                this.save_preferences();
+                // Saved once typing pauses, not a file written for every letter; closing the
+                // panel saves it too.
+                let typed = this.preferences.invite_name.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SAVE_TYPING_AFTER).await;
+                    let _ = this.update(cx, |this, _| {
+                        if this.preferences.invite_name == typed {
+                            this.save_preferences();
+                        }
+                    });
+                })
+                .detach();
                 cx.notify();
             }
         }));
