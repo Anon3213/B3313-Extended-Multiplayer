@@ -286,14 +286,13 @@ haven't been tried include:
 
 - **Playing with more than two people,** except with simulated players.
 - **Most of the game, by people.** Two linked games that play themselves have been taken
-  through every level of the Unabandoned A2 Anniversary Edition and of 1.0.2 hotfix 3, an area
-  at a time, to see that neither stops and that each shows the other. That is not play.
-  B3313 has traps of its own that stop the game on purpose, such as a 1-up in level 7: those
-  stop it in a session as they do alone.
-- **The 1.0.2 version with Unabandoned tweaks,** beyond a little. The 1.0.2 versions were
-  added later, and their engine's source code isn't public. In level 4, area 4 of 1.0.2, a
-  player standing where the area is entered gets pushed into a warp when the next player
-  arrives.
+  through every level of all three versions, an area at a time, to see that neither stops
+  and that each shows the other. That is not play. B3313 has traps of its own that stop the
+  game on purpose, such as a 1-up in level 7: those stop it in a session as they do alone.
+  Some of its areas also send Mario on to another level as soon as he arrives, in a session
+  as alone.
+- **The 1.0.2 versions,** by people, beyond a little. They were added later, and their
+  engine's source code isn't public.
 - **Opening the port automatically over the internet.** Only a router that refuses has been
   tested. Forwarding the port by hand is the fallback (see [HOSTING.md](HOSTING.md)).
 - **Non-US keyboards,** and the AltGr key, for typing in the game's chat.
