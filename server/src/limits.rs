@@ -12,7 +12,7 @@
 //! that one machine sending from a thousand ports cannot fill it and keep every newcomer out.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 /// Addresses tracked at once. Sixteen players need sixteen; the rest is room for strangers.
@@ -105,13 +105,27 @@ const COOKIE_HELLOS_PER_SECOND: u32 = 20;
 /// four times a second for ten seconds is still answered all but surely.
 pub(crate) const STRANGERS_PER_SECOND: u32 = 4000;
 
+/// The one who holds address `ip`, as far as an address tells: the address itself, or for
+/// IPv6 its network of 64 bits, all of which one machine is commonly given and can send from.
+/// Counted by the single address, one such machine would be as many senders as it liked.
+#[must_use]
+pub fn holder_of(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(address) => {
+            let [a, b, c, d, ..] = address.segments();
+            IpAddr::V6(Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+        }
+        v4 @ IpAddr::V4(_) => v4,
+    }
+}
+
 /// The allowances of one kind of sender, each address with a bucket of its own.
 #[derive(Debug)]
 struct Allowances {
     rate: f64,
     burst: f64,
     addresses: HashMap<SocketAddr, Bucket>,
-    /// How many of `addresses` each IP address has.
+    /// How many of `addresses` each holder of addresses has (`holder_of`).
     per_ip: HashMap<IpAddr, usize>,
 }
 
@@ -144,13 +158,19 @@ impl Limits {
 
     /// Reports whether a packet that proved it is the player's at `from` may be handled.
     pub fn allow_packet(&mut self, from: SocketAddr, now: Instant) -> bool {
-        self.players.allow(from, now)
+        self.players.allow(from, now).unwrap_or(false)
     }
 
     /// Reports whether a Hello from `from`, which returned the cookie given to that address, may
-    /// be handled.
+    /// be handled. With no room left for a bucket of its own, it draws on what strangers share
+    /// instead of being dropped: addresses that do receive, a few dozen of them, could
+    /// otherwise keep the table full and every newcomer out. The address is known to be the
+    /// sender's by then, and the handshake's cost is behind the join allowance all the same.
     pub fn allow_cookie_hello(&mut self, from: SocketAddr, now: Instant) -> bool {
-        self.cookie_hellos.allow(from, now)
+        match self.cookie_hellos.allow(from, now) {
+            Some(allowed) => allowed,
+            None => self.allow_stranger(now),
+        }
     }
 
     /// Reports whether a packet that proved nothing, from wherever it says, may be handled.
@@ -189,23 +209,25 @@ impl Allowances {
         }
     }
 
-    /// Reports whether a packet from `from` may be handled.
-    fn allow(&mut self, from: SocketAddr, now: Instant) -> bool {
+    /// Reports whether a packet from `from` may be handled, or None if there is no room left to
+    /// keep a bucket for that address, in the table or in its holder's share of it.
+    fn allow(&mut self, from: SocketAddr, now: Instant) -> Option<bool> {
         if !self.addresses.contains_key(&from) {
             // Not swept here, where a flood from made-up addresses would have every one of
             // its packets look through the whole table: the server forgets the idle ones at
             // each tick.
-            let of_ip = self.per_ip.get(&from.ip()).copied().unwrap_or(0);
+            let holder = holder_of(from.ip());
+            let of_ip = self.per_ip.get(&holder).copied().unwrap_or(0);
             if self.addresses.len() >= MAX_TRACKED || of_ip >= MAX_TRACKED_PER_IP {
-                return false;
+                return None;
             }
             self.addresses.insert(from, Bucket::full(self.burst, now));
-            self.per_ip.insert(from.ip(), of_ip + 1);
+            self.per_ip.insert(holder, of_ip + 1);
         }
         let (rate, burst) = (self.rate, self.burst);
         self.addresses
             .get_mut(&from)
-            .is_some_and(|bucket| bucket.take(1.0, rate, burst, now))
+            .map(|bucket| bucket.take(1.0, rate, burst, now))
     }
 
     /// Forgets addresses unheard for a while.
@@ -213,7 +235,7 @@ impl Allowances {
         let per_ip = &mut self.per_ip;
         self.addresses.retain(|address, bucket| {
             let kept = now.saturating_duration_since(bucket.last()) < IDLE_EXPIRY;
-            if !kept && let Some(of_ip) = per_ip.get_mut(&address.ip()) {
+            if !kept && let Some(of_ip) = per_ip.get_mut(&holder_of(address.ip())) {
                 *of_ip = of_ip.saturating_sub(1);
             }
             kept
@@ -225,7 +247,7 @@ impl Allowances {
 #[cfg(test)]
 mod tests {
     use super::{IDLE_EXPIRY, Limits, MAX_TRACKED, MAX_TRACKED_PER_IP, STRANGERS_PER_SECOND};
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::time::{Duration, Instant};
 
     /// The `number`th of many machines, each sending from one port.
@@ -309,5 +331,37 @@ mod tests {
 
         limits.forget_idle(now + IDLE_EXPIRY);
         assert!(limits.allow_packet(address(1), now + IDLE_EXPIRY));
+    }
+
+    /// Addresses that do receive, and so have their cookies, can fill the table of them: a
+    /// newcomer's Hello with its cookie must still be heard.
+    #[test]
+    fn a_full_table_of_cookie_hellos_does_not_keep_a_newcomer_out() {
+        let now = Instant::now();
+        let mut limits = Limits::new(100, 5, now);
+        for number in 0..MAX_TRACKED {
+            assert!(limits.allow_cookie_hello(machine(number), now));
+        }
+        assert!(limits.allow_cookie_hello(address(1), now));
+        // From what strangers share, which a flood can use up: then, and only then, dropped.
+        while limits.allow_stranger(now) {}
+        assert!(!limits.allow_cookie_hello(address(2), now));
+    }
+
+    /// One machine is commonly given a whole IPv6 network of 64 bits to send from.
+    #[test]
+    fn the_addresses_of_one_ipv6_network_count_as_one_machines() {
+        let now = Instant::now();
+        let mut limits = Limits::new(100, 5, now);
+        let in_network = |network: u16, host: u16| {
+            let ip = Ipv6Addr::new(0x2001, 0xdb8, 0, network, 0, 0, 0, host);
+            SocketAddr::from((ip, 1000))
+        };
+        let allowed = (0..2000).filter(|&host| limits.allow_packet(in_network(1, host), now));
+        assert_eq!(allowed.count(), MAX_TRACKED_PER_IP);
+        assert!(
+            limits.allow_packet(in_network(2, 1), now),
+            "another network"
+        );
     }
 }

@@ -99,8 +99,10 @@ so the panel builds it again by itself the next time you play.
 - **The server holds up better against misuse:** packets sent under made-up addresses can no
   longer fill its table of newcomers and keep players from joining; a player cannot make it
   send everyone the player list many times a second by changing colors; coins, like other
-  progress, are allowed by address, so joining again gives no fresh allowance; and it keeps up
-  with a flood instead of resting between batches.
+  progress, are allowed by address, so joining again gives no fresh allowance; it keeps up
+  with a flood instead of resting between batches; and on IPv6 one machine's whole network
+  counts as one sender, for its share of the server's attention and for the lockout after
+  wrong passwords.
 - **`b3313-server`** no longer stops when its console can no longer be written to; closing
   its terminal on Linux ends the session properly, as Ctrl+C does, unless it was started under
   `nohup`; `restart` asks the router again after it refused, and no longer leaves a port open

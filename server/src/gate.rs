@@ -7,7 +7,7 @@
 
 use crate::Session;
 use crate::config::Config;
-use crate::limits::Limits;
+use crate::limits::{Limits, holder_of};
 use b3313_protocol::secure::{Channel, Key, Responder, Salt, SecureError, ServerKey, derive_key};
 use b3313_protocol::{DecodeError, Packet, RejectReason, is_unsealed_kind};
 use std::collections::{HashMap, HashSet};
@@ -193,7 +193,10 @@ impl Gate {
             let handshake = peer.accept.clone();
             return Some(Packet::Accept { handshake }.encode());
         }
-        if self.is_locked_out(from.ip(), now) {
+        // By who holds the address, which for IPv6 is a network: a guesser with one would
+        // otherwise guess from a new address of it each time and never be locked out.
+        let guesser = holder_of(from.ip());
+        if self.is_locked_out(guesser, now) {
             return None;
         }
         if !self.limits.allow_join(now) {
@@ -201,7 +204,7 @@ impl Gate {
             return None;
         }
         let Ok(responder) = Responder::accept(&self.key, &self.identity, handshake) else {
-            self.record_failure(from.ip(), now);
+            self.record_failure(guesser, now);
             return Some(Packet::Rejected(RejectReason::WrongPassword).encode());
         };
         // The game goes on to the session, which admits only those playing the same one.
@@ -486,6 +489,17 @@ mod tests {
         let locked = join(&mut gate, &mut session, client(9), "hunter2", start).err();
         assert_eq!(locked, Some(None));
         assert!(!session.is_player(client(9)));
+        // Nor is a guesser who changes address within the one IPv6 network it holds.
+        let of_network = |host: u16| {
+            let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, host);
+            SocketAddr::from((ip, 4000))
+        };
+        for host in 0..u16::try_from(MAX_FAILURES)? {
+            let refused = join(&mut gate, &mut session, of_network(host), "letmein", start).err();
+            assert_eq!(refused, Some(wrong.clone()));
+        }
+        let locked = join(&mut gate, &mut session, of_network(99), "hunter2", start).err();
+        assert_eq!(locked, Some(None));
         // Another machine is not kept out for those guesses.
         let elsewhere = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 9));
         let joined = join(&mut gate, &mut session, elsewhere, "hunter2", start);
