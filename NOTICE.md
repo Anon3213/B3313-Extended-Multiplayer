@@ -51,7 +51,8 @@ The programs link crates under the MIT, Apache-2.0, BSD, ISC, Zlib, CC0 and Unic
 and the Linux panel one crate, `option-ext`, under the Mozilla Public License 2.0, unchanged;
 `deny.toml` and `panel/deny.toml` hold the lists the build enforces, and a release carries each
 crate's license text in `THIRD-PARTY-LICENSES.txt` (see `scripts/release.py`), which also says
-where each crate's source is. The Linux servers downloaded on their own (`b3313-server-…`) are
+where each crate's source is, and the notice of Rust's standard library, which every program
+is linked with, under the MIT license. The Linux servers downloaded on their own (`b3313-server-…`) are
 linked statically with musl libc, under the MIT license, whose notice their
 `THIRD-PARTY-LICENSES.txt` carries too; the players' Linux download uses the system's own C
 library. The panel's icons are Lucide's, under the ISC license in `panel/assets/icons/LICENSE`,

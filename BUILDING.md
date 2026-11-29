@@ -139,7 +139,7 @@ uv run --no-sync python scripts/release.py
 It writes the players' download for the system it runs on, and its SHA-256, under `dist/`:
 the zip on Windows, and on Linux a `.tar.gz` with the panel's desktop entry, its icon and
 `panel/linux/install.sh`, which adds them to a player's desktop. Pushing a tag `v<version>`
-has GitHub build both, the Linux one on the oldest Ubuntu it has so that it runs on older
+has GitHub run the checks on that commit and then, only if they pass, build both, the Linux one on the oldest Ubuntu it has so that it runs on older
 distributions too, and the Linux servers, for x64 and ARM64, and attach them to a draft
 release, whose text is that version's part of the changelog. The Linux servers are linked
 statically with musl, by Rust's own linker, so they run on any distribution; each carries

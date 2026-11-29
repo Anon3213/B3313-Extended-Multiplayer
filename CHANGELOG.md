@@ -67,6 +67,9 @@ so the panel builds it again by itself the next time you play.
   address, and `B3313_CHAT_HOVER=off` and `B3313_MINIMAP=on` now override the panel's setting.
 - Joining again with a mistyped password no longer makes a new save backup each time, which
   pushed out the older ones.
+- **`/warp` no longer stops the game in areas whose painting's way in has nothing behind
+  it,** such as areas 6 and 11 of level 6 on the A2 Anniversary Edition: the bridge now knows,
+  before it warps, which of an area's ways in Mario can arrive by, and takes one of those.
 - **Joining again works where it did not:** on Linux, a server gone for a moment ended the
   session at once instead of being waited for; and over a slow connection, such as a
   satellite's, a game that had joined could never join again, as each try was given a second.
@@ -112,6 +115,8 @@ so the panel builds it again by itself the next time you play.
 - **Crash reports** no longer show the name players reach your server by, the folder of its
   log file, or the name of a player who hit you, and say where the minidump is when a second
   failure follows a first.
+- A download's `THIRD-PARTY-LICENSES.txt` now carries the notice of Rust's standard library,
+  which every program is built with.
 - **`b3313-bridge play`** no longer sends a server's saved passwords to a server given with
   another key, and reads the panel's settings even if the file was saved in another encoding.
 

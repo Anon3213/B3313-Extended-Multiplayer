@@ -242,7 +242,47 @@ def third_party_licenses(
         ]
     for text, names in users.items():
         lines += ["", "=" * 78, "Applies to: " + ", ".join(names), "=" * 78, "", text]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + RUST_NOTICE
+
+
+# Every program is linked with Rust's standard library, which is no crate of a registry and so
+# is in no list `cargo metadata` gives. It is under the MIT license or the Apache License 2.0,
+# at the user's choice; this is the MIT license as the Rust project ships it (LICENSE-MIT).
+RUST_NOTICE = """
+==============================================================================
+Applies to: the Rust standard library, linked into every program
+==============================================================================
+
+Used under the MIT license, one of the two the Rust project offers it under.
+The notices of what the standard library is itself built from are in
+COPYRIGHT-library.html, which every release of Rust ships in share/doc/rust.
+
+Copyright (c) The Rust Project Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+"""
 
 
 # The Linux server is linked statically with musl, from Rust's toolchain, so that it runs on

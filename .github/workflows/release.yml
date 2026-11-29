@@ -14,7 +14,15 @@ permissions:
 # built with nothing that can change without a change here. The Rust toolchain is the one
 # rust-toolchain.toml names, which rustup, on every runner, installs.
 jobs:
+  # Everything the Check workflow runs, on the tagged commit itself: a tag pushed on a commit
+  # whose checks fail, or before they had run, makes no draft that looks ready to publish.
+  check:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check.yml
+
   windows:
+    needs: check
     runs-on: windows-latest
     steps:
       # Every checkout leaves out the token, which could write to the repository: the build
