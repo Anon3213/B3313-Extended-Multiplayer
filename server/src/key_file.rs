@@ -48,6 +48,9 @@ fn create(path: &Path) -> io::Result<ServerKey> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.new", std::process::id()));
     let temporary = PathBuf::from(temporary);
+    // One left by a run that was cut off, with this run's number where a container gives every
+    // run the same, must not stop this one.
+    let _ = std::fs::remove_file(&temporary);
     write_new(&temporary, |file| file.write_all(text.as_bytes()))?;
     // Fails if a file is there, which is never written over.
     let linked = std::fs::hard_link(&temporary, path);

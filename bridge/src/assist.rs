@@ -117,9 +117,11 @@ impl Assist {
             held.asked.clear();
         }
         held.asked.extend(asked);
-        let (asked, bot_left) = (held.asked, held.bot_left || bot_left);
+        // A bot that went while the game was not ready, whose leaving is still to be seen to:
+        // what is held since is the next bot's.
+        let (asked, left_before) = (held.asked, held.bot_left);
         let watching = self.bots.as_ref().is_some_and(Bots::has_bot);
-        let asked_nothing = !people.has_orders() && asked.is_empty() && !bot_left;
+        let asked_nothing = !people.has_orders() && asked.is_empty() && !bot_left && !left_before;
         let is_idle = asked_nothing && self.travel.doing().is_none();
         // A bot that only watches is told of moves soon enough at a tenth of a second.
         let is_look_due = watching
@@ -137,7 +139,10 @@ impl Assist {
         if !mailbox.is_ready()? {
             // As through a reset: kept for when the game is back, as the player's orders and
             // the chat are in `people`, and not lost.
-            self.hold(asked, bot_left);
+            // The last lines of a bot that went are for nobody: nothing came of them, and
+            // kept, they would be answered to the next bot.
+            let asked = if bot_left { Vec::new() } else { asked };
+            self.hold(asked, bot_left || left_before);
             return Ok(());
         }
         let orders = people.take_orders();
@@ -187,6 +192,11 @@ impl Assist {
                 Err(why) => why,
             };
             people.say_here(&said);
+        }
+        // Before what the next bot asked, so that its controller and its order are not taken
+        // for the gone one's.
+        if left_before {
+            self.bot_gone(&seen, mailbox, people, notices)?;
         }
         for one in asked {
             self.answer(one, &seen, mailbox, connection, people, notices)?;
@@ -615,6 +625,38 @@ mod tests {
                 "Mario goes nowhere for no bot"
             );
             assert_eq!(rig.assist.bots.as_ref().map(Bots::has_bot), Some(false));
+            Ok(())
+        })
+    }
+
+    /// A bot that connects again when the game is reset, as one written to do so will, asks
+    /// before the game is back; the bot before it went in the same reset.
+    #[test]
+    fn a_bot_gone_through_a_reset_takes_nothing_from_the_bot_after_it() -> io::Result<()> {
+        in_a_session(|rig| {
+            let port = rig.port()?;
+            let mut first = TcpStream::connect(port)?;
+            writeln!(first, r#"{{"type":"hello"}}"#)?;
+            writeln!(first, r#"{{"type":"pad","buttons":["A"],"frames":900}}"#)?;
+            assert!(rig.turn_until(|rig| Ok(rig.pad_frames()? == 900))?);
+
+            // The game is reset, and the first bot goes while it is not ready.
+            N64Ram::new(rig.process, 0).write(crate::layout::MAILBOX_ADDR, &[0; 4])?;
+            drop(first);
+            thread::sleep(Duration::from_millis(100));
+            rig.turn()?;
+            let mut second = TcpStream::connect(port)?;
+            writeln!(second, r#"{{"type":"hello"}}"#)?;
+            writeln!(second, r#"{{"type":"pad","buttons":["B"],"frames":600}}"#)?;
+            thread::sleep(Duration::from_millis(100));
+            rig.turn()?;
+            rig.turn()?;
+
+            make_ready(rig.process)?;
+            assert!(rig.turn_until(|rig| Ok(rig.pad_frames()? == 600))?);
+            rig.turn()?;
+            assert_eq!(rig.pad_frames()?, 600, "the second bot still holds B");
+            assert_eq!(rig.notices.last(), Some(&BotNotice::Connected));
             Ok(())
         })
     }

@@ -171,15 +171,15 @@ fn prepare_restart(shared: &Shared) -> Result<String, String> {
 /// Asks the router to open the server's port, if it is to be asked, on a thread of its own:
 /// a router may take a minute or so to answer, and the server is not kept waiting.
 fn ask_router(shared: &Shared, open_port: bool) {
-    let Some((local, request)) = lock(&shared.reaching).begin_asking(open_port) else {
+    let Some(local) = lock(&shared.reaching).begin_asking(open_port) else {
         return;
     };
     let shared = shared.clone();
     thread::spawn(move || {
         let answer = b3313_server::port_map::open(local);
         let mut reaching = lock(&shared.reaching);
-        // A restart since may have turned open_port off, or asked again.
-        if !reaching.answered(request, answer) {
+        // A restart since may have turned open_port off.
+        if !reaching.answered(answer) {
             return;
         }
         let text = reaching.describe();

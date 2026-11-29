@@ -206,8 +206,9 @@ static s32 draw_name(s32 slot, f32 perUnit) {
          * perUnit / depth;
     // Only over a Mario who is himself on the screen. Asked of the floats first: a place comes
     // from the network, and one too far off for an integer stops the processor when made one.
-    if (across < -SCREEN_CENTER_X || across > SCREEN_CENTER_X || up < -SCREEN_CENTER_Y
-        || up > SCREEN_CENTER_Y) {
+    // Asked as what must hold, which is not so of what is not a number either.
+    if (!(across >= -SCREEN_CENTER_X && across <= SCREEN_CENTER_X && up >= -SCREEN_CENTER_Y
+          && up <= SCREEN_CENTER_Y)) {
         return FALSE;
     }
     width = text_width(name);

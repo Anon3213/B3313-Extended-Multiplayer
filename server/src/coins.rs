@@ -73,9 +73,13 @@ impl CoinAllowance {
         }
     }
 
-    /// Takes a coin worth `value`, if the allowance has room for it.
-    pub fn take(&mut self, value: u8, now: Instant) -> bool {
-        let (rate, most) = (f64::from(REFILL_PER_SECOND), f64::from(ALLOWANCE));
+    /// Takes a coin worth `value`, if the allowance has room for it. It fills as fast, and
+    /// as far, as `players` playing from the address now need between them: two at one PC,
+    /// or a player and their bot games, each collect as one alone could.
+    pub fn take(&mut self, value: u8, players: usize, now: Instant) -> bool {
+        let players = u32::try_from(players.max(1)).unwrap_or(u32::MAX);
+        let rate = f64::from(REFILL_PER_SECOND.saturating_mul(players));
+        let most = f64::from(ALLOWANCE.saturating_mul(players));
         self.worth.take(f64::from(value), rate, most, now)
     }
 
@@ -122,12 +126,37 @@ mod tests {
     fn a_ring_of_coins_counts_but_a_flood_does_not_until_it_refills() {
         let start = Instant::now();
         let mut allowance = CoinAllowance::new(start);
-        let coins = (0..ALLOWANCE).filter(|_| allowance.take(1, start)).count();
+        let coins = (0..ALLOWANCE)
+            .filter(|_| allowance.take(1, 1, start))
+            .count();
         assert_eq!(coins, usize::try_from(ALLOWANCE).unwrap_or(0));
-        assert!(!allowance.take(1, start));
+        assert!(!allowance.take(1, 1, start));
         let later = start + Duration::from_secs(1);
-        let refilled = (0..ALLOWANCE).filter(|_| allowance.take(1, later)).count();
+        let refilled = (0..ALLOWANCE)
+            .filter(|_| allowance.take(1, 1, later))
+            .count();
         assert_eq!(refilled, usize::try_from(REFILL_PER_SECOND).unwrap_or(0));
+    }
+
+    /// Two at one PC, or a player and a bot game, share an address's allowance: it must fill
+    /// for two, or one of them collecting fast would have the other's coins refused.
+    #[test]
+    fn an_allowance_shared_by_more_players_fills_for_as_many() {
+        let start = Instant::now();
+        let mut allowance = CoinAllowance::new(start);
+        let taken = |allowance: &mut CoinAllowance, players, at| {
+            (0..ALLOWANCE * 4)
+                .filter(|_| allowance.take(1, players, at))
+                .count()
+        };
+        taken(&mut allowance, 2, start);
+        let second = start + Duration::from_secs(1);
+        let per_second = usize::try_from(REFILL_PER_SECOND).unwrap_or(0);
+        assert_eq!(taken(&mut allowance, 2, second), 2 * per_second);
+        // Left alone long enough, it holds twice what one player's does.
+        let rested = second + Duration::from_secs(60);
+        let whole = usize::try_from(ALLOWANCE).unwrap_or(0);
+        assert_eq!(taken(&mut allowance, 2, rested), 2 * whole);
     }
 
     #[test]

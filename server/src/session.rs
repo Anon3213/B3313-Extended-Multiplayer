@@ -1014,6 +1014,14 @@ impl Session {
     /// passes it to every other player in that level, within the allowance of the collector's
     /// address.
     fn take_coin(&mut self, from: usize, coin: Coin, now: Instant) {
+        let address_of = |player: &Player| player.address.ip().to_canonical();
+        let collector = self.players.get(from).and_then(Option::as_ref);
+        let Some(address) = collector.map(address_of) else {
+            return;
+        };
+        // Those who share the allowance now, as two at one PC do, or a player's bot games.
+        let sharing = self.players.iter().flatten().map(address_of);
+        let sharing = sharing.filter(|&other| other == address).count();
         let Some(collector) = self.players.get_mut(from).and_then(Option::as_mut) else {
             return;
         };
@@ -1030,7 +1038,7 @@ impl Session {
         }
         let allowance =
             &mut shared_allowances(&mut self.allowances, collector.address.ip(), now).coins;
-        if !allowance.take(coin.value, now) {
+        if !allowance.take(coin.value, sharing, now) {
             if allowance.may_log_refusal(now)
                 && let Some(id) = Self::id(from)
             {
