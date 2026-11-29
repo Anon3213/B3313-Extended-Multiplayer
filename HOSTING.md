@@ -159,7 +159,9 @@ does when you host and play: `b3313-bridge host 0.0.0.0:41313 --config server.co
 join code to give your players, naming `invite_address` if you set one. Lines you type after a
 `!` are the server's console
 commands, such as `!status`; other lines go to the chat. `b3313-bridge --help` lists its other
-options.
+options. It keeps the server's key where the panel does, not beside the settings file as
+`b3313-server` does, unless the settings name a `key_file`: to host the same server with
+either, set `key_file` to the same file.
 
 ## Moderating a session
 
