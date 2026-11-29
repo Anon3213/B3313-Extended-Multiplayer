@@ -179,6 +179,7 @@ impl Assist {
             area_loads: mailbox.area_loads()?,
             mario,
             others: &others,
+            game: mailbox.game()?,
         };
         let mut moves = GameMoves { mailbox };
         for order in orders {

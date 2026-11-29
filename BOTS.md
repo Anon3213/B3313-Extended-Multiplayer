@@ -175,8 +175,10 @@ which for a door or a pipe is also where to go to leave by it. Paintings are not
   with Mario where its script puts him; an area of the level Mario is in is reached by one of
   that area's own warp nodes, so an area the level lacks is refused, not entered. Warping to a
   player who is in another level starts that level first. The level numbers that are no
-  level to play in, as 1, the title screen, and others that stop the game, are refused. `welcome` lists the
-  levels a warp may name.
+  level to play in, as 1, the title screen, and others that stop the game, are refused, and so
+  is a level this version of B3313 cannot start, as 11 in the A2 Anniversary Edition, which is
+  reached by its painting alone. `welcome` lists the levels a warp may name in the game's
+  version.
 - **Act selectors:** a level started afresh may show its act selector first, or a text box,
   where `playing` is false. The warp gives the level three seconds to load and then presses A
   once a second until Mario runs, which takes the act the selector offers; it fails after 30

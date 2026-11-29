@@ -530,7 +530,7 @@ pub fn welcome(game: u8, player: PlayerId, name: Option<&str>) -> Value {
         ("name", name.into()),
         ("buttons", Value::Array(buttons)),
         ("pad_frames_most", PAD_FRAMES_MOST.into()),
-        ("levels", travel::warp_levels().into()),
+        ("levels", travel::warp_levels(game).into()),
     ])
 }
 
@@ -821,6 +821,7 @@ mod tests {
                 camera_yaw: Some(-0x8000),
             },
             others: &others,
+            game: 1,
         };
         let told = json::parse(&state(&seen, Some("following Luigi".into())).to_string())?;
         let mario = told.get("mario").ok_or("no mario")?;
@@ -856,6 +857,7 @@ mod tests {
                 area_loads: 0,
                 mario,
                 others,
+                game: 1,
             }
         }
         let player = PlayerId::new(3).unwrap_or_else(|| unreachable!());

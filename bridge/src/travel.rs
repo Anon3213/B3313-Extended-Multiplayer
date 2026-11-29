@@ -41,11 +41,13 @@ const MENUS: [(i16, &str); 8] = [
     (38, "a screen that stops the game"),
 ];
 
-/// The levels a warp may go to: those of `LEVELS` that are not `MENUS`.
+/// The levels a warp may go to in the game numbered `game`: those of `LEVELS` that are not
+/// `MENUS`, and that the game can start (`STARTS_NOWHERE`).
 #[must_use]
-pub fn warp_levels() -> Vec<i16> {
+pub fn warp_levels(game: u8) -> Vec<i16> {
     LEVELS
         .filter(|level| MENUS.iter().all(|(menu, _)| menu != level))
+        .filter(|&level| cannot_start(game, level).is_none())
         .collect()
 }
 /// The controller's A button, which jumps.
@@ -232,6 +234,27 @@ pub struct Seen<'a> {
     pub area_loads: u32,
     pub mario: Mario,
     pub others: &'a [Other],
+    /// Which version of B3313 the game is, by the number its ROM marks itself with
+    /// (`b3313_protocol::game`); 0 if it is not known.
+    pub game: u8,
+}
+
+/// The levels a version of B3313 cannot start afresh, by the version's number: started as the
+/// file select starts a level, the game stops, as the level's script has Mario begin in an
+/// area the level lacks (`load_mario_area` reads the area unchecked). Found by the level
+/// sweep, and with one game alone: 11 in the A2 Anniversary Edition, which 1.0.2 hotfix 3
+/// starts well. Such a level is still reached in play, by its painting.
+const STARTS_NOWHERE: [(u8, i16); 1] = [(1, 11)];
+
+/// Why level `level` cannot be warped into from another level in the game numbered `game`, if
+/// it cannot.
+fn cannot_start(game: u8, level: i16) -> Option<String> {
+    STARTS_NOWHERE.contains(&(game, level)).then(|| {
+        format!(
+            "Level {level} cannot be warped into in this version of B3313: starting it stops \
+             the game. Go in by its painting."
+        )
+    })
 }
 
 /// What travel does to the game: the game's own state and controller, in tests a record.
@@ -440,12 +463,18 @@ impl Warping {
             self.press_through(seen, moves)?;
             return Ok(WarpStep::Underway);
         }
-        match (self.in_level, self.area) {
-            (true, Some(area)) => match node_into(&moves.areas()?, self.level, area) {
+        if let (true, Some(area)) = (self.in_level, self.area) {
+            match node_into(&moves.areas()?, self.level, area) {
                 Ok(node) => moves.warp(u8::try_from(self.level).unwrap_or(0), area, node)?,
                 Err(why) => return Ok(WarpStep::Failed(why)),
-            },
-            _ => moves.start_level(self.level)?,
+            }
+        } else {
+            // Here, and not only where a warp is ordered: `/goto` and `/follow` start a level
+            // too, after a player who walked into it.
+            if let Some(why) = cannot_start(seen.game, self.level) {
+                return Ok(WarpStep::Failed(why));
+            }
+            moves.start_level(self.level)?;
         }
         self.written = Some((seen.now, seen.area_loads));
         self.next_press = None;
@@ -718,6 +747,12 @@ impl Travel {
             Order::Stop => return Ok(None),
             Order::Warp { level, area } => {
                 check_place(level, area)?;
+                // Refused at once, with the reason, rather than after "Warping to ...".
+                if level != seen.place.0
+                    && let Some(why) = cannot_start(seen.game, level)
+                {
+                    return Err(why);
+                }
                 Kind::Warp(Warping::to(level, area, seen.place))
             }
             Order::Goto(name) => {
@@ -1103,6 +1138,7 @@ mod tests {
             area_loads: loads,
             mario: mario_at(at),
             others,
+            game: 1,
         }
     }
 
@@ -1257,8 +1293,11 @@ mod tests {
                 "Level 1 is the title screen, not a level to play in.".into()
             ))
         );
-        assert!(!super::warp_levels().contains(&1));
-        assert!(super::warp_levels().contains(&9));
+        assert!(!super::warp_levels(1).contains(&1));
+        assert!(super::warp_levels(1).contains(&9));
+        // A bot is not told of a level its version of the game cannot start.
+        assert!(!super::warp_levels(1).contains(&11));
+        assert!(super::warp_levels(2).contains(&11));
         assert_eq!(command("/kick Wario"), None);
         assert_eq!(command("hello /warp"), None);
         assert_eq!(command(""), None);
@@ -1317,6 +1356,59 @@ mod tests {
             }]
         );
         assert!(travel.doing().is_none());
+        Ok(())
+    }
+
+    /// One version's level 11 has Mario begin in an area it lacks, and starting it stops the
+    /// game; the others start it well.
+    #[test]
+    fn a_level_a_version_cannot_start_is_refused_in_it_and_gone_to_in_the_others() -> io::Result<()>
+    {
+        let start = Instant::now();
+        let here = [0.0; 3];
+        let order = || Order::Warp {
+            level: 11,
+            area: None,
+        };
+        let in_game = |game: u8, place: (i16, u8)| Seen {
+            game,
+            ..seen(start, place, 3, here, &[])
+        };
+        let mut record = Record::default();
+        let mut travel = Travel::default();
+        let (refused, _) = travel.order(order(), Origin::Chat, &in_game(1, (6, 1)), &mut record)?;
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains("painting")),
+            "{refused:?}"
+        );
+        assert_eq!(record.done, [""; 0]);
+
+        // Another version of the game starts it.
+        let elsewhere = in_game(2, (6, 1));
+        send(&mut travel, order(), Origin::Chat, &elsewhere, &mut record)?;
+        travel.step(&elsewhere, &mut record)?;
+        assert_eq!(record.done, ["start 11"]);
+
+        // Following a player who walked into it would start it too: given up, with the reason.
+        let mut record = Record::default();
+        let mut travel = Travel::default();
+        let there = [other("Luigi", (11, 1), here)];
+        let follower = Seen {
+            game: 1,
+            ..seen(start, (6, 1), 3, here, &there)
+        };
+        let goto = Order::Goto("Luigi".to_owned());
+        send(&mut travel, goto, Origin::Chat, &follower, &mut record)?;
+        // A turn to see where Luigi is, and one to set out after him.
+        let mut reports = travel.step(&follower, &mut record)?;
+        reports.extend(travel.step(&follower, &mut record)?);
+        assert_eq!(record.done, [""; 0], "{reports:?}");
+        assert!(
+            reports
+                .iter()
+                .any(|report| !report.done && report.words.contains("Level 11")),
+            "{reports:?}"
+        );
         Ok(())
     }
 
