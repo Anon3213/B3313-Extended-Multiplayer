@@ -1067,6 +1067,20 @@ mod tests {
         }
     }
 
+    /// The bridge carries these out itself and never sends them on, so a command the server
+    /// came to have by one of these names would never reach it from any game.
+    #[test]
+    fn the_bridges_own_commands_are_none_of_the_servers() {
+        for line in ["/warp 9 1", "/goto Luigi", "/follow Luigi", "/stop", "/map"] {
+            let answer = b3313_server::commands::read(line);
+            assert!(
+                answer.is_err_and(|why| why.contains("is not a command")),
+                "{line}"
+            );
+        }
+        assert!(command("/stop").is_some());
+    }
+
     #[test]
     fn an_order_goes_after_its_player_by_name_once_their_number_is_another_s() {
         let number = |n| PlayerId::new(n).unwrap_or_else(|| unreachable!());
