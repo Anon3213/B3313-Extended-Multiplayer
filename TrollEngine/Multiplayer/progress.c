@@ -122,7 +122,7 @@ void mp_take_progress(void) {
     // Only progress: whatever else the bridge wrote, nothing but these bits is ever set.
     flags = session.flags & MP_SHARED_SAVE_FLAGS;
     if ((file->flags | flags) != file->flags) {
-        file->flags |= flags | SAVE_FLAG_FILE_EXISTS;
+        file->flags |= flags;
         gained = TRUE;
     }
     stars = star_bytes(file);
@@ -138,6 +138,9 @@ void mp_take_progress(void) {
     }
     betaKeyFlags |= session.betaKeys;
     if (gained) {
+        // Whatever was gained, stars alone too, as the game's own saving of a star marks it:
+        // a file left unmarked shows as new on the file select, its stars hidden.
+        file->flags |= SAVE_FLAG_FILE_EXISTS;
         gSaveFileModified = TRUE;
         save_file_do_save(gCurrSaveFileNum - 1);
         // Mario's star counter is a count the game takes from the file only when he collects a

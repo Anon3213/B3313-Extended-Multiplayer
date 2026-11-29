@@ -102,6 +102,12 @@ typedef char MpPrivateSizeCheck[sizeof(struct MpPrivate) <= MP_WORLD_STASH_ADDR 
 #define MODEL_STATE_ALPHA 0x100
 // Tools that test a running game read puppet object pointers at this stride.
 typedef char PuppetRuntimeSizeCheck[sizeof(struct PuppetRuntime) == 0x84 ? 1 : -1];
+// The engine's dma_read rounds a load up to 16 bytes, past the size the cache checks room for:
+// it stays in the cache only while both its ends are 16-byte aligned, and Troll Engine's code
+// begins where it ends.
+typedef char AnimCacheAlignCheck[(MP_ANIM_CACHE_ADDR & 15) == 0 && (MP_ANIM_CACHE_END & 15) == 0
+                                     ? 1
+                                     : -1];
 
 extern const BehaviorScript bhvMpPuppet[];
 extern void bhv_mario_update(void);
