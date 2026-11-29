@@ -100,6 +100,12 @@ impl<T: Clone> Outbox<T> {
             .retain(|&(waiting, _)| is_newer_id(waiting, Some(id)));
     }
 
+    /// Drops the events not yet acknowledged that `keep` says no to. The receiver takes only
+    /// newer numbers, so a gap left in them is no matter.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        self.waiting.retain(|(_, event)| keep(event));
+    }
+
     /// The events not yet acknowledged, oldest first.
     pub fn waiting(&self) -> impl Iterator<Item = &T> {
         self.waiting.iter().map(|(_, event)| event)

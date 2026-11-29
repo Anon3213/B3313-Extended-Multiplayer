@@ -828,6 +828,14 @@ impl Session {
         if let (Some(slot), Some(id)) = (self.players.get_mut(index), Self::id(index))
             && slot.take().is_some()
         {
+            // What the others hold of them, which whoever takes the number would inherit: a
+            // hurt not yet delivered would name the newcomer as its attacker.
+            for other in self.players.iter_mut().flatten() {
+                other.hurts.retain(|hurt| hurt.attacker != id);
+                if let Some(last) = other.last_hit_on.get_mut(index) {
+                    *last = None;
+                }
+            }
             self.objects.forget(id);
             self.people.leave(id, how);
             self.events.push(event(id));
@@ -2039,6 +2047,18 @@ mod tests {
             Event::HitRejected { reason, .. } => Some(reason),
             _ => None,
         })
+    }
+
+    /// A hurt not yet delivered when its attacker leaves would name whoever takes their number.
+    #[test]
+    fn a_hurt_goes_with_an_attacker_who_leaves() {
+        let now = Instant::now();
+        let mut session = two_players(100.0, now);
+        punch_from_0(&mut session, 1, 0, now);
+        assert_eq!(hurts_for(&mut session, client(1), 1, now).len(), 1);
+        // Gone before player 1's bridge said it had it.
+        send(&mut session, client(0), &Packet::Bye, now);
+        assert_eq!(hurts_for(&mut session, client(1), 3, now), []);
     }
 
     #[test]
