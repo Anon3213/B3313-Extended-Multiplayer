@@ -46,6 +46,9 @@
     bhvMpPuppet:
     .word 0x00080000 ; BEGIN(OBJ_LIST_DEFAULT)
     .word 0x11010080 ; OR_INT(oFlags, OBJ_FLAG_ACTIVE_FROM_AFAR)
+    ; A spawned object counts as drawn. A puppet is not until mp_puppet_update shows it, or
+    ; its first frame could keep the animation its object slot was last drawn with.
+    .word 0x35000000 ; DISABLE_RENDERING
     .word 0x08000000 ; BEGIN_LOOP
     .word 0x0C000000, mp_puppet_update ; CALL_NATIVE
     .word 0x09000000 ; END_LOOP

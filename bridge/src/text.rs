@@ -29,7 +29,7 @@ pub enum ChatSize {
 
 impl ChatSize {
     /// The widest a row may be, in the font's own pixels: large rows are drawn twice as wide,
-    /// so they hold fewer characters, and their box still stops short of the camera's mark.
+    /// so they hold fewer characters, and their box still stops short of the minimap.
     #[must_use]
     pub const fn row_pixels(self) -> u32 {
         match self {
@@ -39,12 +39,14 @@ impl ChatSize {
     }
 
     /// The most rows one chat line is cut into: enough for the longest message, with the
-    /// name before it, in letters of the usual width.
+    /// longest name before it, in the font's widest letters. A large line of nothing but those
+    /// takes a row more than the game shows at once (`MP_CHAT_SHOWN_MOST`), whose first is
+    /// then read by scrolling back; one in letters of the usual width takes five.
     #[must_use]
     pub const fn rows_per_line(self) -> usize {
         match self {
             Self::Normal => 4,
-            Self::Large => 6,
+            Self::Large => 7,
         }
     }
 

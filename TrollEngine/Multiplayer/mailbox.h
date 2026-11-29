@@ -335,11 +335,11 @@ struct MpPeople {
 #define MP_CHAT_ROWS 8
 // A row: up to 51 characters and the end code. The bridge cuts rows by their width in the
 // font, to MP_CHAT_ROW_PIXELS at most, which the chat's box is made as wide as; in large text,
-// to MP_CHAT_ROW_PIXELS_LARGE, drawn twice as wide, which keeps the box short of the camera's
-// mark in the lower right.
+// to MP_CHAT_ROW_PIXELS_LARGE, drawn twice as wide, which keeps the box short of the minimap
+// in the lower right (Multiplayer/map.c).
 #define MP_CHAT_ROW_BYTES 52
 #define MP_CHAT_ROW_PIXELS 200
-#define MP_CHAT_ROW_PIXELS_LARGE 124
+#define MP_CHAT_ROW_PIXELS_LARGE 115
 #define MP_CHAT_SHOWN_MOST 6
 // About a second of play.
 #define MP_TYPING_LEASE 30
@@ -394,7 +394,7 @@ struct MpMailbox {
     /*0x0004*/ u32 version;
     // Frames left before the game takes its bridge for gone. The bridge sets it to
     // MP_BRIDGE_LEASE each time it draws the other players, and the game counts it down each
-    // frame, paused or not; at 0 it removes what the session left for it to act on (mp_read_pads),
+    // frame it reads its controllers in, paused or not; at 0 it removes what the session left for it to act on (mp_read_pads),
     // as a bridge does when it leaves, since one that was killed could not. It keeps, on purpose,
     // `sessionWorld`, which it goes on generating levels from. 0 before any bridge.
     /*0x0008*/ u32 bridgeLease;

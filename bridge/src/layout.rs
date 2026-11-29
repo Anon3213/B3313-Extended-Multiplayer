@@ -49,7 +49,7 @@ pub const PERSON_OUTFIT_SHIFT: u32 = 4;
 pub const CHAT_ROWS: u32 = 8;
 pub const CHAT_ROW_BYTES: u32 = 0x34;
 pub const CHAT_ROW_PIXELS: u32 = 0xC8;
-pub const CHAT_ROW_PIXELS_LARGE: u32 = 0x7C;
+pub const CHAT_ROW_PIXELS_LARGE: u32 = 0x73;
 pub const CHAT_SHOWN_MOST: u32 = 6;
 pub const TYPING_LEASE: u32 = 0x1E;
 pub const MAP_SIDE: u32 = 0x40;
@@ -254,7 +254,7 @@ pub mod len {
     pub const CHAT_ROWS: usize = 8;
     pub const CHAT_ROW_BYTES: usize = 0x34;
     pub const CHAT_ROW_PIXELS: usize = 0xC8;
-    pub const CHAT_ROW_PIXELS_LARGE: usize = 0x7C;
+    pub const CHAT_ROW_PIXELS_LARGE: usize = 0x73;
     pub const CHAT_SHOWN_MOST: usize = 6;
     pub const TYPING_LEASE: usize = 0x1E;
     pub const MAP_SIDE: usize = 0x40;
@@ -444,7 +444,7 @@ pub mod byte {
     pub const CHAT_ROWS: u8 = 8;
     pub const CHAT_ROW_BYTES: u8 = 0x34;
     pub const CHAT_ROW_PIXELS: u8 = 0xC8;
-    pub const CHAT_ROW_PIXELS_LARGE: u8 = 0x7C;
+    pub const CHAT_ROW_PIXELS_LARGE: u8 = 0x73;
     pub const CHAT_SHOWN_MOST: u8 = 6;
     pub const TYPING_LEASE: u8 = 0x1E;
     pub const MAP_SIDE: u8 = 0x40;

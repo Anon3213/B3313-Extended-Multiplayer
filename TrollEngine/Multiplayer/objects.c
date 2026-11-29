@@ -905,13 +905,18 @@ static struct Object *player_seen_by(struct Object *obj) {
 static void run_behavior(struct Object *obj) {
     struct Object *local = gMarioObject;
     struct Object *seen = player_seen_by(obj);
+    Vec3f place;
 
+    vec3f_copy(place, gMarioState->pos);
     gMarioObject = seen;
     cur_obj_update();
     gMarioObject = local;
     if (seen != local) {
         // What it marked there was for a Mario's interactions, which a puppet has none of.
         seen->oInteractStatus = 0;
+        // And where it pushed Mario away from itself, as Koopa the Quick does while he races,
+        // it measured from the puppet: this game's Mario stays where he was.
+        vec3f_copy(gMarioState->pos, place);
     }
 }
 
@@ -1210,14 +1215,15 @@ static u16 coin_name(struct Object *obj) {
     if (id != 0) {
         return id;
     }
-    if (sIds->lootSpawner[slot_of(obj)] != 0) {
-        return child_name(sIds->lootSpawner[slot_of(obj)], obj);
+    parent = sIds->lootSpawner[slot_of(obj)];
+    if (parent != 0) {
+        return child_name(parent, obj);
     }
     if (obj->parentObj == obj || obj->parentObj == NULL
         || (parent = mp_object_id(obj->parentObj)) == 0) {
         return 0;
     }
-    return CHILD_NAME_BIT | (parent << CHILD_KEY_BITS) | child_key(obj);
+    return child_name(parent, obj);
 }
 
 static void post_coin(u16 name, s32 value) {

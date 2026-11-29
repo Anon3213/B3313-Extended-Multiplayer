@@ -8,6 +8,10 @@
 // generates the same level. Multiplayer/hooks.asm points each of the game's calls to a
 // generation step at the function here that runs it that way.
 
+// How much of the swap's own state, where it begins (MP_WORLD_STASH_ADDR), mp_setup empties
+// at boot: how deep in generation steps the game is, and whether the session's world is in.
+#define MP_WORLD_STASH_RESET_BYTES 8
+
 void mp_world_begin(void);
 void mp_world_end(void);
 

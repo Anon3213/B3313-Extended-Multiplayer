@@ -64,6 +64,18 @@
     SCALAR(TRACKER_difficulty_modifier_half)                \
     SCALAR(TRACKER_difficulty_modifier_sqrt_half)
 
+// Where each tracker is and how many floats it holds, in the order they are sent in. A table,
+// as naming each tracker in the code that copies them cost over a kilobyte of the segment's room.
+struct TrackerSpan {
+    f32 *first;
+    s32 count;
+};
+#define SPAN_SCALAR(name) { &name, 1 },
+#define SPAN_ARRAY(name, length) { name, length },
+static const struct TrackerSpan sTrackers[] = { TRACKER_FLOATS(SPAN_SCALAR, SPAN_ARRAY) };
+#undef SPAN_SCALAR
+#undef SPAN_ARRAY
+
 #define COUNT_SCALAR(name) +1
 #define COUNT_ARRAY(name, length) +(length)
 enum { TRACKER_FLOAT_COUNT = 0 TRACKER_FLOATS(COUNT_SCALAR, COUNT_ARRAY) };
@@ -86,42 +98,42 @@ struct WorldStash {
     u8 nightModeSetting;
 };
 
-// In RAM the survey found zeroed, so this needs no initialization at boot.
+// In RAM the survey found zeroed. mp_setup (Multiplayer/boot.c) empties its first words all the
+// same: a reset in the middle of a level's generation would leave a depth that never returns
+// to zero.
 #define sStash ((struct WorldStash *) MP_WORLD_STASH_ADDR)
 typedef char WorldStashSizeCheck[sizeof(struct WorldStash) <= MP_OBJECT_IDS_ADDR - MP_WORLD_STASH_ADDR
                                      ? 1
                                      : -1];
+typedef char WorldStashResetCheck[sizeof(sStash->depth) + sizeof(sStash->active)
+                                          == MP_WORLD_STASH_RESET_BYTES
+                                      ? 1
+                                      : -1];
 
 extern u16 gRandomSeed16;
 extern void addMoreObjects(void);
 // A function only the engine's own file can name; each version's file says where it is.
 extern void interceptBgSegLoad(u8 **segStart, u8 **segEnd);
 
-static void read_trackers(f32 *out) {
-    s32 i = 0;
-    s32 j;
-#define READ_SCALAR(name) out[i++] = name;
-#define READ_ARRAY(name, length)     \
-    for (j = 0; j < (length); j++) { \
-        out[i++] = name[j];          \
-    }
-    TRACKER_FLOATS(READ_SCALAR, READ_ARRAY)
-#undef READ_SCALAR
-#undef READ_ARRAY
-}
+// Copies every tracker between the game's variables and `saved`, MP_TRACKER_FLOATS floats.
+static void copy_trackers(f32 *saved, s32 toGame) {
+    const struct TrackerSpan *span;
+    f32 *tracker;
+    s32 i;
 
-static void write_trackers(f32 *in) {
-    s32 i = 0;
-    s32 j;
-#define WRITE_SCALAR(name) name = in[i++];
-#define WRITE_ARRAY(name, length)    \
-    for (j = 0; j < (length); j++) { \
-        name[j] = in[i++];           \
+    for (span = sTrackers; span < sTrackers + ARRAY_COUNT(sTrackers); span++) {
+        tracker = span->first;
+        for (i = 0; i < span->count; i++, tracker++, saved++) {
+            if (toGame) {
+                *tracker = *saved;
+            } else {
+                *saved = *tracker;
+            }
+        }
     }
-    TRACKER_FLOATS(WRITE_SCALAR, WRITE_ARRAY)
-#undef WRITE_SCALAR
-#undef WRITE_ARRAY
 }
+#define read_trackers(out) copy_trackers(out, FALSE)
+#define write_trackers(in) copy_trackers(in, TRUE)
 
 // Copies every field. Each access is volatile, so none moves across the sequence reads or writes.
 static void copy_world(volatile struct MpWorld *to, volatile struct MpWorld *from) {

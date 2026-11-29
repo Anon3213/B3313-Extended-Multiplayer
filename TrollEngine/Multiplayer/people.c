@@ -78,6 +78,8 @@
 #define CHAT_BOX_RIGHT (CHAT_LEFT + MP_CHAT_ROW_PIXELS + CHAT_SIDE)
 #define CHAT_BOX_RIGHT_LARGE (CHAT_LEFT + 2 * MP_CHAT_ROW_PIXELS_LARGE + CHAT_SIDE)
 #define CHAT_BOX_BOTTOM (CHAT_DRAFT_BOTTOM - CHAT_PAD)
+// Large rows reach as high as the minimap, so their box must end before it.
+typedef char ChatClearOfMapCheck[CHAT_BOX_RIGHT_LARGE <= MP_MAP_LEFT ? 1 : -1];
 // The list is held up with the D-pad's down, which neither the game nor B3313 uses in play; L,
 // the other spare button, B3313 does use. It is two columns of eight rows, below the HUD's own
 // row at the top of the screen, which is drawn after it and would cover it.
@@ -184,6 +186,8 @@ static s32 draw_name(s32 slot, f32 perUnit) {
     struct Object *puppet = mp_visible_puppet(slot);
     u8 name[MP_NAME_BYTES];
     f32 depth;
+    f32 across;
+    f32 up;
     s32 width;
     s32 x;
     s32 y;
@@ -197,15 +201,19 @@ static s32 draw_name(s32 slot, f32 perUnit) {
         || take_text(name, gMpMailbox->people.names[slot], MP_NAME_BYTES - 1) == 0) {
         return FALSE;
     }
+    across = puppet->header.gfx.cameraToObject[0] * perUnit / depth;
+    up = (puppet->header.gfx.cameraToObject[1] + NAME_HEIGHT * puppet->header.gfx.scale[1])
+         * perUnit / depth;
+    // Only over a Mario who is himself on the screen. Asked of the floats first: a place comes
+    // from the network, and one too far off for an integer stops the processor when made one.
+    if (across < -SCREEN_CENTER_X || across > SCREEN_CENTER_X || up < -SCREEN_CENTER_Y
+        || up > SCREEN_CENTER_Y) {
+        return FALSE;
+    }
     width = text_width(name);
-    x = SCREEN_CENTER_X + (s32) (puppet->header.gfx.cameraToObject[0] * perUnit / depth);
-    y = SCREEN_CENTER_Y
-        + (s32) ((puppet->header.gfx.cameraToObject[1]
-                  + NAME_HEIGHT * puppet->header.gfx.scale[1])
-                 * perUnit / depth);
-    // Only over a Mario who is himself on the screen.
-    if (x < 0 || x > SCREEN_WIDTH || y < SCREEN_EDGE
-        || y > SCREEN_HEIGHT - CELL_HEIGHT - SCREEN_EDGE) {
+    x = SCREEN_CENTER_X + (s32) across;
+    y = SCREEN_CENTER_Y + (s32) up;
+    if (y < SCREEN_EDGE || y > SCREEN_HEIGHT - CELL_HEIGHT - SCREEN_EDGE) {
         return FALSE;
     }
     // Centered over him, but kept whole when he stands at the screen's edge.
@@ -413,8 +421,8 @@ void mp_render_hud(void) {
 // A program on the PC may hold buttons and the stick for the first controller through the
 // bridge (MpPadIn): they are read in its place for as many frames as the hold says.
 //
-// The bridge's own lease is counted down here too, as this runs once in every frame, paused
-// or not, where Mario's update does not. A bridge that was killed took nothing out of the
+// The bridge's own lease is counted down here too, as this runs in every frame the game reads
+// its controllers in, paused or not, where Mario's update does not. A bridge that was killed took nothing out of the
 // game: once its lease runs out, the other players go, the chat leaves the screen, a held
 // controller is let go, and every object runs as it would alone.
 void mp_read_pads(OSContPad *pads) {

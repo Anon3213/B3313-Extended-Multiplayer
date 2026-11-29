@@ -1,7 +1,9 @@
 #include <PR/ultratypes.h>
 #include <PR/os_cache.h>
+#include <PR/os_libc.h>
 
 #include "Multiplayer/mailbox.h"
+#include "Multiplayer/world.h"
 
 // The rest of the multiplayer code lives in its own segment, Multiplayer/segment.asm: the engine's
 // own segments have no room left. It sits past the end of the game's ROM and loads into RAM the
@@ -27,6 +29,9 @@ void mp_setup(void) {
     // its range cleared as above.
     dma_read((u8 *) MP_CODE2_ADDR, mpseg2_romstart, mpseg2_romend);
     troll_setup();
+    // A reset keeps the RAM: one in the middle of a level's generation must not leave the
+    // world's swap (Multiplayer/world.c) begun for good.
+    bzero((void *) MP_WORLD_STASH_ADDR, MP_WORLD_STASH_RESET_BYTES);
     gMpMailbox->magic = MP_MAILBOX_MAGIC;
     gMpMailbox->version = MP_MAILBOX_VERSION;
     gMpMailbox->game = (u32) mp_game_number;

@@ -16,7 +16,6 @@
 // picture is the most there is room for: 64 by 64 pixels at four bits.
 
 // The lower right corner, above the camera's mark.
-#define MAP_LEFT (SCREEN_WIDTH - 8 - MP_MAP_SIDE)
 #define MAP_TOP (SCREEN_HEIGHT - 40 - MP_MAP_SIDE)
 // How opaque the map is: the palette's colors, all shown at this alpha, or not at all.
 #define MAP_ALPHA 200
@@ -38,7 +37,7 @@ const Gfx gMpMapDraw[] = {
     gsDPLoadTLUT_pal16(0, MAP_PALETTE),
     gsDPLoadTextureBlock_4b(MP_MAP_ADDR, G_IM_FMT_CI, MP_MAP_SIDE, MP_MAP_SIDE, 0, G_TX_CLAMP,
                             G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD),
-    gsSPTextureRectangle(MAP_LEFT << 2, MAP_TOP << 2, (MAP_LEFT + MP_MAP_SIDE) << 2,
+    gsSPTextureRectangle(MP_MAP_LEFT << 2, MAP_TOP << 2, (MP_MAP_LEFT + MP_MAP_SIDE) << 2,
                          (MAP_TOP + MP_MAP_SIDE) << 2, G_TX_RENDERTILE, 0, 0, 1 << 10, 1 << 10),
     // Whatever is drawn next takes its textures as they are, with no palette.
     gsDPPipeSync(),
