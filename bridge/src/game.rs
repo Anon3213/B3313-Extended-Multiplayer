@@ -66,6 +66,8 @@ const LEVEL_TO_START_WORD: u32 = 0x8033_B250;
 /// `sCurrPlayMode`, an s16 in the upper half of its word, and the mode that acts on a warp.
 const PLAY_MODE_WORD: u32 = 0x8033_B238;
 const PLAY_MODE_CHANGE_LEVEL: u16 = 4;
+/// The mode of a game paused, its pause menu up.
+const PLAY_MODE_PAUSED: u16 = 2;
 /// The node a painting enters a course by, which most of B3313's areas have.
 pub const PAINTING_ENTRY_NODE: u8 = 0x0A;
 /// Mario's action flags: in the air, and in water.
@@ -247,6 +249,15 @@ pub fn place<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<(i16, u8)> {
         i16::from_be_bytes([level_high, level_low]),
         u8::try_from(area).unwrap_or(u8::MAX),
     ))
+}
+
+/// Whether the game is paused, its pause menu up.
+///
+/// # Errors
+/// Fails if the game's memory cannot be read.
+pub fn is_paused<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<bool> {
+    let [high, low, ..] = ram.read_u32(PLAY_MODE_WORD)?.to_be_bytes();
+    Ok(u16::from_be_bytes([high, low]) == PLAY_MODE_PAUSED)
 }
 
 /// The local Mario.

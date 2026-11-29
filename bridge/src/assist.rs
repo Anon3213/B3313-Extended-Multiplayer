@@ -168,6 +168,7 @@ impl Assist {
             now,
             playing: playing && in_level && place == current,
             in_level,
+            paused: game::is_paused(mailbox.ram())?,
             place,
             area_loads: mailbox.area_loads()?,
             mario,

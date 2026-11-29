@@ -791,6 +791,7 @@ mod tests {
             now: Instant::now(),
             playing: true,
             in_level: true,
+            paused: false,
             place: (9, 1),
             area_loads: 3,
             mario: Mario {
@@ -836,6 +837,7 @@ mod tests {
                 now,
                 playing: true,
                 in_level: true,
+                paused: false,
                 place,
                 area_loads: 0,
                 mario,

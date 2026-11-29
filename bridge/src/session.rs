@@ -656,7 +656,6 @@ struct HitRings {
     in_count: Option<u32>,
 }
 
-/// What a session keeps from one step to the next.
 /// How the game was when the local player was last sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Play {
@@ -676,6 +675,7 @@ impl Play {
     }
 }
 
+/// What a session keeps from one step to the next.
 struct Session {
     shown: ShownPlayers,
     interpolator: Interpolator,

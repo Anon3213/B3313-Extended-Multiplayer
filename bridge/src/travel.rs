@@ -224,6 +224,9 @@ pub struct Seen<'a> {
     /// Whether the game is in a level at all, Mario running or not: not at the title screen
     /// or another of its menus.
     pub in_level: bool,
+    /// Whether the game is paused, its pause menu up, where pressing A would choose for the
+    /// player, as to leave the course.
+    pub paused: bool,
     pub place: (i16, u8),
     /// How many areas the game has loaded since it started, which rises when a warp lands.
     pub area_loads: u32,
@@ -656,6 +659,9 @@ impl Travel {
         if order == Order::Stop {
             return Ok(None);
         }
+        if seen.paused {
+            return Err("The game is paused: go on with it first.".to_owned());
+        }
         if !seen.playing {
             // From a menu, or a text box, into a level first, where the order is carried out;
             // a point to walk to means nothing until Mario is in an area.
@@ -1042,6 +1048,7 @@ mod tests {
             now,
             playing: true,
             in_level: true,
+            paused: false,
             place,
             area_loads: loads,
             mario: mario_at(at),
@@ -1065,6 +1072,29 @@ mod tests {
             player: PlayerId::new(number).unwrap_or_else(|| unreachable!()),
             ..other(name, (9, 1), [0.0; 3])
         }
+    }
+
+    /// Paused, pressing A would choose in the pause menu for the player, as to leave the course.
+    #[test]
+    fn an_order_in_a_paused_game_is_refused_and_stop_is_not() -> io::Result<()> {
+        let now = Instant::now();
+        let paused = Seen {
+            playing: false,
+            paused: true,
+            ..seen(now, (9, 1), 3, [0.0; 3], &[])
+        };
+        let mut record = Record::default();
+        let mut travel = Travel::default();
+        let warp = Order::Warp {
+            level: 6,
+            area: None,
+        };
+        let (result, _) = travel.order(warp, Origin::Chat, &paused, &mut record)?;
+        assert!(result.is_err_and(|why| why.contains("paused")));
+        assert_eq!(travel.doing(), None);
+        let (stopped, _) = travel.order(Order::Stop, Origin::Chat, &paused, &mut record)?;
+        assert!(stopped.is_ok());
+        Ok(())
     }
 
     /// The bridge carries these out itself and never sends them on, so a command the server
