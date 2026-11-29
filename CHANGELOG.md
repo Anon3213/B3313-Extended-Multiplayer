@@ -1,9 +1,9 @@
 # Changelog
 
-What each version changed, newest first. Versions of the same protocol play together:
-those from 0.1.0 to 0.1.4 join each other's servers, as do those from 0.2.0 to 0.2.2, and
-0.4.0 to 0.4.3; a version that does not play with the ones before it says so, as 0.3.0 and
-0.4.1 do.
+What each version changed, newest first. Versions of the same protocol play together. A
+version that changed it says it does not play with the ones before it, as 0.2.1, 0.3.0 and
+0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
+0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
 ## Not yet released
 
@@ -67,6 +67,53 @@ so the panel builds it again by itself the next time you play.
   address, and `B3313_CHAT_HOVER=off` and `B3313_MINIMAP=on` now override the panel's setting.
 - Joining again with a mistyped password no longer makes a new save backup each time, which
   pushed out the older ones.
+- **Joining again works where it did not:** on Linux, a server gone for a moment ended the
+  session at once instead of being waited for; and over a slow connection, such as a
+  satellite's, a game that had joined could never join again, as each try was given a second.
+- **Loading a save state in a session** no longer leaves your game making its levels unlike
+  everyone else's: the bridge puts the session's world back.
+- If the connection is lost while you have the chat scrolled back, the chat shows that and the
+  time left, not the old lines.
+- When the game cannot be found, joining says why in plain words: the game is paused, has not
+  started, or the emulator runs another ROM.
+- **In the game:** an enemy that pushes Mario away from itself, as Koopa the Quick does while
+  he races, no longer pushes your Mario for where another player stands; a player who has just
+  appeared is no longer drawn for a frame in an animation left from someone else; a reset in
+  the middle of a level's loading no longer leaves the game on its own world for the rest of
+  the session; and large chat text ends before the minimap instead of running under it.
+- **Bots:** a bot that disconnects right after its last request lets go of the controller and
+  ends what it sent Mario to do, and leaves what you typed in the chat going; `warp`, `goto`,
+  `follow` and `stop` let go of a controller the bot held; an empty player name is refused;
+  time the game is paused no longer counts against a walk or a warp; and a bot game whose port
+  cannot be opened is closed and says so. `BOTS.md` says all of it, and what a bot must do at
+  an act selector.
+- **The server holds up better against misuse:** packets sent under made-up addresses can no
+  longer fill its table of newcomers and keep players from joining; a player cannot make it
+  send everyone the player list many times a second by changing colors; coins, like other
+  progress, are allowed by address, so joining again gives no fresh allowance; and it keeps up
+  with a flood instead of resting between batches.
+- **`b3313-server`** no longer stops when its console can no longer be written to; closing
+  its terminal on Linux ends the session properly, as Ctrl+C does, unless it was started under
+  `nohup`; `restart` asks the router again after it refused, and no longer leaves a port open
+  that the settings no longer ask for; a key file left half written by a crash no longer blocks
+  every later start; and an address only a private IPv6 network reaches is no longer said to be
+  one players anywhere can join.
+- Commands are read in any case, in the chat and at the server's console: `/Kick` and `LIST`
+  work as `/kick` and `list` do.
+- **The panel's log** keeps joins, kicks, flags and problems for a long session: the routine
+  reports no longer push them out after about 25 minutes of a full one.
+- **The panel's chat** on the Play page no longer cuts a long line or drops accents and emoji
+  without a word: it keeps the line and says what the chat can carry.
+- **The panel** also keeps a multiplayer ROM you choose while it builds one, alerts you to
+  problems only if you chose to be alerted to them, does not bring back a server you removed
+  from the recent ones when your game joins it again, gives bot games ports after the one your
+  session really uses, names `ip addr` on Linux where it named `ipconfig`, and says what closing
+  the window will do without naming players when nobody is playing.
+- **Crash reports** no longer show the name players reach your server by, the folder of its
+  log file, or the name of a player who hit you, and say where the minidump is when a second
+  failure follows a first.
+- **`b3313-bridge play`** no longer sends a server's saved passwords to a server given with
+  another key, and reads the panel's settings even if the file was saved in another encoding.
 
 ## 0.4.4
 
