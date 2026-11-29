@@ -1,7 +1,7 @@
 import struct
 
 import pytest
-from find_engine_symbols import Rom, Votes, parse_object, vote_from_object
+from find_engine_symbols import Rom, Votes, parse_object, vote_from_object, written_registers
 
 # One function as a compiler leaves it: it calls `helper` and reads `counter`, both elsewhere,
 # so the call's target and the two halves of the variable's address are left for the linker.
@@ -129,3 +129,12 @@ def test_a_roms_code_is_read_by_its_address() -> None:
         rom.call_target(start)
     with pytest.raises(SystemExit, match="none of the engine's segments"):
         rom.word(0x80000000)
+
+
+def test_a_coprocessor_writes_a_general_register_only_when_moved_from() -> None:
+    mfc0_t0 = 0x40000000 | (8 << 16) | (12 << 11)
+    mtc0_t0 = 0x40800000 | (8 << 16) | (12 << 11)
+    bc1t = 0x45010004
+    assert written_registers(mfc0_t0) == (8,)
+    assert written_registers(mtc0_t0) == ()
+    assert written_registers(bc1t) == ()

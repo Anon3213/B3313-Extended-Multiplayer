@@ -226,23 +226,35 @@ fn choose_live_base<M: ProcessMemory>(
         .find(|&(base, value)| timer(base).is_ok_and(|now| now != value))
         .map(|(base, _)| base)
         .ok_or_else(|| {
-            let error: Box<dyn std::error::Error + Send + Sync> = if bases.is_empty() {
+            // The emulator's copy of the ROM holds the code too, and never runs: only a copy the
+            // game has marked as its own at boot is its RAM, standing still.
+            let marked = bases
+                .iter()
+                .filter(|&&base| {
+                    N64Ram::new(memory, base)
+                        .read_u32(crate::layout::MAILBOX_ADDR)
+                        .is_ok_and(|mark| mark == crate::layout::MAILBOX_MAGIC)
+                })
+                .count();
+            let error: Box<dyn std::error::Error + Send + Sync> = if marked > 0 {
+                Box::new(NotRunning(marked))
+            } else if bases.is_empty() {
                 "no copy of the game's code is in the emulator's memory".into()
             } else {
-                Box::new(NotRunning(bases.len()))
+                format!("none of {} copies of the game's code runs", bases.len()).into()
             };
             io::Error::new(io::ErrorKind::NotFound, error)
         })
 }
 
-/// The game's code was found, in this many places, but no copy of it runs: it is paused, its
-/// emulator's menu is open, or it has yet to start. Searching more memory finds no more.
+/// The game's RAM was found, in this many places the game marked, but none of it runs: it is
+/// paused, or its emulator's menu is open. Searching more memory finds no more.
 #[derive(Debug)]
 pub struct NotRunning(pub usize);
 
 impl std::fmt::Display for NotRunning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "none of {} candidates has a running game", self.0)
+        write!(f, "the game's memory, found {} times, stands still", self.0)
     }
 }
 
@@ -511,8 +523,14 @@ mod tests {
 
         assert!(choose_live_base(&process, &[0], Duration::ZERO).is_err());
         assert!(choose_live_base(&process, &[], Duration::ZERO).is_err());
-        // Found but not running, which a search of more memory would not mend, is told apart
-        // from not found.
+        // Code that never ran is no sign of the game's RAM: the ROM's copy holds it too.
+        let unmarked = choose_live_base(&process, &[0], Duration::ZERO);
+        assert!(unmarked.is_err_and(|error| !super::found_not_running(&error)));
+        // The game's RAM, marked but not running, which a search of more memory would not
+        // mend, is told apart from not found.
+        let mark = crate::layout::MAILBOX_MAGIC.to_be_bytes();
+        let marking = N64Ram::new(&process, 0).write(crate::layout::MAILBOX_ADDR, &mark);
+        assert!(marking.is_ok());
         let stood_still = choose_live_base(&process, &[0], Duration::ZERO);
         assert!(stood_still.is_err_and(|error| super::found_not_running(&error)));
         let nowhere = choose_live_base(&process, &[], Duration::ZERO);

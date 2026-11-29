@@ -168,7 +168,8 @@ impl Assist {
             now,
             playing: playing && in_level && place == current,
             in_level,
-            paused: game::is_paused(mailbox.ram())?,
+            // The play mode means something only in a level; at the menus it is left as it was.
+            paused: in_level && game::is_paused(mailbox.ram())?,
             place,
             area_loads: mailbox.area_loads()?,
             mario,

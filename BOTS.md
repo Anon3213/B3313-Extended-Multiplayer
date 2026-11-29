@@ -129,7 +129,8 @@ or `pad` replaces whatever Mario was doing.
 
 - `playing` is false at a menu, between areas and while the game is paused or held up, when
   nothing can be done. A `warp`, `goto` or `follow` sent while the game is paused is refused:
-  pressing A there would choose in the pause menu.
+  pressing A there would choose in the pause menu. One already pressing through the menus into
+  a level fails when the game is paused.
 - Places are the game's own units: Mario is about 160 tall. Y is up.
 - Angles are degrees: 0 faces +Z, 90 faces +X. `camera_yaw` is the angle from what the camera
   looks at to the camera, or null when the game has no camera.

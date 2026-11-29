@@ -771,6 +771,13 @@ impl Travel {
         }
         match kind {
             Kind::Enter(entering) => {
+                // Paused, A would choose in the pause menu: the player has taken the game back.
+                if seen.paused {
+                    self.let_go(moves)?;
+                    return Ok(Turn::Failed(
+                        "The game was paused on the way into a level.".to_owned(),
+                    ));
+                }
                 if seen.now >= entering.until {
                     return Ok(Turn::Failed(
                         "Could not get past the game's menus into a level.".to_owned(),
@@ -1537,6 +1544,23 @@ mod tests {
         assert_eq!(reports.len(), 0);
         assert_eq!(record.held.last(), Some(&HeldPad::default()));
         assert_eq!(travel.doing().as_deref(), Some("warping to level 9"));
+
+        // One the player pauses on the way in lets go and is given up, pressing nothing more.
+        let mut paused_on_way = Travel::default();
+        let (_, _) = paused_on_way.order(
+            Order::Follow("Luigi".into()),
+            Origin::Chat,
+            &at_menu(start),
+            &mut record,
+        )?;
+        paused_on_way.step(&at_menu(start), &mut record)?;
+        let mut paused = choosing;
+        paused.paused = true;
+        paused.now = start + ENTER_PRESS_EVERY * 3;
+        let reports = paused_on_way.step(&paused, &mut record)?;
+        assert!(reports.iter().any(|report| report.words.contains("paused")));
+        assert_eq!(record.held.last(), Some(&HeldPad::default()));
+        assert_eq!(paused_on_way.doing(), None);
 
         // One that never gets past the menus is given up.
         let mut stuck = Travel::default();

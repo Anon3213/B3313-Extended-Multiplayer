@@ -203,7 +203,7 @@ def _is_memory(opcode: int) -> bool:
     return 0x20 <= opcode <= 0x3F and opcode != _CACHE
 
 
-def _written(word: int) -> tuple[int, ...]:
+def written_registers(word: int) -> tuple[int, ...]:
     """The general registers the instruction `word` writes, as far as the LUI's half goes."""
     opcode = word >> 26
     if opcode == 0:
@@ -213,8 +213,11 @@ def _written(word: int) -> tuple[int, ...]:
     # The immediate arithmetic and logic, moves from the coprocessors, the 64-bit immediates
     # and unaligned loads, the loads into general registers and the store-conditionals, which
     # write whether they stored.
+    # A coprocessor's opcode writes rt only for a move from it (MF, DMF, CF in rs).
+    from_coprocessor = 0x10 <= opcode <= 0x12 and (word >> 21) & 31 in (0, 1, 2)
     rt_written = (
-        0x08 <= opcode <= 0x12
+        0x08 <= opcode <= 0x0F
+        or from_coprocessor
         or 0x18 <= opcode <= 0x1B
         or 0x20 <= opcode <= 0x27
         or opcode in (0x30, 0x34, 0x37, 0x38, 0x3C)
@@ -302,7 +305,7 @@ class Rom:
                 if len(halves) == 1:
                     upper[(word >> 11) & 31] = halves[0]
                     continue
-            for written in _written(word):
+            for written in written_registers(word):
                 upper.pop(written, None)
         return named
 
