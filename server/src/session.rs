@@ -1254,7 +1254,6 @@ fn states_present(players: &[Option<Player>]) -> u16 {
         .fold(0, |mask, id| mask | id.bit())
 }
 
-/// A state's level and area, which decide whether its player is near the receiver.
 /// The progress allowance of address `ip`, from `allowances`, where it is made full if it is not
 /// there yet, and moved last as the one used last; the one used longest ago goes to make room.
 fn shared_allowance(
@@ -1278,6 +1277,7 @@ fn shared_allowance(
     allowance
 }
 
+/// A state's level and area, which decide whether its player is near the receiver.
 fn place_of(state: &PlayerState) -> (i16, u8) {
     let whereabouts = Whereabouts::of(state);
     (whereabouts.level, whereabouts.area)

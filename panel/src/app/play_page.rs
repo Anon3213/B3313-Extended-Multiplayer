@@ -1445,7 +1445,9 @@ impl Panel {
                 cx.listener(|this, _, _, cx| {
                     this.play.remember_password = !this.play.remember_password;
                     let remember = this.play.remember_password;
-                    if let Some(filled) = &mut this.play.passwords_for {
+                    // Only while the fields hold what was filled: emptied, they are another
+                    // address's now, and the switch is about that one.
+                    if let Some(filled) = this.play.passwords_for.as_mut().filter(|f| !f.emptied) {
                         filled.remember = remember;
                     }
                     if !remember {
