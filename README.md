@@ -286,8 +286,8 @@ haven't been tried include:
 
 - **Playing with more than two people,** except with simulated players.
 - **Most of the game.** On the Unabandoned A2 Anniversary Edition, two linked games have only
-  been taken through levels 4 to 6. Level 6, area 6 is known to freeze the game of whoever
-  hosts.
+  been taken through levels 4 to 9. B3313 has traps of its own that stop the game on purpose,
+  such as a 1-up in level 7: those stop it in a session as they do alone.
 - **The two 1.0.2 versions,** beyond a little. They were added later, and their engine's
   source code isn't public. They pass the same automatic tests, and two linked games have been
   through levels 4 and 5 and part of level 9. In level 4, area 4, a player standing where the

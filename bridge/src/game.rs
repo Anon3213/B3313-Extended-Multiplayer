@@ -41,6 +41,21 @@ const AREA_SIZE: u32 = 0x3C;
 /// In `struct Area`: the scene, which only an area the level has has, and the warp nodes.
 const AREA_SCENE: u32 = 0x04;
 const AREA_WARP_NODES: u32 = 0x14;
+/// In `struct Area`: the objects the level places in it (`objectSpawnInfos`), a list.
+const AREA_PLACED_OBJECTS: u32 = 0x20;
+/// `struct SpawnInfo`, one placed object: its behavior parameters, whose second byte names
+/// the warp node it is for, its behavior, as the segmented address the level script gave, and
+/// the next one.
+const PLACED_PARAMETERS: u32 = 0x10;
+const PLACED_BEHAVIOR: u32 = 0x14;
+const PLACED_NEXT: u32 = 0x1C;
+/// No area places more objects than this; a list longer is not one the game made.
+const PLACED_MOST: usize = 1024;
+/// `sWarpBhvSpawnTable`: the behaviors, as segmented addresses, of the objects Mario arrives
+/// by, a door, a pipe or a place in the air. `load_obj_warp_nodes` gives a node its object
+/// from these alone; the same place in every version found so far.
+const ARRIVAL_BEHAVIORS: u32 = 0x8032_DDFC;
+const ARRIVAL_BEHAVIOR_COUNT: usize = 20;
 /// `struct ObjectWarpNode`: the node, `{id, destLevel, destArea, destNode}`, its object, and
 /// the next node.
 const WARP_NODE_SIZE: usize = 12;
@@ -187,6 +202,11 @@ pub struct WarpNode {
     /// for a door or a pipe, what takes him on. None for the other areas, whose objects are
     /// not loaded, and for a node with no object.
     pub position: Option<[f32; 3]>,
+    /// Whether Mario can arrive by it. The game reads a node's object unchecked as he does
+    /// (`init_mario_after_warp`), and one without stops it. For the area loaded now, whether
+    /// it has its object; for another, whether the level places one there for it, of a kind
+    /// the game arrives by, which is how a node comes to have one when its area loads.
+    pub arrives: bool,
 }
 
 /// One triangle of the loaded area that Mario collides with: a floor, a wall or a ceiling, as
@@ -352,22 +372,54 @@ pub fn areas<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Vec<Area>> {
         return Ok(Vec::new());
     };
     let current = ram.read_u32(CURRENT_AREA_POINTER)?;
+    let mut behaviors = [0; 4 * ARRIVAL_BEHAVIOR_COUNT];
+    ram.read(ARRIVAL_BEHAVIORS, &mut behaviors)?;
+    let behaviors: Vec<u32> = (0..behaviors.len())
+        .step_by(4)
+        .map(|at| word(&behaviors, at))
+        .collect();
     let mut areas = Vec::new();
     for index in 0..AREA_SLOTS {
         let area = table + u32::from(index) * AREA_SIZE;
         if ram.read_u32(area + AREA_SCENE)? == 0 {
             continue;
         }
-        let nodes = warp_nodes(ram, ram.read_u32(area + AREA_WARP_NODES)?, area == current)?;
+        let placed = placed_arrivals(ram, ram.read_u32(area + AREA_PLACED_OBJECTS)?, &behaviors)?;
+        let first = ram.read_u32(area + AREA_WARP_NODES)?;
+        let nodes = warp_nodes(ram, first, area == current, &placed)?;
         areas.push(Area { index, nodes });
     }
     Ok(areas)
+}
+
+/// The warp nodes an area's placed objects, from `first`, are for: the second byte of the
+/// parameters of each whose behavior is one of `behaviors`, those Mario arrives by.
+fn placed_arrivals<M: ProcessMemory>(
+    ram: &N64Ram<'_, M>,
+    first: u32,
+    behaviors: &[u32],
+) -> io::Result<Vec<u8>> {
+    let mut nodes = Vec::new();
+    let mut next = ram_pointer(first);
+    let mut looked_at = 0;
+    while let Some(at) = next
+        && looked_at < PLACED_MOST
+    {
+        looked_at += 1;
+        if behaviors.contains(&ram.read_u32(at + PLACED_BEHAVIOR)?) {
+            let [_, node, ..] = ram.read_u32(at + PLACED_PARAMETERS)?.to_be_bytes();
+            nodes.push(node);
+        }
+        next = ram_pointer(ram.read_u32(at + PLACED_NEXT)?);
+    }
+    Ok(nodes)
 }
 
 fn warp_nodes<M: ProcessMemory>(
     ram: &N64Ram<'_, M>,
     first: u32,
     is_loaded: bool,
+    placed: &[u8],
 ) -> io::Result<Vec<WarpNode>> {
     let mut nodes = Vec::new();
     let mut next = ram_pointer(first);
@@ -393,6 +445,11 @@ fn warp_nodes<M: ProcessMemory>(
             to_area,
             to_node,
             position,
+            arrives: if is_loaded {
+                position.is_some()
+            } else {
+                placed.contains(&id)
+            },
         });
         next = ram_pointer(word(&record, 8));
     }
@@ -454,10 +511,12 @@ pub fn teleport<M: ProcessMemory>(ram: &N64Ram<'_, M>, position: [f32; 3]) -> io
 #[cfg(test)]
 mod tests {
     use super::{
-        AREA_SCENE, AREA_SIZE, AREA_WARP_NODES, AREA_WORD, AREAS_POINTER, CURRENT_AREA_POINTER,
-        LEVEL_TO_START_WORD, LEVEL_WORD, MARIO_STATE, OBJECT_ACTIVE_FLAGS_WORD, OBJECT_POOL,
-        OBJECT_POS, OBJECT_SIZE, PLAY_MODE_WORD, STATIC_SURFACES, SURFACE_POOL_POINTER, Surface,
-        SurfaceOrder, WARP_DEST, areas, mario, place, start_level, static_surfaces, teleport, warp,
+        AREA_PLACED_OBJECTS, AREA_SCENE, AREA_SIZE, AREA_WARP_NODES, AREA_WORD, AREAS_POINTER,
+        ARRIVAL_BEHAVIORS, CURRENT_AREA_POINTER, LEVEL_TO_START_WORD, LEVEL_WORD, MARIO_STATE,
+        OBJECT_ACTIVE_FLAGS_WORD, OBJECT_POOL, OBJECT_POS, OBJECT_SIZE, PLACED_BEHAVIOR,
+        PLACED_NEXT, PLACED_PARAMETERS, PLAY_MODE_WORD, STATIC_SURFACES, SURFACE_POOL_POINTER,
+        Surface, SurfaceOrder, WARP_DEST, areas, mario, place, start_level, static_surfaces,
+        teleport, warp,
     };
     use crate::ram::N64Ram;
     use crate::ram::testing::FakeProcess;
@@ -533,9 +592,36 @@ mod tests {
         write(&ram, first + 4, object)?;
         write(&ram, first + 8, second)?;
         ram.write(second, &[0xF0, 16, 1, 0x0A])?;
+        // Area 3, not loaded, has two nodes. The level places three objects in it: a pipe for
+        // the second node, a coin whose parameters happen to name the first, and a door for
+        // a node the area lacks.
+        let fourth = 0x8031_0030;
         write(&ram, area(3) + AREA_WARP_NODES, third)?;
         ram.write(third, &[0x0A, 9, 3, 0x0A])?;
         write(&ram, third + 4, object)?;
+        write(&ram, third + 8, fourth)?;
+        ram.write(fourth, &[0x03, 9, 1, 0x05])?;
+        let (pipe, door, coin) = (0x1300_075C, 0x1300_0AFC, 0x1300_091C);
+        write(&ram, ARRIVAL_BEHAVIORS, pipe)?;
+        write(&ram, ARRIVAL_BEHAVIORS + 4, door)?;
+        let objects = [
+            (0x0003_0000, pipe),
+            (0x000A_0000, coin),
+            (0x0007_0000, door),
+        ];
+        let mut at = 0x8032_0000;
+        write(&ram, area(3) + AREA_PLACED_OBJECTS, at)?;
+        for (index, (parameters, behavior)) in objects.into_iter().enumerate() {
+            write(&ram, at + PLACED_PARAMETERS, parameters)?;
+            write(&ram, at + PLACED_BEHAVIOR, behavior)?;
+            let next = if index + 1 < objects.len() {
+                at + 0x20
+            } else {
+                0
+            };
+            write(&ram, at + PLACED_NEXT, next)?;
+            at += 0x20;
+        }
 
         let found = areas(&ram)?;
         let indexes: Vec<u8> = found.iter().map(|area| area.index).collect();
@@ -550,7 +636,15 @@ mod tests {
         assert_eq!(places, [Some([100.0, 0.0, 200.0]), None]);
         // The same object, for an area not loaded, is no place of its.
         let elsewhere: Vec<Option<[f32; 3]>> = nodes(1).iter().map(|node| node.position).collect();
-        assert_eq!(elsewhere, [None]);
+        assert_eq!(elsewhere, [None, None]);
+        // Mario can arrive by a loaded area's node that has its object, and by another area's
+        // that the level places an arrival for: not one a coin's parameters name.
+        let arrives = |index| -> Vec<(u8, bool)> {
+            let nodes = nodes(index).iter();
+            nodes.map(|node| (node.id, node.arrives)).collect()
+        };
+        assert_eq!(arrives(0), [(0x0A, true), (0xF0, false)]);
+        assert_eq!(arrives(1), [(0x0A, false), (0x03, true)]);
         Ok(())
     }
 

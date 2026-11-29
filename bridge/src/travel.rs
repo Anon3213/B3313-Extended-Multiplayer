@@ -422,15 +422,11 @@ impl Warping {
     }
 }
 
-/// The first warp node id of a level's own: by Super Mario 64's convention, which B3313's
-/// levels follow as far as is known, those from it on are the level script's ways out, after a
-/// star or a death, with no object, and Mario arriving by one stops the game
-/// (`init_mario_after_warp` reads the node's object unchecked). A node under it is not known to
-/// have one either, for an area not loaded, whose objects cannot be looked at.
-const FIRST_SPECIAL_NODE: u8 = 0xF0;
-
 /// The warp node of `area` to arrive by, of the areas of `level`, which is loaded: the one
-/// paintings enter by, which most areas have, or else the first it has with an object.
+/// paintings enter by, which most areas have, or else the first, and only one Mario can arrive
+/// by (`WarpNode::arrives`). A node without an object stops the game as he arrives: the
+/// level script's ways out after a star or a death have none, and nor has the paintings'
+/// node in a few areas, as in two of A2AE's level 6.
 fn node_into(areas: &[Area], level: i16, area: u8) -> Result<u8, String> {
     let Some(found) = areas.iter().find(|found| found.index == area) else {
         let have: Vec<String> = areas.iter().map(|found| found.index.to_string()).collect();
@@ -439,12 +435,10 @@ fn node_into(areas: &[Area], level: i16, area: u8) -> Result<u8, String> {
             have.join(", ")
         ));
     };
-    let entry = found
-        .nodes
-        .iter()
-        .find(|node| node.id == PAINTING_ENTRY_NODE);
+    let mut ways_in = found.nodes.iter().filter(|node| node.arrives);
+    let entry = ways_in.clone().find(|node| node.id == PAINTING_ENTRY_NODE);
     entry
-        .or_else(|| found.nodes.iter().find(|node| node.id < FIRST_SPECIAL_NODE))
+        .or_else(|| ways_in.next())
         .map(|node| node.id)
         .ok_or_else(|| format!("Area {area} of level {level} has no way in to warp to."))
 }
@@ -990,9 +984,9 @@ mod tests {
     use super::{
         A_BUTTON, ENTER_LIMIT, ENTER_PRESS_EVERY, EXIT_PATIENCE, GIVE_UP_AFTER, Moves, Order,
         Origin, Other, Report, START_BUTTON, Seen, Travel, WARP_AGAIN_AFTER, WARP_LIMIT, command,
-        find_again, stick_toward,
+        find_again, node_into, stick_toward,
     };
-    use crate::game::{Area, Mario, WarpNode};
+    use crate::game::{Area, Mario, PAINTING_ENTRY_NODE, WarpNode};
     use crate::mailbox::HeldPad;
     use b3313_protocol::PlayerId;
     use std::io;
@@ -1151,6 +1145,8 @@ mod tests {
         assert_eq!(player, number(5), "and kept for the turns after");
     }
 
+    /// An area with these warp nodes, each of which Mario can arrive by unless it is one of
+    /// the level script's ways out, which have no object.
     fn area(index: u8, nodes: &[u8]) -> Area {
         Area {
             index,
@@ -1162,9 +1158,33 @@ mod tests {
                     to_area: 1,
                     to_node: 0x0A,
                     position: None,
+                    arrives: id < 0xF0,
                 })
                 .collect(),
         }
+    }
+
+    /// The paintings' node is in an area's list whether or not the level places anything for
+    /// it; Mario arriving by one with no object stops the game.
+    #[test]
+    fn a_warp_never_arrives_by_a_node_without_an_object() {
+        let mut bare = area(6, &[0xF0, 0x05, 0x03, PAINTING_ENTRY_NODE]);
+        for node in &mut bare.nodes {
+            node.arrives = node.id == 0x03;
+        }
+        let whole = area(1, &[0xF0, 0x05, PAINTING_ENTRY_NODE]);
+        let mut none = area(11, &[0xF0, PAINTING_ENTRY_NODE]);
+        for node in &mut none.nodes {
+            node.arrives = false;
+        }
+        let areas = [whole, bare, none];
+        assert_eq!(node_into(&areas, 6, 1), Ok(PAINTING_ENTRY_NODE));
+        assert_eq!(node_into(&areas, 6, 6), Ok(0x03));
+        let refused = node_into(&areas, 6, 11);
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains("no way in")),
+            "{refused:?}"
+        );
     }
 
     #[test]
