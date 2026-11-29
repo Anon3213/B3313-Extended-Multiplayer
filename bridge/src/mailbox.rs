@@ -78,6 +78,13 @@ const _: () = assert!(
         && len::INTERACTION_RING_ENTRIES_OFFSET == 4
 );
 const _: () = assert!(
+    len::HIT_SLOT_OFFSET == 0
+        && len::HIT_KIND_OFFSET == 1
+        && len::HIT_SIZE == 4
+        && len::HIT_RING_COUNT_OFFSET == 0
+        && len::HIT_RING_ENTRIES_OFFSET == 4
+);
+const _: () = assert!(
     len::COIN_LEVEL_NUM_OFFSET == 0
         && len::COIN_AREA_INDEX_OFFSET == 2
         && len::COIN_VALUE_OFFSET == 3
