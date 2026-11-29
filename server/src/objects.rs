@@ -39,7 +39,7 @@ pub const CLAIM_HOLD: Duration = Duration::from_secs(3);
 /// A level and area.
 pub type Place = (i16, u8);
 
-pub use b3313_protocol::objects::CHILD_STATE_LIFETIME;
+use b3313_protocol::objects::CHILD_STATE_LIFETIME;
 /// A player is refreshed every time one is asked for until its owned and gone sets have gone this
 /// many refreshes without changing, three seconds' worth, and after that every
 /// `QUIET_REFRESH_EVERY`th time: a lost packet matters while who runs what is changing, and a

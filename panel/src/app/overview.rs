@@ -17,7 +17,7 @@ use crate::widgets::{
 };
 use b3313_protocol::invite::Invite;
 use b3313_protocol::secure::join_code;
-use b3313_server::address::{Reach, place_to_give};
+use b3313_server::address::{Reach, is_public, place_to_give};
 use b3313_server::health::{self, Health};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, FontWeight, SharedString, Window, div, prelude::*,
@@ -613,6 +613,15 @@ fn where_to_join(reach: Reach, port: &RouterPort) -> (String, String, Option<Soc
             ),
             Some(map.public),
         ),
+        // A public address has no router in front of it, and nothing is asked of one.
+        (Reach::Network(address), _) if is_public(address.ip()) => (
+            address.to_string(),
+            format!(
+                "Players anywhere join at this address, unless a firewall blocks UDP port {}.",
+                address.port()
+            ),
+            Some(address),
+        ),
         (Reach::Network(address), port) => {
             let forward = format!(
                 "forward UDP port {} to this PC on your router and give them your public IP \
@@ -652,6 +661,12 @@ fn where_a_name_leads(reach: Reach, port: &RouterPort) -> String {
             "Invites give this name, which must lead to your public address, {}. Your router \
              opened port {} for this server. A player on your own network joins at {address}.",
             map.public.ip(),
+            address.port()
+        ),
+        (Reach::Network(address), _) if is_public(address.ip()) => format!(
+            "Invites give this name, which must lead to this PC's address, {}, with UDP port {} \
+             open in any firewall.",
+            address.ip(),
             address.port()
         ),
         (Reach::Network(address), _) => format!(

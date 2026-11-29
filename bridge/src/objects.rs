@@ -16,7 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
 
-pub use b3313_protocol::objects::REFRESH_INTERVAL;
+use b3313_protocol::objects::REFRESH_INTERVAL;
 /// How late a refresh may be before it goes ahead of changed states. With more moving objects
 /// than a packet holds, still ones would otherwise never be refreshed; and the server forgets a
 /// spawned enemy it has heard nothing of for `CHILD_STATE_LIFETIME`, and so does every game.

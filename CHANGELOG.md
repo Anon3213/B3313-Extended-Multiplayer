@@ -53,7 +53,8 @@ so the panel builds it again by itself the next time you play.
   writes its settings file for every letter typed in the invite name, offers bot games only
   once you are in the session, has them join your server by its key, restarts nothing if the
   server stopped while you were asked, and Undo after resetting the preferences no longer
-  undoes what you changed since.
+  undoes what you changed since. On a PC with a public address it no longer asks a router to
+  open the port, as `b3313-server` never did, and says players anywhere can join.
 - **`b3313-bridge play`** uses the password the panel remembered for a server given by its
   address, and `B3313_CHAT_HOVER=off` and `B3313_MINIMAP=on` now override the panel's setting.
 - Joining again with a mistyped password no longer makes a new save backup each time, which
