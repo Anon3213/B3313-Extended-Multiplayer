@@ -347,7 +347,13 @@ struct Warping {
     /// then.
     began: Option<Instant>,
     written: Option<(Instant, u32)>,
+    /// When A is next pressed, while the game waits on the player after a warp was written.
+    next_press: Option<Instant>,
 }
+
+/// How long after a warp is written the game is given to arrive by itself before A is pressed
+/// for it: a level's loading, which takes no button.
+const CHOICE_AFTER: Duration = Duration::from_secs(3);
 
 /// Where a warp stands after a turn.
 enum WarpStep {
@@ -365,7 +371,30 @@ impl Warping {
             in_level: area.is_some() && place.0 == level,
             began: None,
             written: None,
+            next_press: None,
         }
+    }
+
+    /// Presses A, if it is due, while a warp that was written waits in a level where Mario
+    /// does not run yet: a level started afresh may show its act's choice first, or a text
+    /// box, and nobody may be at the controller, as in a bot game sent after its player. The
+    /// press lasts a few frames and ends by itself.
+    fn press_through(&mut self, seen: &Seen<'_>, moves: &mut impl Moves) -> io::Result<()> {
+        let Some((written, _)) = self.written else {
+            return Ok(());
+        };
+        if seen.playing || !seen.in_level {
+            return Ok(());
+        }
+        if seen.now >= self.next_press.unwrap_or(written + CHOICE_AFTER) {
+            self.next_press = Some(seen.now + ENTER_PRESS_EVERY);
+            moves.hold(HeldPad {
+                buttons: A_BUTTON,
+                stick: [0, 0],
+                frames: HOLD_FRAMES,
+            })?;
+        }
+        Ok(())
     }
 
     fn advance(&mut self, seen: &Seen<'_>, moves: &mut impl Moves) -> io::Result<WarpStep> {
@@ -408,6 +437,7 @@ impl Warping {
             loads == seen.area_loads && seen.now.saturating_duration_since(at) >= WARP_AGAIN_AFTER
         });
         if !is_due || !seen.playing {
+            self.press_through(seen, moves)?;
             return Ok(WarpStep::Underway);
         }
         match (self.in_level, self.area) {
@@ -418,6 +448,7 @@ impl Warping {
             _ => moves.start_level(self.level)?,
         }
         self.written = Some((seen.now, seen.area_loads));
+        self.next_press = None;
         Ok(WarpStep::Underway)
     }
 }
@@ -1286,6 +1317,48 @@ mod tests {
             }]
         );
         assert!(travel.doing().is_none());
+        Ok(())
+    }
+
+    /// A level started afresh may show its act's choice, where the game waits on the player:
+    /// a bot game sent after its player has nobody at its controller to choose.
+    #[test]
+    fn a_warp_that_lands_on_an_acts_choice_presses_through_it() -> io::Result<()> {
+        let start = Instant::now();
+        let mut record = Record {
+            areas: vec![area(1, &[0x0A])],
+            ..Record::default()
+        };
+        let mut travel = Travel::default();
+        let here = [0.0; 3];
+        let order = Order::Warp {
+            level: 9,
+            area: None,
+        };
+        let playing = seen(start, (6, 1), 3, here, &[]);
+        send(&mut travel, order, Origin::Chat, &playing, &mut record)?;
+        travel.step(&playing, &mut record)?;
+        assert_eq!(record.done, ["start 9"]);
+
+        // The level loads, which takes no button: nothing is pressed while it may still be.
+        let waiting = |after: Duration| Seen {
+            playing: false,
+            ..seen(start + after, (9, 1), 3, here, &[])
+        };
+        travel.step(&waiting(Duration::from_secs(1)), &mut record)?;
+        assert_eq!(record.held, []);
+        // Still no Mario running: A, and A again a second later, not at every turn.
+        for after in [3000, 3100, 4100] {
+            travel.step(&waiting(Duration::from_millis(after)), &mut record)?;
+        }
+        let pressed: Vec<u16> = record.held.iter().map(|pad| pad.buttons).collect();
+        assert_eq!(pressed, [A_BUTTON, A_BUTTON]);
+
+        // Chosen: the level loads and Mario runs, and nothing more is pressed.
+        let arrived = seen(start + Duration::from_secs(6), (9, 1), 4, here, &[]);
+        let reports = travel.step(&arrived, &mut record)?;
+        assert!(reports.iter().any(|report| report.done), "{reports:?}");
+        assert_eq!(record.held.len(), 2);
         Ok(())
     }
 

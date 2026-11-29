@@ -70,6 +70,8 @@ so the panel builds it again by itself the next time you play.
 - **`/warp` no longer stops the game in areas whose painting's way in has nothing behind
   it,** such as areas 6 and 11 of level 6 on the A2 Anniversary Edition: the bridge now knows,
   before it warps, which of an area's ways in Mario can arrive by, and takes one of those.
+- A warp that lands on a level's act selector, or on a text box, presses through it by itself
+  after a few seconds, so a bot game sent after its player no longer waits there for someone.
 - **Joining again works where it did not:** on Linux, a server gone for a moment ended the
   session at once instead of being waited for; and over a slow connection, such as a
   satellite's, a game that had joined could never join again, as each try was given a second.

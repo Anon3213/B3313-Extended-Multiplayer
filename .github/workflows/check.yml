@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 # Actions are named by commit, with the version that commit was. The Rust toolchain is the one
-# rust-toolchain.toml names, which rustup, on every runner, installs.
+# rust-toolchain.toml names, which rustup, on every runner, installs. The tools install-action
+# installs are the versions its own commit names in its manifests, so they change only with it.
 jobs:
   # Everything scripts/check.py runs: formatting, lints, tests and dependency policy, for both
   # Rust workspaces and the Python scripts, on each system the programs run on. The ROM build

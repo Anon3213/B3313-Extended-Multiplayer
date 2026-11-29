@@ -177,11 +177,12 @@ which for a door or a pipe is also where to go to leave by it. Paintings are not
   player who is in another level starts that level first. The level numbers that are no
   level to play in, as 1, the title screen, and others that stop the game, are refused. `welcome` lists the
   levels a warp may name.
-- **Act selectors:** a level started afresh may show its act selector first, where `playing` is
-  false. The warp waits there and presses nothing, and fails after 30 seconds if nobody chooses
-  an act; time the game spends paused is not counted. A `pad` sent to choose one ends the warp,
-  which is told `done` with `"ok":false`, and the game goes on from the act selector as the pad
-  presses.
+- **Act selectors:** a level started afresh may show its act selector first, or a text box,
+  where `playing` is false. The warp gives the level three seconds to load and then presses A
+  once a second until Mario runs, which takes the act the selector offers; it fails after 30
+  seconds if he still does not, and time the game spends paused is not counted. A `pad` sent
+  meanwhile, to choose another act, ends the warp, which is told `done` with `"ok":false`, and
+  the game goes on from the act selector as the pad presses.
 - **Learning the maze:** the `moved` news, kept from session to session, is a graph of where
   each way out of an area leads. The B3313 community's maps, such as
   [b3313-unpacked](https://github.com/b3313-unpacked/b3313-unpacked) and the
