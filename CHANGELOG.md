@@ -28,8 +28,10 @@ so the panel builds it again by itself the next time you play.
 - **Warps no longer stop the game.** A warp into an area with no painting's way in could
   arrive by one of the level's ways out, which stopped the game; and `/goto`, `/follow` and
   bots no longer go after a player whose game says it is somewhere a warp may not go.
-- **Shared progress:** leaving and joining again no longer gives a player a fresh allowance of
-  stars, keys and switches to share.
+- **Shared progress:** leaving and joining again, or joining twice from one address, no longer
+  gives a player a fresh allowance of stars, keys and switches to share; and a new save file
+  given only stars by the session is marked as used, so the file select no longer shows it as
+  new.
 - **Names:** a name that reads as a player's number or an address, such as `5`, `Player 7` or
   `10.0.0.1`, is no longer given, as commands would take it for one; a player the server named for saying
   nothing can no longer take the name of someone whose game went quiet.
