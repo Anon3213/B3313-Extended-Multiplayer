@@ -36,6 +36,21 @@ def _varint(value: int) -> bytes:
         value -= 1
 
 
+def _run_end(source: bytes, target: bytes, position: int, same: bool) -> int:
+    """Where the run from `position` of bytes `same` in both, or not, ends. Equal stretches are
+    passed over a block at a time, as a 96 MB ROM is mostly unchanged; past the end of
+    `source`, every byte is new."""
+    shared = min(len(source), len(target))
+    end = position + 1
+    if same:
+        block = 4096
+        while end + block <= shared and source[end : end + block] == target[end : end + block]:
+            end += block
+    while end < shared and (source[end] == target[end]) == same:
+        end += 1
+    return len(target) if not same and end >= shared else end
+
+
 def make_bps(source: bytes, target: bytes) -> bytes:
     """A BPS patch from `source` to `target`, for files that differ in place.
 
@@ -47,9 +62,7 @@ def make_bps(source: bytes, target: bytes) -> bytes:
     position = 0
     while position < len(target):
         same = position < shared and source[position] == target[position]
-        end = position + 1
-        while end < len(target) and (end < shared and source[end] == target[end]) == same:
-            end += 1
+        end = _run_end(source, target, position, same)
         action = _SOURCE_READ if same else _TARGET_READ
         patch += _varint(((end - position - 1) << 2) | action)
         if not same:
