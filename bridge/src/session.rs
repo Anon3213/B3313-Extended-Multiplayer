@@ -314,7 +314,7 @@ pub fn run(
             (keyboard.as_mut(), pointer.as_mut()),
             &mut people,
             &mut connection,
-            session.playing,
+            session.play.is_playing(),
             now,
         );
         let stepped = people
@@ -330,11 +330,9 @@ pub fn run(
                 )
             })
             .and_then(|removed| {
-                let mut notices = |notice| events(Event::Bot(notice));
-                let drawn = (&session.interpolator, session.playing);
                 if removed.is_none() {
-                    assist.turn(&mailbox, &mut connection, &mut people, drawn, &mut notices)?;
-                    minimap.turn(&mailbox, &mut people, connection.player(), drawn)?;
+                    let link = (&mailbox, &mut connection, &mut people);
+                    helpers_turn(&session, (&mut assist, &mut minimap), link, &mut events)?;
                 }
                 Ok(removed)
             });
@@ -400,6 +398,22 @@ fn player_devices(options: &Options) -> (Option<Keyboard<SystemKeys>>, Option<Sy
         .then(|| SystemPointer::open(options.pid))
         .flatten();
     (keyboard, pointer)
+}
+
+/// Gives the player's travels and bot, and the minimap, their turn after the session's.
+fn helpers_turn<M: ProcessMemory>(
+    session: &Session,
+    (assist, minimap): (&mut Assist, &mut Minimap),
+    (mailbox, connection, people): (&Mailbox<M>, &mut Connection, &mut People),
+    events: &mut impl FnMut(Event),
+) -> io::Result<()> {
+    let mut notices = |notice| events(Event::Bot(notice));
+    // Travel steers and warps only a game that runs: not one paused, where a warp would leave
+    // the pause menu over the next level.
+    let running = (&session.interpolator, session.play == Play::Running);
+    assist.turn(mailbox, connection, people, running, &mut notices)?;
+    let drawn = (&session.interpolator, session.play.is_playing());
+    minimap.turn(mailbox, people, connection.player(), drawn)
 }
 
 /// Takes what the player does at the PC for the game: the keys typed into its chat, if the
@@ -643,6 +657,25 @@ struct HitRings {
 }
 
 /// What a session keeps from one step to the next.
+/// How the game was when the local player was last sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Play {
+    /// With no Mario, at a menu.
+    Away,
+    /// With a Mario, and the chat on its screen, who has not moved on since: paused, or
+    /// stopped. His last state stays published, as it does after the game goes to a menu.
+    Still,
+    /// With a Mario who published anew.
+    Running,
+}
+
+impl Play {
+    /// Whether the game has a Mario, and with him the chat on its screen.
+    fn is_playing(self) -> bool {
+        self != Self::Away
+    }
+}
+
 struct Session {
     shown: ShownPlayers,
     interpolator: Interpolator,
@@ -656,9 +689,8 @@ struct Session {
     rings: HitRings,
     objects: ObjectSync,
     progress: ProgressSync,
-    /// Whether the game was in play when the local player was last sent: it has a Mario,
-    /// and with him the chat on its screen.
-    playing: bool,
+    /// How the game was when the local player was last sent.
+    play: Play,
     /// The count of its Mario's publishings the game last showed, and for how many send
     /// slots it has stood still: see `is_game_running`.
     published: Option<u32>,
@@ -676,7 +708,7 @@ impl Session {
     fn new(now: Instant) -> Self {
         Self {
             world: None,
-            playing: false,
+            play: Play::Away,
             published: None,
             slots_unpublished: 0,
             frames_run: None,
@@ -706,7 +738,7 @@ impl Session {
             objects: self.objects.for_server_joined_again(),
             shown: std::mem::take(&mut self.shown),
             world: self.world.take(),
-            playing: self.playing,
+            play: self.play,
             said_wrong_rom: self.said_wrong_rom,
             progress,
             ..Self::new(now)
@@ -786,11 +818,15 @@ impl Session {
                 None
             };
             let playing = state.is_some();
-            self.playing = playing;
             // A game that is paused, or has stopped for anything else, runs no objects: its
             // state is not sent, so the server has others run the ones it had, where they
             // would stand still for everyone until it went on.
             let running = playing && self.is_game_running(mailbox)?;
+            self.play = match (playing, running) {
+                (_, true) => Play::Running,
+                (true, false) => Play::Still,
+                (false, false) => Play::Away,
+            };
             // Asked after the state was read: an area the state is in was loaded before it.
             let state = match state.filter(|_| running) {
                 Some(state) if self.objects.state_may_go(mailbox)? => Some(state),

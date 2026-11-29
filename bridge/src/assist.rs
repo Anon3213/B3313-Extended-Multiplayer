@@ -161,10 +161,13 @@ impl Assist {
             }
             None => current,
         };
+        // The published state stays after the game goes to its menus; the level the game keeps
+        // says so: the title screen's and the file select's is one of the menus'.
+        let in_level = published.is_some() && travel::check_place(current.0, None).is_ok();
         let seen = Seen {
             now,
-            playing: playing && published.is_some() && place == current,
-            in_level: published.is_some(),
+            playing: playing && in_level && place == current,
+            in_level,
             place,
             area_loads: mailbox.area_loads()?,
             mario,
