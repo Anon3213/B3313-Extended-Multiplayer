@@ -11,6 +11,8 @@ unmaintained = "all"
 # network: the HTTP client among them is GPUI's own, which the panel never uses. Recheck when
 # upgrading GPUI.
 ignore = [
+    # Not built into these programs: see deny.toml at the repository's root, which says why.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek's AVX-512 backend, not built on stable" },
     { id = "RUSTSEC-2025-0052", reason = "async-std, through GPUI's HTTP client" },
     { id = "RUSTSEC-2024-0384", reason = "instant, through GPUI" },
     { id = "RUSTSEC-2024-0436", reason = "paste, a compile-time macro" },
