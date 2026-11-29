@@ -100,11 +100,15 @@ pub struct Proxy {
 }
 
 fn is_quiet(error: &io::Error) -> bool {
-    // Windows reports an earlier send to a closed port as a failed receive. The proxy passes on
-    // what it can; the bridge and server have their own timeouts.
+    // An earlier send to a closed port comes back as a failed receive: on Windows as a reset,
+    // on Linux, to a connected socket, as refused. The proxy passes on what it can; the bridge
+    // and server have their own timeouts, and a server restarting is no reason to stop.
     matches!(
         error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionReset
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
     )
 }
 

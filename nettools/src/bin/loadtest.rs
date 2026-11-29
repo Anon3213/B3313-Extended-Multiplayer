@@ -218,8 +218,11 @@ fn print_server(events: &[Event]) {
         Event::Ticks(report) => Some(*report),
         _ => None,
     });
+    // Each player's first report, as each client counts its own first: a longer run brings more
+    // reports, which summed would count the same players again.
+    let mut seen = std::collections::HashSet::new();
     let (sent, received) = total_rates(events.iter().filter_map(|event| match event {
-        Event::Link(_, report) => Some(report.byte_rates()),
+        Event::Link(player, report) if seen.insert(*player) => Some(report.byte_rates()),
         _ => None,
     }));
     let ticks = ticks.map_or_else(|| "no tick report".to_owned(), |t| t.to_string());
