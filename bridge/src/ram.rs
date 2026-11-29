@@ -226,11 +226,35 @@ fn choose_live_base<M: ProcessMemory>(
         .find(|&(base, value)| timer(base).is_ok_and(|now| now != value))
         .map(|(base, _)| base)
         .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("none of {} candidates has a running game", bases.len()),
-            )
+            let error: Box<dyn std::error::Error + Send + Sync> = if bases.is_empty() {
+                "no copy of the game's code is in the emulator's memory".into()
+            } else {
+                Box::new(NotRunning(bases.len()))
+            };
+            io::Error::new(io::ErrorKind::NotFound, error)
         })
+}
+
+/// The game's code was found, in this many places, but no copy of it runs: it is paused, its
+/// emulator's menu is open, or it has yet to start. Searching more memory finds no more.
+#[derive(Debug)]
+pub struct NotRunning(pub usize);
+
+impl std::fmt::Display for NotRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "none of {} candidates has a running game", self.0)
+    }
+}
+
+impl std::error::Error for NotRunning {}
+
+/// Whether `error`, from `attach`, says the game's code was found but does not run.
+#[must_use]
+pub fn found_not_running(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<NotRunning>())
+        .is_some()
 }
 
 /// Locates the live N64 RAM inside an emulator running `rom`, looking through as much of its
@@ -487,5 +511,11 @@ mod tests {
 
         assert!(choose_live_base(&process, &[0], Duration::ZERO).is_err());
         assert!(choose_live_base(&process, &[], Duration::ZERO).is_err());
+        // Found but not running, which a search of more memory would not mend, is told apart
+        // from not found.
+        let stood_still = choose_live_base(&process, &[0], Duration::ZERO);
+        assert!(stood_still.is_err_and(|error| super::found_not_running(&error)));
+        let nowhere = choose_live_base(&process, &[], Duration::ZERO);
+        assert!(nowhere.is_err_and(|error| !super::found_not_running(&error)));
     }
 }

@@ -637,6 +637,11 @@ fn attach_when_running<'a>(
         match attach(process, rom, search) {
             // The game's code is not in memory, or not running, until the emulator has booted it.
             Err(error) if error.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
+                // Found where the emulator works, but paused, or behind its menu: searching
+                // all its memory finds nothing more, and leaves it holding 1.5 GB for good.
+                if crate::ram::found_not_running(&error) {
+                    full_search_due = Instant::now() + FULL_SEARCH_EVERY;
+                }
                 if !waiting_said {
                     events(Event::WaitingForGame);
                     waiting_said = true;
