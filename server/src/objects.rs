@@ -39,10 +39,7 @@ pub const CLAIM_HOLD: Duration = Duration::from_secs(3);
 /// A level and area.
 pub type Place = (i16, u8);
 
-/// A spawned enemy's state is dropped once its owner has not sent one for this long. Owners refresh
-/// what they run every second, so the enemy is gone or unloaded, and its last state must not land
-/// on one its spawner spawns again later.
-pub const CHILD_STATE_LIFETIME: Duration = Duration::from_secs(3);
+pub use b3313_protocol::objects::CHILD_STATE_LIFETIME;
 /// A player is refreshed every time one is asked for until its owned and gone sets have gone this
 /// many refreshes without changing, three seconds' worth, and after that every
 /// `QUIET_REFRESH_EVERY`th time: a lost packet matters while who runs what is changing, and a

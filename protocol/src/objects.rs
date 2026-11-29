@@ -6,8 +6,20 @@
 //! parameters. The server reads only an object's name and position; the rest passes through to the
 //! games, which validate it.
 
+use std::time::Duration;
+
 /// The highest object number: the game numbers at most one object per pool slot.
 pub const MAX_OBJECT_ID: u16 = 240;
+
+/// An owned object that has not changed is still sent this often, so a player who arrives later,
+/// or missed a packet, learns where it is.
+pub const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The server drops a spawned enemy's state once its owner has not sent one for this long: the
+/// enemy is gone or unloaded, and its last state must not land on one its spawner spawns again
+/// later. Owners refresh well within it.
+pub const CHILD_STATE_LIFETIME: Duration = Duration::from_secs(3);
+const _: () = assert!(2 * REFRESH_INTERVAL.as_millis() < CHILD_STATE_LIFETIME.as_millis());
 
 /// The network part of the game's `struct MpObjectState`, from `id` on.
 pub const OBJECT_STATE_SIZE: usize = 0x34;

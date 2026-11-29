@@ -7,19 +7,16 @@ use crate::layout::len;
 use crate::mailbox::{COIN_ENTRIES, Mailbox, OBJECTS_IN_ENTRIES, ObjectsOut, Place, RingCoin};
 use crate::object_motion::ObjectMotion;
 use crate::ram::ProcessMemory;
-use b3313_protocol::objects::object_id;
+use b3313_protocol::objects::{CHILD_STATE_LIFETIME, object_id};
 use b3313_protocol::{
     GONE_CHILD_SENDS, MAX_GONE_CHILDREN, MAX_OBJECTS_PER_PACKET, ObjectSet, ObjectState,
     ObjectUpdate,
 };
-use b3313_server::objects::CHILD_STATE_LIFETIME;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
 
-/// An owned object that has not changed is still sent this often, so a player who arrives later,
-/// or missed a packet, learns where it is.
-pub const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+pub use b3313_protocol::objects::REFRESH_INTERVAL;
 /// How late a refresh may be before it goes ahead of changed states. With more moving objects
 /// than a packet holds, still ones would otherwise never be refreshed; and the server forgets a
 /// spawned enemy it has heard nothing of for `CHILD_STATE_LIFETIME`, and so does every game.
