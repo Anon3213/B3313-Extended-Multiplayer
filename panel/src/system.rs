@@ -35,10 +35,12 @@ pub fn local_time_of_day() -> Duration {
     }
     #[cfg(not(windows))]
     {
+        // One reading of the clock for the seconds and their fraction, which two readings could
+        // put a second apart.
         let since_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        let now = local_now();
+        let now = local_at(since_epoch.as_secs());
         Duration::from_secs(
             u64::from(now.hour) * 3600 + u64::from(now.minute) * 60 + u64::from(now.second),
         ) + Duration::from_nanos(u64::from(since_epoch.subsec_nanos()))
@@ -216,12 +218,18 @@ pub fn local_now() -> LocalTime {
         let since_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        #[cfg(target_os = "linux")]
-        if let Some(local) = linux::local(since_epoch.as_secs()) {
-            return local;
-        }
-        utc_from_unix(since_epoch.as_secs())
+        local_at(since_epoch.as_secs())
     }
+}
+
+/// The local date and time `seconds` after 1970 began, or UTC's where the system gives none.
+#[cfg(not(windows))]
+fn local_at(seconds: u64) -> LocalTime {
+    #[cfg(target_os = "linux")]
+    if let Some(local) = linux::local(seconds) {
+        return local;
+    }
+    utc_from_unix(seconds)
 }
 
 /// The UTC date and time `seconds` after 1970 began, by Howard Hinnant's days-to-civil method.

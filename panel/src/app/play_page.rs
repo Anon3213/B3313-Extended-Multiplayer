@@ -25,7 +25,7 @@ use b3313_bridge::session::{Event, HEADLINE_MOST};
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::{PublicKey, join_code};
-use b3313_protocol::{HitKind, Outfit, PlayerId, Role, RosterEntry};
+use b3313_protocol::{HitKind, MAX_MESSAGE_LENGTH, Message, Outfit, PlayerId, Role, RosterEntry};
 use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Subscription,
     Window, div, prelude::*,
@@ -424,6 +424,19 @@ impl Play {
 
     fn note(&mut self, text: String) {
         crate::crash::note("play", &text);
+        self.show_event(text);
+    }
+
+    /// Notes a hit between this player and `other`: by their name on the page, and by their
+    /// number in a crash report, which leaves players' names out.
+    fn note_hit(&mut self, other: PlayerId, kind: HitKind, by_them: bool) {
+        let [shown, reported] = [self.called(other), format!("player {}", other.get())]
+            .map(|who| hit_text(&who, kind, by_them));
+        crate::crash::note("play", &reported);
+        self.show_event(shown);
+    }
+
+    fn show_event(&mut self, text: String) {
         self.events.push_front((system::local_time_of_day(), text));
         self.events.truncate(EVENTS);
     }
@@ -520,13 +533,9 @@ impl Panel {
                 self.play.note(text.clone());
                 self.report_problem(text);
             }
-            Notice::Event(Event::Hit(target, kind)) => {
-                let who = self.play.called(target);
-                self.play.note(format!("You {} {who}", hit_word(kind)));
-            }
+            Notice::Event(Event::Hit(target, kind)) => self.play.note_hit(target, kind, false),
             Notice::Event(Event::HitBy(attacker, kind)) => {
-                let who = self.play.called(attacker);
-                self.play.note(format!("{who} {} you", hit_word(kind)));
+                self.play.note_hit(attacker, kind, true);
             }
             Notice::Event(Event::Link(report)) => self.play.link = Some(report),
             Notice::Event(Event::Roster(roster)) => {
@@ -596,20 +605,24 @@ impl Panel {
 
     /// Takes in that the session is joined, as `player`, and remembers its server: now and
     /// not when Join was pressed, as only a server that was joined is one to fill in again,
-    /// and not a mistyped or a dead address.
+    /// and not a mistyped or a dead address. Joined again after the server went silent, it
+    /// is not remembered again: the player may have forgotten it meanwhile.
     fn note_joined(&mut self, player: PlayerId) {
+        let rejoined = matches!(self.play.state, PlayState::Reconnecting { .. });
         self.play.state = PlayState::Playing {
             player,
             since: Instant::now(),
         };
-        let server = self.play.server.clone();
-        let passwords = self
-            .play
-            .kept_passwords
-            .as_ref()
-            .map(|(session, host)| Passwords { session, host });
-        self.preferences.remember_server(&server, passwords);
-        self.save_preferences();
+        if !rejoined {
+            let server = self.play.server.clone();
+            let passwords = self
+                .play
+                .kept_passwords
+                .as_ref()
+                .map(|(session, host)| Passwords { session, host });
+            self.preferences.remember_server(&server, passwords);
+            self.save_preferences();
+        }
         let (place, _) = server_parts(&self.play.server);
         let text = format!("Joined {place} as player {}", player.get());
         self.play.note(text);
@@ -719,10 +732,19 @@ impl Panel {
     }
 
     /// Sends what is typed in the chat's field, if the session is joined, and empties the field.
-    /// The line shows once the server sends it back, as everyone else's do.
+    /// The line shows once the server sends it back, as everyone else's do. A line the chat
+    /// would cut or drop is left in the field, saying why, as the server owner's chat does.
     fn send_chat(&mut self, cx: &mut Context<Self>) {
         let typed = self.play.say.read(cx).text().trim().to_owned();
-        let Some(bridge) = self.play.bridge.as_ref().filter(|_| !typed.is_empty()) else {
+        if typed.is_empty() || self.play.bridge.is_none() {
+            return;
+        }
+        if let Some(why) = chat_refusal(&typed) {
+            self.show_toast(ToastTone::Error, why);
+            cx.notify();
+            return;
+        }
+        let Some(bridge) = &self.play.bridge else {
             return;
         };
         bridge.say(typed);
@@ -922,6 +944,8 @@ impl Panel {
         }
         self.play.building = true;
         let built_from = (Some(sm64.clone()), Some(patch.clone()));
+        // A multiplayer ROM the player chooses meanwhile is theirs, and stays.
+        let rom_before = self.preferences.rom.clone();
         let built = cx
             .background_executor()
             .spawn(async move { game_setup::set_up(&sm64, &patch) });
@@ -940,6 +964,7 @@ impl Panel {
                     return;
                 }
                 match built {
+                    Ok(_) if this.preferences.rom != rom_before => {}
                     Ok(built) => {
                         this.preferences.rom = Some(built.rom);
                         this.save_preferences();
@@ -955,11 +980,7 @@ impl Panel {
         .detach();
     }
 
-    pub(super) fn render_play(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_play(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
         let actions = vec![
             self.arrange_button(ArrangedPage::Play, cx),
@@ -975,7 +996,7 @@ impl Panel {
             ("status", Some(self.render_play_status(&theme, cx))),
             ("chat", self.render_chat_card(&theme, cx)),
             ("server", Some(self.render_server_card(&theme, cx))),
-            ("game", Some(self.render_game_card(&theme, window, cx))),
+            ("game", Some(self.render_game_card(&theme, cx))),
         ];
         let body = self.arranged(&theme, ArrangedPage::Play, panels, cx);
         page_frame(&theme, "Play", subtitle, actions, body)
@@ -1739,12 +1760,7 @@ impl Panel {
     }
 
     /// This PC's side: the player, the multiplayer ROM and the emulator running it.
-    fn render_game_card(
-        &self,
-        theme: &Theme,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_game_card(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         card(theme)
             .p_5()
             .gap_4()
@@ -1844,7 +1860,6 @@ impl Panel {
             .child(self.render_outfits(theme, cx))
     }
 
-    /// The game's three files and the emulator that runs it.
     /// Which version of B3313 the player's game is, and what that decides. Said where the
     /// files are chosen, as two patches of one name can be different versions.
     fn version_hint(&self) -> String {
@@ -1863,6 +1878,7 @@ impl Panel {
         }
     }
 
+    /// The game's three files and the emulator that runs it.
     pub(super) fn game_fields(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let emulators: AnyElement = match self.play.emulators.as_slice() {
             [] if self.play.launcher.is_some() => {
@@ -1967,12 +1983,34 @@ fn saved_server_tip(saved: &SavedServer, key_known: bool) -> String {
     }
 }
 
-/// What a hit of `kind` did, as "You punched Luigi" says it.
-const fn hit_word(kind: HitKind) -> &'static str {
-    match kind {
+/// Why the chat cannot carry `typed`, trimmed, as it is, if it cannot: it takes plain letters,
+/// digits and signs only, which the game's font draws, and lines of `MAX_MESSAGE_LENGTH`
+/// characters at most. Sent anyway, the line would arrive cut, or not at all.
+fn chat_refusal(typed: &str) -> Option<String> {
+    let plain = typed
+        .chars()
+        .all(|character| character.is_ascii_graphic() || character == ' ');
+    match Message::new(typed) {
+        Some(line) if line.as_str() == typed => None,
+        Some(_) if plain => Some(format!(
+            "A line takes at most {MAX_MESSAGE_LENGTH} characters, to fit the chat"
+        )),
+        _ => Some("The chat takes plain letters only: no accents or emoji".to_owned()),
+    }
+}
+
+/// A hit of `kind` between this player and `who`, `by_them` or by this player: "You punched
+/// Luigi", "Luigi punched you".
+fn hit_text(who: &str, kind: HitKind, by_them: bool) -> String {
+    let word = match kind {
         HitKind::Punch => "punched",
         HitKind::Kick => "kicked",
         HitKind::Trip => "tripped",
+    };
+    if by_them {
+        format!("{who} {word} you")
+    } else {
+        format!("You {word} {who}")
     }
 }
 
@@ -2043,8 +2081,27 @@ impl Page {
 
 #[cfg(test)]
 mod tests {
-    use super::{FieldsChange, Filled, playing_headline};
+    use super::{FieldsChange, Filled, chat_refusal, playing_headline};
     use b3313_bridge::session::HEADLINE_MOST;
+    use b3313_protocol::MAX_MESSAGE_LENGTH;
+
+    #[test]
+    fn the_chat_refuses_what_it_would_cut_or_drop_and_says_why() {
+        assert_eq!(chat_refusal("meet at the castle, 2nd floor!"), None);
+        assert_eq!(chat_refusal(&"x".repeat(MAX_MESSAGE_LENGTH)), None);
+        // Cut to fit, it would arrive without its end: refused, saying how long a line may be.
+        let long = chat_refusal(&"x".repeat(MAX_MESSAGE_LENGTH + 1));
+        assert!(
+            long.as_deref()
+                .is_some_and(|why| why.contains(&MAX_MESSAGE_LENGTH.to_string())),
+            "{long:?}"
+        );
+        // Accents would arrive dropped, and a line of nothing else not at all.
+        for not_plain in ["héllo", "日本語", "\u{1f600}"] {
+            let why = chat_refusal(not_plain);
+            assert!(why.is_some() && why != long, "{not_plain}: {why:?}");
+        }
+    }
 
     #[test]
     fn filled_passwords_leave_once_with_their_address_and_come_back_with_it() {

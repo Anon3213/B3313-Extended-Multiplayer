@@ -222,7 +222,7 @@ fn save(
     let opened_for = OPENED.get().map_or_default(Instant::elapsed);
     let adding = written.as_ref().is_some_and(|written| written.is_some());
     let text = if adding {
-        report::another(what, opened_for, backtrace)
+        report::another(what, opened_for, backtrace, dump)
     } else {
         gather(what, backtrace, dump)
     };
@@ -252,7 +252,8 @@ fn save(
 fn gather(what: &What, backtrace: Option<&str>, dump: Option<Result<&str, &str>>) -> String {
     let state = try_lock(&STATE);
     let activity = try_lock(&ACTIVITY).map(|activity| activity.iter().cloned().collect::<Vec<_>>());
-    let preferences = preferences::path().and_then(|path| fs::read_to_string(path).ok());
+    let preferences =
+        preferences::path().and_then(|path| b3313_bridge::files::read_settings(&path).ok());
     let system = system::system_version();
     let commit = env!("B3313_PANEL_COMMIT");
     let build = format!(

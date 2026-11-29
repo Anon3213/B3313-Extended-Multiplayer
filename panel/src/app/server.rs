@@ -343,6 +343,9 @@ impl Panel {
     /// What follows the server's no longer running, however it came to stop.
     fn server_stopped(&mut self) {
         self.dashboard.server_stopped();
+        // Bans asked of this server that it never answered: no answer comes now, and a count
+        // left up would take a moderator's ban on the next server for the panel's own.
+        self.pending.bans_asked = 0;
         // The settings may have changed under the server: the bans are theirs again. Only
         // where a file kept them: bans kept by none go into a file when the server is next
         // started, not into one whose name may be half typed as the server stops.

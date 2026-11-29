@@ -180,12 +180,15 @@ impl Panel {
         cx.notify();
     }
 
-    /// Logs a problem and shows it, alerting the user if the panel is in the background.
+    /// Logs a problem and shows it, alerting the user if the panel is in the background and
+    /// they chose to be alerted to problems.
     pub(super) fn report_problem(&mut self, message: String) {
         self.dashboard
             .note(Kind::Problem, message.clone(), Instant::now());
         self.show_toast(ToastTone::Error, message);
-        self.alert_due = true;
+        if self.preferences.alert_kinds.contains(&Kind::Problem) {
+            self.alert_due = true;
+        }
     }
 
     /// Takes the message at the corner away, fading it unless the system's animations are off.

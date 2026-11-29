@@ -645,13 +645,20 @@ fn where_to_join(reach: Reach, port: &RouterPort) -> (String, String, Option<Soc
         }
         (Reach::Unknown { port }, _) => (
             format!("This PC's IP address, port {port}"),
-            "This PC's network address could not be found. Give players its IP address \
-             (ipconfig shows it) with this port."
-                .to_owned(),
+            format!(
+                "This PC's network address could not be found. Give players its IP address \
+                 ({SHOWS_ADDRESS} shows it) with this port."
+            ),
             None,
         ),
     }
 }
+
+/// The system's own command that shows this PC's IP address.
+#[cfg(windows)]
+const SHOWS_ADDRESS: &str = "ipconfig";
+#[cfg(not(windows))]
+const SHOWS_ADDRESS: &str = "ip addr";
 
 /// What to tell the server's owner about the name their invites give, in place of what
 /// `where_to_join` says of the address: what the name must lead to for a player to arrive.

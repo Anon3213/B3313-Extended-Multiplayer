@@ -10,9 +10,17 @@ use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-/// Entries the log keeps; older ones are dropped. Link reports alone add one a player every few
-/// seconds, so this is about an hour of a full session's reports.
+/// Entries the log keeps; older ones are dropped. The routine reports, two a player and one for
+/// the server every ten seconds, would fill it in about 25 minutes of a full session, so they
+/// are kept to `REPORTS_MOST` of it, and the joins, flags and problems among them stay longer.
 pub const LOG_CAPACITY: usize = 5000;
+/// The most routine reports a full log keeps before it drops the oldest of them rather than the
+/// oldest entry. Dropped `REPORTS_DROPPED` at a time, they stay at least ten minutes of a full
+/// session's.
+const REPORTS_MOST: usize = LOG_CAPACITY / 2;
+/// Reports dropped together once they are over that: one pass over the log for many of them, as
+/// one for each would go over all of it at every report.
+const REPORTS_DROPPED: usize = LOG_CAPACITY / 10;
 
 /// What kind of thing a log entry tells, for filtering and color: the server's own, which
 /// `b3313-server` tags its lines with too.
@@ -414,10 +422,8 @@ impl Dashboard {
     }
 
     fn record(&mut self, kind: Kind, text: String, players: Vec<PlayerId>, now: Instant) {
-        if self.log.len() == LOG_CAPACITY
-            && let Some(dropped) = self.log.pop_front()
-        {
-            self.count_kind(dropped.kind, false);
+        if self.log.len() >= LOG_CAPACITY {
+            self.make_room();
         }
         let at = self.since_opened(now);
         self.count_kind(kind, true);
@@ -429,6 +435,26 @@ impl Dashboard {
             text,
             players,
         });
+    }
+
+    /// Drops from the full log the oldest reports, if they are over their share of it, or else
+    /// its oldest entry. The caller notes that the log changed.
+    fn make_room(&mut self) {
+        if self.kind_count(Kind::Report) <= REPORTS_MOST {
+            if let Some(dropped) = self.log.pop_front() {
+                self.count_kind(dropped.kind, false);
+            }
+            return;
+        }
+        let mut left_to_drop = REPORTS_DROPPED;
+        self.log.retain(|entry| {
+            let dropped = left_to_drop > 0 && entry.kind == Kind::Report;
+            left_to_drop -= usize::from(dropped);
+            !dropped
+        });
+        if let Some(count) = self.kind_counts.get_mut(Kind::Report.index()) {
+            *count = count.saturating_sub(REPORTS_DROPPED - left_to_drop);
+        }
     }
 
     /// Notes that the log is no longer what it was: every change to it comes through here.
@@ -839,6 +865,34 @@ mod tests {
             .filter(|e| e.kind == Kind::Session)
             .count();
         assert_eq!(dashboard.kind_count(Kind::Session), sessions);
+    }
+
+    #[test]
+    fn routine_reports_never_push_the_rest_out_of_the_log() {
+        let now = Instant::now();
+        let mut dashboard = Dashboard::new(now);
+        dashboard.note(Kind::Session, "an early join".to_owned(), now);
+        // Hours of a full session's reports.
+        for count in 0..LOG_CAPACITY * 4 {
+            dashboard.note(Kind::Report, count.to_string(), now);
+        }
+        let log = dashboard.log();
+        assert!(log.len() <= LOG_CAPACITY);
+        assert_eq!(log.front().map(|e| e.text.as_str()), Some("an early join"));
+        let newest = (LOG_CAPACITY * 4 - 1).to_string();
+        assert_eq!(log.back().map(|e| e.text.as_str()), Some(newest.as_str()));
+        // Reports are kept too, the newest of them, and counted as they are.
+        let reports = log.iter().filter(|e| e.kind == Kind::Report).count();
+        assert!(reports >= LOG_CAPACITY / 3, "only {reports} reports kept");
+        assert_eq!(dashboard.kind_count(Kind::Report), reports);
+        // Other entries, which are not routine, still give way to newer ones once they fill it.
+        for count in 0..LOG_CAPACITY {
+            dashboard.note(Kind::Problem, count.to_string(), now);
+        }
+        assert_eq!(dashboard.log().len(), LOG_CAPACITY);
+        assert_eq!(dashboard.kind_count(Kind::Session), 0);
+        let problems = dashboard.kind_count(Kind::Problem);
+        assert_eq!(problems + dashboard.kind_count(Kind::Report), LOG_CAPACITY);
     }
 
     #[test]

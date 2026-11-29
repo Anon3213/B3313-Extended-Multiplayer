@@ -81,8 +81,8 @@ struct Thumb {
     height: Pixels,
 }
 
-/// The shortest a scrollbar's handle gets, however many lines there are.
-const THUMB_MIN: Pixels = px(24.);
+/// The shortest a scrollbar's handle gets, however many lines there are, at 100%.
+const THUMB_MIN: f32 = 24.;
 
 /// One chat's lines, oldest first, and where its list is scrolled to.
 #[derive(Debug, Default)]
@@ -118,21 +118,23 @@ impl ChatLog {
         self.selected || self.scroll.max_offset().height >= px(1.)
     }
 
-    /// The scrollbar's handle, if the lines passed the list's height when last drawn.
-    fn thumb(&self) -> Option<Thumb> {
+    /// The scrollbar's handle, if the lines passed the list's height when last drawn; never
+    /// shorter than `shortest`.
+    fn thumb(&self, shortest: Pixels) -> Option<Thumb> {
         let hidden = self.scroll.max_offset().height;
         let view = self.scroll.bounds().size.height;
-        if hidden < px(1.) || view <= THUMB_MIN {
+        if hidden < px(1.) || view <= shortest {
             return None;
         }
-        let height = (view * (view / (view + hidden))).max(THUMB_MIN);
+        let height = (view * (view / (view + hidden))).max(shortest);
         let top = (view - height) * (-self.scroll.offset().y / hidden).clamp(0., 1.);
         Some(Thumb { top, height })
     }
 
-    /// Scrolls the list as its scrollbar's handle follows the mouse to `y`.
-    fn drag_to(&self, y: Pixels) {
-        let (Some(drag), Some(thumb)) = (self.drag, self.thumb()) else {
+    /// Scrolls the list as its scrollbar's handle, never shorter than `shortest`, follows the
+    /// mouse to `y`.
+    fn drag_to(&self, y: Pixels, shortest: Pixels) {
+        let (Some(drag), Some(thumb)) = (self.drag, self.thumb(shortest)) else {
             return;
         };
         let hidden = self.scroll.max_offset().height;
@@ -350,6 +352,12 @@ impl Panel {
             .into_any_element()
     }
 
+    /// The shortest a scrollbar's handle gets, at the interface size, which the window's rem
+    /// size is set from.
+    fn shortest_thumb(&self) -> Pixels {
+        scaled(THUMB_MIN).to_pixels(px(self.preferences.zoom.rem_size()))
+    }
+
     fn deselect_chat(&mut self, chat: Chat, cx: &mut Context<Self>) {
         let log = self.chat_log_mut(chat);
         if log.selected {
@@ -386,7 +394,8 @@ impl Panel {
                             let held = event.pressed_button == Some(MouseButton::Left);
                             let _ = moved.update(cx, |this, cx| {
                                 if held {
-                                    this.chat_log(chat).drag_to(event.position.y);
+                                    let shortest = this.shortest_thumb();
+                                    this.chat_log(chat).drag_to(event.position.y, shortest);
                                 } else {
                                     this.chat_log_mut(chat).drag = None;
                                 }
@@ -418,7 +427,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let log = self.chat_log(chat);
-        let thumb = log.thumb()?;
+        let thumb = log.thumb(self.shortest_thumb())?;
         let held = log.drag.is_some();
         Some(
             div()

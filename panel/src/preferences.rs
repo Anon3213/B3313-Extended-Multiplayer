@@ -820,10 +820,8 @@ impl Preferences {
     /// while another program holds it. The panel must then not save its preferences, or the
     /// defaults would replace whatever the file has.
     pub fn load(path: &Path) -> Result<Self, String> {
-        // Read as bytes: a file edited by hand and saved in another encoding still has its
-        // settings, where reading it as text would refuse the whole file.
-        match std::fs::read(path) {
-            Ok(bytes) => Ok(Self::parse(&String::from_utf8_lossy(&bytes))),
+        match b3313_bridge::files::read_settings(path) {
+            Ok(text) => Ok(Self::parse(&text)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(format!(
                 "could not read the panel's preferences, so they are the usual ones for now \

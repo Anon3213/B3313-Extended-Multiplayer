@@ -48,10 +48,14 @@ pub fn sound() {
     }
 }
 
-/// Tells the user of a failure that leaves the panel no window to say it in, in a box of the
-/// system's own, and waits for them to close it: Windows', or GNOME's (`zenity`) or KDE's
-/// (`kdialog`). Where there is none, in the terminal.
+/// Tells the user of a failure that leaves the panel no window to say it in, in the terminal
+/// and in a box of the system's own, and waits for them to close it: Windows', or GNOME's
+/// (`zenity`) or KDE's (`kdialog`).
 pub fn say_without_a_window(message: &str) {
+    // Always in the terminal, where there is one: a box may not open, and that cannot be told
+    // from its program's exit, as zenity exits with the same code when it finds no display as
+    // when the user closes its box.
+    eprintln!("{message}");
     #[cfg(target_os = "linux")]
     {
         use std::process::{Command, Stdio};
@@ -70,15 +74,11 @@ pub fn say_without_a_window(message: &str) {
             "--text",
             message,
         ];
-        if shown("zenity", &zenity) || shown("kdialog", &["--title", TITLE, "--error", message]) {
-            return;
+        // KDE's only where GNOME's could not be started, so that the user is not shown two.
+        if !shown("zenity", &zenity) {
+            shown("kdialog", &["--title", TITLE, "--error", message]);
         }
     }
-    say_in_terminal_or_box(message);
-}
-
-/// The last resort of `say_without_a_window`: Windows' box, or the terminal.
-fn say_in_terminal_or_box(message: &str) {
     #[cfg(windows)]
     {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
@@ -89,8 +89,6 @@ fn say_in_terminal_or_box(message: &str) {
         // the box has no window of the panel's to belong to.
         let _ = unsafe { MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR) };
     }
-    #[cfg(not(windows))]
-    eprintln!("{message}");
 }
 
 /// Asks the window manager, as the standard for X11 desktops (EWMH) has it, to mark the panel's

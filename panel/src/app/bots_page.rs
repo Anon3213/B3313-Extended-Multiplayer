@@ -30,6 +30,10 @@ pub(super) struct BotGames {
     /// Until when other programs are kept from taking the focus (`emulator::hold_focus`), while
     /// bot games' windows open, at the latest.
     focus_held_until: Option<Instant>,
+    /// The port a bot connected to the player's own game on, as it was when the switch was
+    /// turned off, which may have been set by hand in the panel's preferences: turned on again,
+    /// it is that port again.
+    own_port_when_off: Option<u16>,
 }
 
 /// The longest the focus is held while bot games open; they are usually in the session, their
@@ -44,11 +48,31 @@ impl Default for BotGames {
             games: Vec::new(),
             joined_with: None,
             focus_held_until: None,
+            own_port_when_off: None,
         }
     }
 }
 
 impl BotGames {
+    /// The port a bot connects to the player's own game on, by `bot_port`, the preference,
+    /// which is None while that is not allowed: the port it would have once it is.
+    fn own_port(&self, bot_port: Option<u16>) -> u16 {
+        bot_port
+            .or(self.own_port_when_off)
+            .unwrap_or(bots::DEFAULT_PORT)
+    }
+
+    /// Turns `bot_port`, the preference, off, keeping its port, or on again with that port.
+    fn switch_own(&mut self, bot_port: &mut Option<u16>) {
+        *bot_port = match bot_port.take() {
+            Some(port) => {
+                self.own_port_when_off = Some(port);
+                None
+            }
+            None => Some(self.own_port(None)),
+        };
+    }
+
     /// Keeps the player's request as they join, for bot games to join the same session.
     pub(super) fn joining(&mut self, request: &Request) {
         self.joined_with = Some(request.clone());
@@ -151,7 +175,7 @@ impl Panel {
 
     /// Whether a bot on this PC may play the player's own game.
     fn render_own_bot(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let port = self.preferences.bot_port.unwrap_or(bots::DEFAULT_PORT);
+        let port = self.play.bots.own_port(self.preferences.bot_port);
         let detail = format!(
             "While you are in a session, a program on this PC alone can connect to \
              127.0.0.1:{port} and play your game: see where Mario and everyone else are, hold \
@@ -172,11 +196,8 @@ impl Panel {
                 "Let a bot play your game",
                 &detail,
                 self.preferences.bot_port.is_some(),
-                cx.listener(move |this, _, _, cx| {
-                    this.preferences.bot_port = match this.preferences.bot_port {
-                        Some(_) => None,
-                        None => Some(port),
-                    };
+                cx.listener(|this, _, _, cx| {
+                    this.play.bots.switch_own(&mut this.preferences.bot_port);
                     this.save_preferences();
                     cx.notify();
                 }),
@@ -247,7 +268,9 @@ impl Panel {
         // the focus as they open.
         self.play.bots.hold_focus();
         for number in 1..=self.play.bots.count {
-            let started = bot_games::port(self.preferences.bot_port, number)
+            // After the port the player's own bridge was started with, which the switch may
+            // have changed since: the bridge keeps it until the session ends.
+            let started = bot_games::port(joined.bot_port, number)
                 .ok_or_else(|| "No port is left after yours for a bot game.".to_owned())
                 .and_then(|port| BotGame::start(&joined, number, port, follow.clone()));
             match started {
@@ -411,5 +434,27 @@ impl Panel {
                     })),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BotGames;
+    use b3313_bridge::bots;
+
+    #[test]
+    fn the_switch_turned_on_again_gives_back_the_port_it_had() {
+        let mut games = BotGames::default();
+        // As set by hand in the panel's preferences.
+        let mut bot_port = Some(40_000);
+        games.switch_own(&mut bot_port);
+        assert_eq!(bot_port, None);
+        assert_eq!(games.own_port(bot_port), 40_000, "the port said meanwhile");
+        games.switch_own(&mut bot_port);
+        assert_eq!(bot_port, Some(40_000));
+        // Never set, it is the usual one.
+        let mut never_set = None;
+        BotGames::default().switch_own(&mut never_set);
+        assert_eq!(never_set, Some(bots::DEFAULT_PORT));
     }
 }

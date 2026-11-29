@@ -563,17 +563,8 @@ impl Panel {
     // --- The window ---
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut losses = Vec::new();
-        if self.running.is_some() {
-            losses.push("The server will stop, disconnecting everyone playing.");
-        } else if self.play.in_session() {
-            // The session is the panel's to keep: a window closed by mistake would take the
-            // player out of it without a word.
-            losses.push("You will leave the session; your game plays on alone.");
-        }
-        if self.form.is_dirty() {
-            losses.push("Unsaved settings will be lost.");
-        }
+        let server_players = self.running.as_ref().map(|_| self.dashboard.player_count());
+        let losses = closing_losses(server_players, self.play.in_session(), self.form.is_dirty());
         if self.closing || losses.is_empty() {
             self.remember_window(window);
             return true;
@@ -703,7 +694,7 @@ impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let page = match self.page {
-            Page::Play => self.render_play(window, cx),
+            Page::Play => self.render_play(cx),
             Page::Overview => self.render_overview(window, cx),
             Page::Players => self.render_players(window, cx),
             Page::Bans => self.render_bans(cx),
@@ -884,6 +875,33 @@ fn window_title(state: Option<(usize, bool)>, playing: Option<&str>) -> String {
     }
 }
 
+/// What closing the window would lose, which asks the user first if anything: `server_players`,
+/// the players on the server while it runs, `in_session`, whether this PC's player is in a
+/// session, and `unsaved`, whether the settings have changes not saved. A running server
+/// always asks, as its owner may not have meant to stop it; it names players only if any.
+fn closing_losses(server_players: Option<usize>, in_session: bool, unsaved: bool) -> Vec<String> {
+    let mut losses = Vec::new();
+    match server_players {
+        Some(0) => losses.push("The server will stop.".to_owned()),
+        Some(1) => {
+            losses.push("The server will stop, disconnecting the one player on it.".to_owned());
+        }
+        Some(players) => losses.push(format!(
+            "The server will stop, disconnecting the {players} players playing."
+        )),
+        // The session is the panel's to keep: a window closed by mistake would take the
+        // player out of it without a word.
+        None if in_session => {
+            losses.push("You will leave the session; your game plays on alone.".to_owned());
+        }
+        None => {}
+    }
+    if unsaved {
+        losses.push("Unsaved settings will be lost.".to_owned());
+    }
+    losses
+}
+
 /// A page's title and actions above, its content scrolling beneath.
 fn page_frame(
     theme: &Theme,
@@ -977,7 +995,21 @@ fn display_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::window_title;
+    use super::{closing_losses, window_title};
+
+    #[test]
+    fn closing_asks_while_a_server_runs_and_names_players_only_if_any() {
+        // Nothing to lose: closed without a question.
+        assert_eq!(closing_losses(None, false, false), Vec::<String>::new());
+        // A server with nobody on it still asks, without saying anyone is disconnected.
+        let empty = closing_losses(Some(0), false, false).join(" ");
+        assert_ne!(empty, "");
+        assert!(!empty.contains("disconnect"), "{empty}");
+        let busy = closing_losses(Some(3), false, false).join(" ");
+        assert!(busy.contains("disconnecting the 3 players"), "{busy}");
+        // Joined to another's server, and settings not saved.
+        assert_eq!(closing_losses(None, true, true).len(), 2);
+    }
 
     #[test]
     fn the_title_says_the_servers_state_first() {

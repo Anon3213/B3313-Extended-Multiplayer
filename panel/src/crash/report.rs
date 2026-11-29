@@ -17,9 +17,10 @@ const LEFT_OUT_KEYS: [&str; 6] = [
 ];
 /// Settings that hold a path, of which a report gives only the file name: folders can name
 /// the user, as on another drive than their user folder.
-const PATH_KEYS: [&str; 6] = [
+const PATH_KEYS: [&str; 7] = [
     "ban_file",
     "key_file",
+    "log_file",
     "rom",
     "sm64_rom",
     "b3313_patch",
@@ -114,19 +115,7 @@ impl Report<'_> {
                 bytes(memory.total)
             );
         }
-        match self.dump {
-            Some(Ok(name)) => {
-                let _ = writeln!(
-                    text,
-                    "Minidump:  {name}, beside this report. Open it in WinDbg or Visual Studio \
-                     with b3313_panel.pdb beside the panel's program.\n           {DUMP_WARNING}"
-                );
-            }
-            Some(Err(problem)) => {
-                let _ = writeln!(text, "Minidump:  could not be written: {problem}");
-            }
-            None => {}
-        }
+        describe_dump(&mut text, self.dump);
         self.panel_state(&mut text);
         heading(&mut text, "Stack trace of the failing thread");
         let _ = writeln!(text, "{}", self.backtrace.unwrap_or(NO_TRACE).trim_end());
@@ -194,19 +183,50 @@ impl Report<'_> {
 }
 
 /// What a later failure in the same run adds to its report, as when a panic on the panel's
-/// thread is followed by Rust's own "panic in a function that cannot unwind".
+/// thread is followed by Rust's own "panic in a function that cannot unwind", or a panic on
+/// another thread by a crash only the system catches, with its minidump.
 #[must_use]
-pub fn another(what: &What, opened_for: Duration, backtrace: Option<&str>) -> String {
+pub fn another(
+    what: &What,
+    opened_for: Duration,
+    backtrace: Option<&str>,
+    dump: Option<Result<&str, &str>>,
+) -> String {
     let mut text = String::new();
     heading(
         &mut text,
         &format!("Then, {} after the panel opened", elapsed(opened_for)),
     );
     describe(&mut text, what);
-    if let Some(backtrace) = backtrace {
-        let _ = writeln!(text, "\n{}", backtrace.trim_end());
+    describe_dump(&mut text, dump);
+    match (backtrace, what) {
+        (Some(backtrace), _) => {
+            let _ = writeln!(text, "\n{}", backtrace.trim_end());
+        }
+        (None, What::Native { .. }) => {
+            let _ = writeln!(text, "\n{NO_TRACE}");
+        }
+        // Rust's second panic, whose trace is the first one's again.
+        (None, What::Panic { .. }) => {}
     }
     text
+}
+
+/// The minidump's line: where it is and that it is not redacted, or why there is none.
+fn describe_dump(text: &mut String, dump: Option<Result<&str, &str>>) {
+    match dump {
+        Some(Ok(name)) => {
+            let _ = writeln!(
+                text,
+                "Minidump:  {name}, beside this report. Open it in WinDbg or Visual Studio \
+                 with b3313_panel.pdb beside the panel's program.\n           {DUMP_WARNING}"
+            );
+        }
+        Some(Err(problem)) => {
+            let _ = writeln!(text, "Minidump:  could not be written: {problem}");
+        }
+        None => {}
+    }
 }
 
 fn heading(text: &mut String, title: &str) {
@@ -372,9 +392,9 @@ pub fn for_sharing(text: &str) -> String {
             Some((key, path)) if PATH_KEYS.contains(&key) => {
                 let _ = writeln!(kept, "{key} = {}", file_name(path));
             }
-            // A server the player joined, by name or IP.
-            Some(("server", address)) => {
-                let _ = writeln!(kept, "server = {}", crate::privacy::hide_server(address));
+            // A server the player joined, or where players reach the server run, by name or IP.
+            Some((key @ ("server" | "invite_address"), address)) => {
+                let _ = writeln!(kept, "{key} = {}", crate::privacy::hide_server(address));
             }
             _ => {
                 let _ = writeln!(kept, "{line}");
@@ -594,10 +614,35 @@ mod tests {
 
     #[test]
     fn a_later_failure_adds_its_own_section() {
-        let text = another(&panic(), Duration::from_secs(3725), Some("   0: frame\n"));
+        let text = another(
+            &panic(),
+            Duration::from_secs(3725),
+            Some("   0: frame\n"),
+            None,
+        );
         assert!(text.contains("Then, 1 h 02 min 05 s after the panel opened"));
         assert!(text.contains("attempt to subtract with overflow"));
         assert!(text.contains("0: frame"));
+        assert!(!text.contains("Minidump"), "{text}");
+        // A crash only the system caught, after a panic on another thread, says where its
+        // minidump is and that it is not redacted, or why it has none, as a first one would.
+        let native = What::Native {
+            thread: "4812".to_owned(),
+            exception: "a stack overflow (0xC00000FD) at 0x00007FF6DEAD0000".to_owned(),
+        };
+        let opened_for = Duration::from_secs(60);
+        let dumped = another(&native, opened_for, None, Some(Ok("crash-2026.dmp")));
+        for expected in ["Minidump:  crash-2026.dmp", DUMP_WARNING, NO_TRACE] {
+            assert!(
+                dumped.contains(expected),
+                "missing {expected:?} in:\n{dumped}"
+            );
+        }
+        let failed = another(&native, opened_for, None, Some(Err("the disk is full")));
+        assert!(
+            failed.contains("could not be written: the disk is full"),
+            "{failed}"
+        );
     }
 
     #[test]
@@ -685,6 +730,12 @@ mod tests {
             host_password: "crown jewels".to_owned(),
             ban_file: Some(PathBuf::from(r"D:\Private\bans.txt")),
             key_file: Some(PathBuf::from(r"D:\Private\server.key")),
+            // Read from a file written for `b3313-server`, which the panel keeps as it found it.
+            standalone: b3313_server::config::Standalone {
+                invite_address: "weegee-home.duckdns.org:41313".to_owned(),
+                log_file: Some(PathBuf::from(r"D:\Private\server.log")),
+                ..b3313_server::config::Standalone::default()
+            },
             ..b3313_server::Config::default()
         };
         let mut preferences = Preferences {
@@ -722,6 +773,12 @@ mod tests {
             "{shared}"
         );
         assert!(shared.contains("b3313_patch = b3313 a2ae.bps"), "{shared}");
+        let shared = for_sharing(&settings.format());
+        assert!(shared.contains("log_file = server.log"), "{shared}");
+        assert!(
+            shared.contains("invite_address = ••••••••:41313"),
+            "{shared}"
+        );
     }
 
     #[test]
