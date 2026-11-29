@@ -5,7 +5,7 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
-## Not yet released
+## 0.4.5
 
 It plays with 0.4.1 to 0.4.4: what the programs tell each other did not change. The game did,
 so the panel builds it again by itself the next time you play.
