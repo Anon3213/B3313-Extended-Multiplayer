@@ -92,14 +92,17 @@ def test_an_address_is_read_as_the_processor_builds_it() -> None:
     code = (
         0x3C088034,  # lui   t0, 0x8034
         0x35099000,  # ori   t1, t0, 0x9000: zero-extended, so 0x80349000
-        0x01294021,  # addu  t0, t1, t1: t0 holds no upper half any more
+        0x01294021,  # addu  t0, t1, t1: neither holds a half, so t0 holds none any more
         0x8D0A0010,  # lw    t2, 0x10(t0): names nothing
+        0x3C018033,  # lui   at, 0x8033
+        0x002E0821,  # addu  at, at, t6: an index added, as IDO indexes an array
+        0x8C2F1234,  # lw    t7, 0x1234(at): names the array's start, 0x80331234
         0x03E00008,  # jr    ra
         0x00000000,  # nop
     )
     rom = Rom(_words(code) + bytes(0x100))
     start = 0x80245000
-    assert rom.addresses_named(start, rom.function_end(start)) == {0x80349000}
+    assert rom.addresses_named(start, rom.function_end(start)) == {0x80349000, 0x80331234}
 
 
 def test_a_name_found_at_two_addresses_is_refused() -> None:

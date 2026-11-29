@@ -39,6 +39,10 @@ _LUI = 0x0F
 _ADDIU = 0x09
 _ORI = 0x0D
 _CACHE = 0x2F
+_REGIMM = 0x01
+# SPECIAL's functions that add two registers.
+_ADDU = 0x21
+_DADDU = 0x2D
 
 # The engine's segments, the same in every version found so far: (RAM start, ROM start, size).
 # Each ROM's own loader is checked against these before anything else is read.
@@ -206,9 +210,20 @@ def _written(word: int) -> tuple[int, ...]:
         return ((word >> 11) & 31,)
     if opcode == _JAL:
         return (31,)
-    # The immediate arithmetic and logic, and the loads into general registers.
-    if 0x08 <= opcode <= 0x0F or 0x20 <= opcode <= 0x27 or opcode in (0x30, 0x34, 0x37):
+    # The immediate arithmetic and logic, moves from the coprocessors, the 64-bit immediates
+    # and unaligned loads, the loads into general registers and the store-conditionals, which
+    # write whether they stored.
+    rt_written = (
+        0x08 <= opcode <= 0x12
+        or 0x18 <= opcode <= 0x1B
+        or 0x20 <= opcode <= 0x27
+        or opcode in (0x30, 0x34, 0x37, 0x38, 0x3C)
+    )
+    if rt_written:
         return ((word >> 16) & 31,)
+    # BLTZAL and BGEZAL, and their likely forms, write the return address.
+    if opcode == _REGIMM and (word >> 16) & 31 in (0x10, 0x11, 0x12, 0x13):
+        return (31,)
     return ()
 
 
@@ -280,6 +295,13 @@ class Rom:
             if base in upper and (opcode in (_ADDIU, _ORI) or _is_memory(opcode)):
                 offset = low if opcode == _ORI else _signed16(low)
                 named.add((upper[base] + offset) & 0xFFFFFFFF)
+            # An index added to the half, as IDO indexes an array (`addu at, at, t6` before
+            # `lw t7, %lo(array)(at)`): the half still names the array's start.
+            if opcode == 0 and word & 0x3F in (_ADDU, _DADDU):
+                halves = [upper[source] for source in (base, target) if source in upper]
+                if len(halves) == 1:
+                    upper[(word >> 11) & 31] = halves[0]
+                    continue
             for written in _written(word):
                 upper.pop(written, None)
         return named
