@@ -176,8 +176,9 @@ which for a door or a pipe is also where to go to leave by it. Paintings are not
   that area's own warp nodes, so an area the level lacks is refused, not entered. Warping to a
   player who is in another level starts that level first. The level numbers that are no
   level to play in, as 1, the title screen, and others that stop the game, are refused, and so
-  is a level this version of B3313 cannot start, as 11 in the A2 Anniversary Edition, which is
-  reached by its painting alone. `welcome` lists the levels a warp may name in the game's
+  is a level this version of B3313 cannot start, as 11 in the A2 Anniversary Edition and 14
+  in the 1.0.2 versions, which are reached by their paintings alone, and an area that stops
+  this version, as area 7 of level 15 in 1.0.2 hotfix 3. `welcome` lists the levels a warp may name in the game's
   version.
 - **Act selectors:** a level started afresh may show its act selector first, or a text box,
   where `playing` is false. The warp gives the level three seconds to load and then presses A

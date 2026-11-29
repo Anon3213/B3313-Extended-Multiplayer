@@ -242,9 +242,25 @@ pub struct Seen<'a> {
 /// The levels a version of B3313 cannot start afresh, by the version's number: started as the
 /// file select starts a level, the game stops, as the level's script has Mario begin in an
 /// area the level lacks (`load_mario_area` reads the area unchecked). Found by the level
-/// sweep, and with one game alone: 11 in the A2 Anniversary Edition, which 1.0.2 hotfix 3
-/// starts well. Such a level is still reached in play, by its painting.
-const STARTS_NOWHERE: [(u8, i16); 1] = [(1, 11)];
+/// sweep, and each with one game alone: 11 in the A2 Anniversary Edition, which the 1.0.2
+/// versions start well, and 14 in both of those, which it starts well. Such a level is still
+/// reached in play, by its painting.
+const STARTS_NOWHERE: [(u8, i16); 3] = [(1, 11), (2, 14), (3, 14)];
+
+/// The areas that stop a version of B3313 when Mario arrives in them, by the version's
+/// number, level and area. Area 7 of level 15 stops 1.0.2 hotfix 3 as it draws an object whose
+/// animation is no animation, with one game alone, arriving by the paintings' node; the same
+/// warp is well in the version with the Unabandoned team's changes, and in the A2 Anniversary
+/// Edition.
+const STOPPING_AREAS: [(u8, i16, u8); 1] = [(2, 15, 7)];
+
+/// Why area `area` of level `level` cannot be warped to in the game numbered `game`, if it
+/// cannot.
+fn cannot_enter(game: u8, level: i16, area: u8) -> Option<String> {
+    STOPPING_AREAS
+        .contains(&(game, level, area))
+        .then(|| format!("Area {area} of level {level} stops the game in this version of B3313."))
+}
 
 /// Why level `level` cannot be warped into from another level in the game numbered `game`, if
 /// it cannot.
@@ -464,6 +480,9 @@ impl Warping {
             return Ok(WarpStep::Underway);
         }
         if let (true, Some(area)) = (self.in_level, self.area) {
+            if let Some(why) = cannot_enter(seen.game, self.level, area) {
+                return Ok(WarpStep::Failed(why));
+            }
             match node_into(&moves.areas()?, self.level, area) {
                 Ok(node) => moves.warp(u8::try_from(self.level).unwrap_or(0), area, node)?,
                 Err(why) => return Ok(WarpStep::Failed(why)),
@@ -751,6 +770,9 @@ impl Travel {
                 if level != seen.place.0
                     && let Some(why) = cannot_start(seen.game, level)
                 {
+                    return Err(why);
+                }
+                if let Some(why) = area.and_then(|area| cannot_enter(seen.game, level, area)) {
                     return Err(why);
                 }
                 Kind::Warp(Warping::to(level, area, seen.place))
@@ -1298,6 +1320,8 @@ mod tests {
         // A bot is not told of a level its version of the game cannot start.
         assert!(!super::warp_levels(1).contains(&11));
         assert!(super::warp_levels(2).contains(&11));
+        assert!(super::warp_levels(1).contains(&14));
+        assert!(!super::warp_levels(3).contains(&14));
         assert_eq!(command("/kick Wario"), None);
         assert_eq!(command("hello /warp"), None);
         assert_eq!(command(""), None);
@@ -1381,6 +1405,24 @@ mod tests {
             refused.as_ref().is_err_and(|why| why.contains("painting")),
             "{refused:?}"
         );
+        assert_eq!(record.done, [""; 0]);
+
+        // An area that stops one version is refused in it, from inside its level too.
+        let area_7 = || Order::Warp {
+            level: 15,
+            area: Some(7),
+        };
+        let (refused, _) =
+            travel.order(area_7(), Origin::Chat, &in_game(2, (15, 1)), &mut record)?;
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains("Area 7")),
+            "{refused:?}"
+        );
+        let (taken, _) = travel.order(area_7(), Origin::Chat, &in_game(3, (15, 1)), &mut record)?;
+        assert_eq!(taken.as_deref(), Ok("Warping to 15-7."));
+        let (stopped, _) =
+            travel.order(Order::Stop, Origin::Chat, &in_game(3, (15, 1)), &mut record)?;
+        assert!(stopped.is_ok(), "{stopped:?}");
         assert_eq!(record.done, [""; 0]);
 
         // Another version of the game starts it.

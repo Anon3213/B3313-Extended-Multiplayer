@@ -70,8 +70,10 @@ so the panel builds it again by itself the next time you play.
 - **`/warp` no longer stops the game in areas whose painting's way in has nothing behind
   it,** such as areas 6 and 11 of level 6 on the A2 Anniversary Edition: the bridge now knows,
   before it warps, which of an area's ways in Mario can arrive by, and takes one of those.
-- **`/warp 11` is refused on the A2 Anniversary Edition,** where starting that level stops the
-  game, and `/goto` and `/follow` do not start it either: it is reached by its painting.
+- **Warps that would stop the game are refused,** by the version of B3313: `/warp 11` on
+  the A2 Anniversary Edition and `/warp 14` on the 1.0.2 versions, where starting that level
+  stops the game (`/goto` and `/follow` do not start it either: it is reached by its
+  painting), and `/warp 15 7` on 1.0.2 hotfix 3, whose area 7 of level 15 stops the game.
 - A warp that lands on a level's act selector, or on a text box, presses through it by itself
   after a few seconds, so a bot game sent after its player no longer waits there for someone.
 - **Joining again works where it did not:** on Linux, a server gone for a moment ended the
