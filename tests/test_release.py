@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from release import license_texts, linked_crates, names_home
+from release import license_texts, linked_crates, names_home, remove_earlier_archives
 
 
 def _package(name: str) -> dict[str, Any]:
@@ -94,3 +94,17 @@ def test_a_link_to_a_license_is_not_its_text(tmp_path: Path) -> None:
     (tmp_path / "LICENSE-APACHE").write_text("../LICENSE-APACHE")
     (tmp_path / "README.md").write_text("not a license")
     assert license_texts(tmp_path) == ["Permission is hereby granted\nfree of charge"]
+
+
+def test_a_new_run_takes_away_its_releases_earlier_archives_and_no_others(tmp_path: Path) -> None:
+    name = "B3313-Extended-Multiplayer-1.2.3-windows-x64"
+    earlier = [f"{name}.zip", f"{name}.zip.sha256", f"{name}.tar.gz", f"{name}.tar.gz.sha256"]
+    another_version = "B3313-Extended-Multiplayer-1.2.2-windows-x64.zip"
+    for file in [*earlier, another_version]:
+        (tmp_path / file).write_text("built before")
+    # The folder the release is gathered in, which the build makes afresh itself.
+    (tmp_path / name).mkdir()
+
+    remove_earlier_archives(tmp_path, name)
+
+    assert sorted(file.name for file in tmp_path.iterdir()) == sorted([another_version, name])

@@ -22,6 +22,11 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PTH", "C4"]
 include = ["scripts", "tests"]
 typeCheckingMode = "strict"
 extraPaths = ["scripts"]
+# Checked as on Windows, whichever system runs pyright: the test harness kept on the maintainer's
+# PC drives Windows through its own libraries and runs only there, and pyright reads the
+# standard library's stubs for one system per run, not per file. The scripts git has choose a
+# system at run time, which pyright checks both ways, but for one line of build_game.py.
+pythonPlatform = "Windows"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

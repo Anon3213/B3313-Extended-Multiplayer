@@ -341,6 +341,15 @@ def _archive(folder: Path, name: str) -> Path:
     return archive
 
 
+def remove_earlier_archives(dist: Path, name: str) -> None:
+    """Takes out of `dist` what an earlier run made of the release `name`, before this run
+    builds it again: a run that fails or is refused then leaves no archive that looks like its
+    own."""
+    for archive in (f"{name}.zip", f"{name}.tar.gz"):
+        (dist / archive).unlink(missing_ok=True)
+        (dist / f"{archive}.sha256").unlink(missing_ok=True)
+
+
 def build_release() -> None:
     environment = _build_environment()
     _copy_sources()
@@ -349,6 +358,7 @@ def build_release() -> None:
         version = tomllib.load(manifest)["package"]["version"]
     system = "windows" if _ON_WINDOWS else "linux"
     name = f"B3313-Extended-Multiplayer-{version}-{system}-x64"
+    remove_earlier_archives(DIST, name)
 
     # The toolchain rust-toolchain.toml names, into the release folder if it is not there,
     # named here, as a rustup older than 1.28 (Ubuntu's) installs nothing unnamed. Nothing
