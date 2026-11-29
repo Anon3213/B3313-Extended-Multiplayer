@@ -57,8 +57,24 @@ pub const INTERACTION_REACH: f32 = 1000.0;
 /// what they left behind. A host who is heard keeps the role from anyone else who has the
 /// password.
 const HOST_SILENT_AFTER: Duration = Duration::from_secs(2);
-/// How many addresses' progress allowances are kept, with their players or after they leave.
+/// How many addresses' allowances are kept, with their players or after they leave.
 const ALLOWANCES_KEPT: usize = 64;
+
+/// What the players of one address may still add for everyone: progress, and coins.
+#[derive(Debug)]
+struct Allowances {
+    progress: Allowance,
+    coins: CoinAllowance,
+}
+
+impl Allowances {
+    fn new(now: Instant) -> Self {
+        Self {
+            progress: Allowance::new(now),
+            coins: CoinAllowance::new(now),
+        }
+    }
+}
 
 /// What a line in the chat from the server's owner is marked as, typed at the console or in
 /// the panel. Not "Host": that is the player in the session who holds the host's role, who
@@ -107,10 +123,10 @@ struct Player {
     /// player has yet to be sent.
     world_resends: u8,
     progress_resends: u8,
-    /// Which of this player's coins have been taken, so repeats are dropped; how many coins'
-    /// worth it may still collect for everyone; and others' coins to send it.
+    /// Which of this player's coins have been taken, so repeats are dropped, and others' coins
+    /// to send it. How many coins' worth it may still collect for everyone is its address's
+    /// (`Session::allowances`).
     coins_taken: Inbox,
-    coin_allowance: CoinAllowance,
     coins: Outbox<Coin>,
     /// The place whose earlier coins this player has been sent, so they go once on arriving.
     coins_told_of: Option<objects::Place>,
@@ -166,10 +182,10 @@ pub struct Session {
     /// The named coins collected where players are, for games that come there later.
     collected: CollectedCoins,
     progress: SessionProgress,
-    /// The progress allowance of each address players play from, shared by all of them and
-    /// kept after they leave, the one used last last: leaving and joining again, or joining
-    /// twice, is no way to a full one, and progress shared can never be taken back.
-    allowances: Vec<(IpAddr, Allowance)>,
+    /// The progress and coin allowances of each address players play from, shared by all of
+    /// them and kept after they leave, the one used last last: leaving and joining again, or
+    /// joining twice, is no way to full ones, and what is shared can never be taken back.
+    allowances: Vec<(IpAddr, Allowances)>,
     people: People,
     /// Removals the host or a moderator asked for in the chat, for `serve` to carry out: it
     /// holds the socket and the bans. A removal is with the place in the order of joining
@@ -287,7 +303,7 @@ impl Session {
             }
             // Sent again until the roster shows it, so most of these change nothing.
             (Packet::Wear(outfit), Some(index)) => {
-                self.people.wear(Self::id(index)?, outfit);
+                self.people.wear_asked(Self::id(index)?, outfit, now);
                 None
             }
             (
@@ -455,7 +471,6 @@ impl Session {
                 world_resends: SETTLING_RESENDS,
                 progress_resends: 0,
                 coins_taken: Inbox::default(),
-                coin_allowance: CoinAllowance::new(now),
                 coins: Outbox::default(),
                 coins_told_of: None,
             });
@@ -651,8 +666,14 @@ impl Session {
                 if target == actor {
                     return Err("You cannot remove yourself.".to_owned());
                 }
-                if role != Role::Host && self.people.role_of(target).moderates() {
-                    return Err("Only the host can remove a moderator.".to_owned());
+                match self.people.role_of(target) {
+                    Role::Host => {
+                        return Err("Nobody can remove the host.".to_owned());
+                    }
+                    Role::Moderator if role != Role::Host => {
+                        return Err("Only the host can remove a moderator.".to_owned());
+                    }
+                    Role::Moderator | Role::Player => {}
                 }
                 if matches!(command, ChatCommand::Ban(_)) {
                     self.may_ban_address_of(actor, target)?;
@@ -990,7 +1011,8 @@ impl Session {
     }
 
     /// Takes a coin the player at `from` collected, unless it repeats one already taken, and
-    /// passes it to every other player in that level, within the collector's allowance.
+    /// passes it to every other player in that level, within the allowance of the collector's
+    /// address.
     fn take_coin(&mut self, from: usize, coin: Coin, now: Instant) {
         let Some(collector) = self.players.get_mut(from).and_then(Option::as_mut) else {
             return;
@@ -1006,8 +1028,10 @@ impl Session {
         if place_of(&state).0 != coin.level {
             return;
         }
-        if !collector.coin_allowance.take(coin.value, now) {
-            if collector.coin_allowance.may_log_refusal(now)
+        let allowance =
+            &mut shared_allowances(&mut self.allowances, collector.address.ip(), now).coins;
+        if !allowance.take(coin.value, now) {
+            if allowance.may_log_refusal(now)
                 && let Some(id) = Self::id(from)
             {
                 self.events.push(Event::CoinsRefused(id));
@@ -1058,8 +1082,8 @@ impl Session {
         ) else {
             return;
         };
-        let allowance = shared_allowance(&mut self.allowances, player.address.ip(), now);
-        match self.progress.receive(report, allowance, now) {
+        let allowances = shared_allowances(&mut self.allowances, player.address.ip(), now);
+        match self.progress.receive(report, &mut allowances.progress, now) {
             Outcome::Added(count) => self.events.push(Event::ProgressAdded(id, count)),
             // Reported again every second until it is taken; said only now and then.
             Outcome::Refused(count) if player.progress_refusals.allow(now) => {
@@ -1262,13 +1286,13 @@ fn states_present(players: &[Option<Player>]) -> u16 {
         .fold(0, |mask, id| mask | id.bit())
 }
 
-/// The progress allowance of address `ip`, from `allowances`, where it is made full if it is not
-/// there yet, and moved last as the one used last; the one used longest ago goes to make room.
-fn shared_allowance(
-    allowances: &mut Vec<(IpAddr, Allowance)>,
+/// The allowances of address `ip`, from `allowances`, where they are made full if they are not
+/// there yet, and moved last as the ones used last; those used longest ago go to make room.
+fn shared_allowances(
+    allowances: &mut Vec<(IpAddr, Allowances)>,
     ip: IpAddr,
     now: Instant,
-) -> &mut Allowance {
+) -> &mut Allowances {
     let ip = ip.to_canonical();
     let kept = if let Some(index) = allowances.iter().position(|&(kept, _)| kept == ip) {
         allowances.remove(index).1
@@ -1276,7 +1300,7 @@ fn shared_allowance(
         if allowances.len() >= ALLOWANCES_KEPT {
             allowances.remove(0);
         }
-        Allowance::new(now)
+        Allowances::new(now)
     };
     allowances.push((ip, kept));
     let (_, allowance) = allowances
@@ -2428,6 +2452,48 @@ mod tests {
         assert_eq!(added(&mut session), 0);
     }
 
+    /// Coins shared count for everyone at once, so leaving and joining again is no way to a
+    /// full coin allowance either.
+    #[test]
+    fn joining_again_does_not_fill_the_coin_allowance() {
+        let mut session = Session::new();
+        let now = Instant::now();
+        let playing = Packet::State {
+            sequence: 1,
+            state: state(0),
+        };
+        let coins = |count: u16| {
+            let coin = |id| Coin {
+                level: 16,
+                area: 1,
+                name: 0,
+                value: 1,
+                id,
+            };
+            Packet::Coins((0..count).map(coin).collect())
+        };
+        let refused = |session: &mut Session| {
+            let events = session.take_events();
+            events
+                .iter()
+                .any(|event| matches!(event, Event::CoinsRefused(_)))
+        };
+        send(&mut session, client(0), &hello(), now);
+        send(&mut session, client(1), &hello(), now);
+        send(&mut session, client(1), &playing, now);
+        // A whole allowance's worth at once.
+        send(&mut session, client(1), &coins(40), now);
+        assert!(!refused(&mut session));
+
+        // Gone, and back at once from the same address and another port.
+        send(&mut session, client(1), &Packet::Bye, now);
+        let again = SocketAddr::from((client(1).ip(), 9000));
+        send(&mut session, again, &hello(), now);
+        send(&mut session, again, &playing, now);
+        send(&mut session, again, &coins(1), now);
+        assert!(refused(&mut session));
+    }
+
     /// A session with a host password, and players 0, 1 and 2 called Mario, Luigi and Peach;
     /// Mario's bridge knows the password.
     fn named_session(now: Instant) -> Session {
@@ -2892,10 +2958,16 @@ mod tests {
                 .take_events()
                 .contains(&Event::RoleChanged(id(1), Role::Moderator))
         );
+        chat_for(&mut session, 1, now);
         say(&mut session, 1, 2, "/kick 2", now);
         say(&mut session, 1, 3, "/ban Mario", now);
         say(&mut session, 1, 4, "/kick Luigi", now);
         assert_eq!(session.take_orders(), [Command::Kick(id(2))]);
+        // Told that Mario is the host, whom he cannot remove, and not that he is a moderator.
+        let refused = chat_for(&mut session, 1, now);
+        let says = |words: &str| refused.iter().any(|line| line.contains(words));
+        assert!(says("remove the host"), "{refused:?}");
+        assert!(!says("moderator"), "{refused:?}");
 
         // And the host may remove a moderator.
         say(&mut session, 0, 1, "/ban Luigi", now);

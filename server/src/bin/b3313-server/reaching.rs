@@ -12,7 +12,9 @@ pub enum Router {
     /// Not asked: the server listens on this machine alone or on a public address, or
     /// `open_port` is no.
     NotAsked,
-    Asking,
+    /// Being asked, by the request of this number: the answer to any other is no longer
+    /// wanted.
+    Asking(u64),
     Open(PortMap),
     Refused(String),
 }
@@ -22,7 +24,9 @@ pub struct Reaching {
     reach: Reach,
     key: PublicKey,
     invite_address: String,
-    pub router: Router,
+    router: Router,
+    /// How many requests to the router have been made.
+    requests: u64,
 }
 
 impl Reaching {
@@ -33,6 +37,7 @@ impl Reaching {
             key,
             invite_address: invite_address.to_owned(),
             router: Router::NotAsked,
+            requests: 0,
         }
     }
 
@@ -48,10 +53,44 @@ impl Reaching {
 
     /// The address on this machine's network to ask the router to open, if it is to be asked:
     /// only a private one, as a public address has no router in front of it to ask.
-    pub fn to_open(&self, open_port: bool) -> Option<SocketAddr> {
+    fn to_open(&self, open_port: bool) -> Option<SocketAddr> {
         match self.router {
             Router::NotAsked => port_to_open(self.reach, open_port),
             _ => None,
+        }
+    }
+
+    /// Starts a request to the router, if it is to be asked: the address to open, and the
+    /// request's number, which its answer is to come with.
+    pub fn begin_asking(&mut self, open_port: bool) -> Option<(SocketAddr, u64)> {
+        let local = self.to_open(open_port)?;
+        self.requests += 1;
+        self.router = Router::Asking(self.requests);
+        Some((local, self.requests))
+    }
+
+    /// Takes the router's answer to request number `request`, and says whether it was taken:
+    /// not if a restart has asked otherwise since. A port opened and not taken closes as it
+    /// is dropped.
+    pub fn answered(&mut self, request: u64, answer: Result<PortMap, String>) -> bool {
+        if !matches!(self.router, Router::Asking(asked) if asked == request) {
+            return false;
+        }
+        self.router = match answer {
+            Ok(map) => Router::Open(map),
+            Err(why) => Router::Refused(why),
+        };
+        true
+    }
+
+    /// Takes `open_port` as a restart read it. A port open or being asked for is let go if it is
+    /// now no, which closes it on the router, and a refusal is forgotten so that the router is
+    /// asked again: its owner may have turned `UPnP` on since.
+    pub fn restarted(&mut self, open_port: bool) {
+        match self.router {
+            Router::Open(_) | Router::Asking(_) if !open_port => self.router = Router::NotAsked,
+            Router::Refused(_) => self.router = Router::NotAsked,
+            Router::NotAsked | Router::Open(_) | Router::Asking(_) => {}
         }
     }
 
@@ -90,7 +129,7 @@ impl Reaching {
             (Reach::Network(heard), _) if is_public(heard.ip()) => format!(
                 "Players anywhere can join at {heard}, unless a firewall blocks UDP port {port}."
             ),
-            (Reach::Network(heard), Router::Asking) => format!(
+            (Reach::Network(heard), Router::Asking(_)) => format!(
                 "Players on this network can join at {heard}. Asking the router to open UDP \
                  port {port} for players over the internet..."
             ),
@@ -144,8 +183,9 @@ impl Reaching {
 
 #[cfg(test)]
 mod tests {
-    use super::Reaching;
+    use super::{Reaching, Router};
     use b3313_protocol::secure::{SecureError, ServerKey, split_join_code};
+    use b3313_server::port_map::PortMap;
     use std::net::{Ipv4Addr, SocketAddr};
 
     #[test]
@@ -168,6 +208,38 @@ mod tests {
         assert!(described.contains("Players anywhere can join at 203.0.113.9:41313"));
         // A public address has no router in front of it to ask.
         assert_eq!(named.to_open(true), None);
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_restart_reads_decides_whether_the_router_is_asked() -> Result<(), SecureError> {
+        let key = ServerKey::generate()?.public();
+        let lan = SocketAddr::from((Ipv4Addr::new(192, 168, 1, 20), 41313));
+        let mut reaching = Reaching::new(lan, key, "");
+        let refused = || Err::<PortMap, _>("UPnP is off.".to_owned());
+
+        // open_port turned off while the router was being asked: its answer comes too late.
+        let Some((_, first)) = reaching.begin_asking(true) else {
+            unreachable!("a private address is asked for");
+        };
+        reaching.restarted(false);
+        assert!(!reaching.answered(first, refused()));
+        assert!(matches!(reaching.router, Router::NotAsked));
+
+        // Turned on again: only the newest request's answer counts.
+        reaching.restarted(true);
+        let Some((_, second)) = reaching.begin_asking(true) else {
+            unreachable!("asked again once open_port is yes");
+        };
+        assert!(!reaching.answered(first, refused()));
+        assert!(reaching.answered(second, refused()));
+        assert!(matches!(reaching.router, Router::Refused(_)));
+
+        // Refused, the router is asked again only after a restart, as its owner may have
+        // turned UPnP on.
+        assert_eq!(reaching.begin_asking(true), None);
+        reaching.restarted(true);
+        assert!(reaching.begin_asking(true).is_some());
         Ok(())
     }
 }

@@ -143,9 +143,11 @@ them:
 When the server starts, it says who can join and prints the join code (your address, `#`, and
 the key) to give your players; `invite` prints it again.
 
-To keep a server running after you close the terminal, run it in `tmux` or `screen`, or as a
-service. Ctrl+C, or a stop from a service manager (SIGTERM), ends the session for everyone, and
-SIGHUP restarts it with its settings read again, as `restart` does.
+Ctrl+C, or a stop from a service manager (SIGTERM), ends the session for everyone. To keep a
+server running after you close the terminal, run it in `tmux` or `screen`, or as a service. On
+Linux, closing the terminal ends the session as Ctrl+C does, and SIGHUP to a server whose input
+is not a terminal, such as a service, restarts it with its settings read again, as `restart`
+does.
 
 A server run this way has no host until you name one with `host <player>`, or a player joins
 with its `host_password`: they open **Advanced** on the panel's **Play** page and type it

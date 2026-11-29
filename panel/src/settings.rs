@@ -85,7 +85,7 @@ pub const GROUPS: [Group; 6] = [
         title: "Rate limits",
         detail: None,
         fields: &[
-            number("packets_per_second", "Packets per address", "per second"),
+            number("packets_per_second", "Packets per player", "per second"),
             number("joins_per_second", "Join attempts", "per second"),
         ],
     },

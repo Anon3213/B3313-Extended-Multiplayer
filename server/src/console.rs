@@ -61,8 +61,14 @@ impl Command {
     /// Fails, with a message for whoever typed it, on anything that is not a command.
     pub fn parse(line: &str) -> Result<Self, String> {
         let line = line.trim_start();
-        let line = line.strip_prefix('/').unwrap_or(line);
-        let words: Vec<&str> = line.split_whitespace().collect();
+        let line = line.strip_prefix('/').unwrap_or(line).trim_start();
+        // The command's word in any case, as the chat's.
+        let command = line.split_whitespace().next().map(str::to_ascii_lowercase);
+        let words: Vec<&str> = command
+            .as_deref()
+            .into_iter()
+            .chain(line.split_whitespace().skip(1))
+            .collect();
         let player = |word: &str| {
             word.parse()
                 .ok()
@@ -72,7 +78,7 @@ impl Command {
         match words.as_slice() {
             // The message as typed, with its own spacing, after the word.
             ["say", _, ..] => {
-                let said = line.trim_start().strip_prefix("say").unwrap_or_default();
+                let said = line.get("say".len()..).unwrap_or_default();
                 let said = said.trim();
                 // Said so here, as the chat would cut the line's end off without a word.
                 if said.chars().count() > MOST_SAID {
@@ -224,6 +230,11 @@ mod tests {
         assert_eq!(
             with_numbers("host Luigi", players()),
             Ok("host 3".to_owned())
+        );
+        // The command's word in any case, as the chat takes it.
+        assert_eq!(
+            with_numbers("/Kick luigi", players()),
+            Ok("/Kick 3".to_owned())
         );
         // A number, an address and a command that names nobody are as typed.
         assert_eq!(with_numbers("kick 5", players()), Ok("kick 5".to_owned()));

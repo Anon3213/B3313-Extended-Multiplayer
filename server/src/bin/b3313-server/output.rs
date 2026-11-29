@@ -9,7 +9,7 @@ use crate::clock;
 use b3313_server::config::Standalone;
 use b3313_server::{Event, Kind};
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 /// The widest kind's mark, `[moderation]`: every line's text starts after as many columns, so a
@@ -17,6 +17,8 @@ use std::path::PathBuf;
 const MARK_WIDTH: usize = 12;
 
 pub struct Output {
+    /// Where the log is shown: the program's own output, unless a test gives another.
+    console: Box<dyn Write + Send>,
     /// Whether the console is systemd's journal (it says so in `JOURNAL_STREAM`).
     journal: bool,
     file: Option<(PathBuf, File)>,
@@ -26,8 +28,16 @@ pub struct Output {
 
 impl Output {
     pub fn new() -> Self {
+        Self::to(
+            Box::new(io::stdout()),
+            std::env::var_os("JOURNAL_STREAM").is_some(),
+        )
+    }
+
+    fn to(console: Box<dyn Write + Send>, journal: bool) -> Self {
         Self {
-            journal: std::env::var_os("JOURNAL_STREAM").is_some(),
+            console,
+            journal,
             file: None,
             reports: false,
         }
@@ -78,11 +88,14 @@ impl Output {
         let mut failed = None;
         for line in text.lines() {
             let marked = format!("{mark:<MARK_WIDTH$} {line}");
-            if self.journal {
-                println!("<{}>{marked}", priority(kind));
+            // A console gone, as a terminal closed or a pipe whose reader ended, must not stop
+            // the server: the players would be left with nothing, and the log file may still
+            // be written.
+            let _ = if self.journal {
+                writeln!(self.console, "<{}>{marked}", priority(kind))
             } else {
-                println!("{time} {marked}");
-            }
+                writeln!(self.console, "{time} {marked}")
+            };
             if let Some((path, file)) = &mut self.file
                 && let Err(error) = writeln!(file, "{time} {marked}")
             {
@@ -106,5 +119,50 @@ fn priority(kind: Kind) -> u8 {
         Kind::Flag => 4,
         Kind::Problem => 3,
         Kind::Session | Kind::Moderation | Kind::Gameplay | Kind::Chat | Kind::Report => 6,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Output;
+    use b3313_server::Kind;
+    use b3313_server::config::Standalone;
+    use std::io::{self, Write};
+
+    /// A console that can no longer be written to, as a terminal closed.
+    struct Gone;
+
+    impl Write for Gone {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_console_gone_stops_nothing_and_the_log_file_goes_on() -> Result<(), String> {
+        let name = format!("b3313-console-gone-{}.log", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&path);
+        let mut out = Output::to(Box::new(Gone), false);
+        let settings = Standalone {
+            log_file: Some(path.clone()),
+            ..Standalone::default()
+        };
+        out.configure(&settings)?;
+        out.note(Kind::Session, "first");
+        out.note(Kind::Problem, "second");
+        drop(out);
+        let written = std::fs::read_to_string(&path).map_err(|error| error.to_string());
+        let _ = std::fs::remove_file(&path);
+        let written = written?;
+        assert!(
+            written.contains("first") && written.contains("second"),
+            "{written}"
+        );
+        Ok(())
     }
 }

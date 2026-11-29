@@ -72,7 +72,14 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || ip.is_broadcast()
                 || shared)
         }
-        IpAddr::V6(ip) => !(ip.is_loopback() || ip.is_unspecified()),
+        IpAddr::V6(ip) => {
+            let [first, ..] = ip.segments();
+            // fc00::/7, unique local: a network's own, as 192.168.0.0/16 is. fe80::/10, link
+            // local: one link's alone.
+            let unique_local = first & 0xFE00 == 0xFC00;
+            let link_local = first & 0xFFC0 == 0xFE80;
+            !(ip.is_loopback() || ip.is_unspecified() || unique_local || link_local)
+        }
     }
 }
 
@@ -167,6 +174,10 @@ mod tests {
             "127.0.0.1",
             "0.0.0.0",
             "::1",
+            "fd12:3456::1",
+            "fc00::1",
+            "fe80::1",
+            "febf::1",
         ];
         let parse = |text: &str| text.parse::<IpAddr>().ok();
         for address in public {

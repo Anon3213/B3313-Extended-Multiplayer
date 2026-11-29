@@ -102,8 +102,8 @@ impl Gate {
     ) -> Option<Vec<u8>> {
         let packet = Packet::decode(data);
         // A packet sealed under a player's channel proves it is theirs, and spends their
-        // allowance. Anything else spends that of an address that has proved nothing, even
-        // one that claims a player's address: a forged flood must not cut the player off.
+        // allowance. Nothing else does, even one that claims a player's address: a forged
+        // flood must not cut the player off.
         let opened = match &packet {
             Ok(Packet::Sealed { nonce, sealed }) => {
                 let peer = self.peers.get_mut(&from);
@@ -111,20 +111,13 @@ impl Gate {
             }
             _ => None,
         };
-        let allowed = if opened.is_some() {
-            self.limits.allow_packet(from, now)
-        } else {
-            self.limits.allow_unproven(from, now)
-        };
-        if !allowed {
+        if opened.is_some() && !self.limits.allow_packet(from, now) {
             self.rate_limited += 1;
             return None;
         }
         let packet = match packet {
             Ok(packet) => packet,
-            Err(DecodeError::WrongVersion(_)) => {
-                return Some(Packet::Rejected(RejectReason::WrongVersion).encode());
-            }
+            Err(DecodeError::WrongVersion(_)) => return self.wrong_version(data.len(), now),
             // Anything else is noise or an attack, and an answer would only help either.
             Err(_) => return None,
         };
@@ -145,9 +138,26 @@ impl Gate {
                 game,
                 handshake,
             } => self.hello(session, from, cookie, game, &handshake, now),
-            // Game packets must be sealed; the rest are the server's own.
+            // Game packets must be sealed; the rest are the server's own. Unanswered and kept
+            // nowhere, these cost no more than reading them, so they spend no allowance.
             _ => None,
         }
+    }
+
+    /// Tells a sender of another protocol version so, within what strangers may send, and only
+    /// if it sent at least as much as the answer: a stranger is never answered with more.
+    fn wrong_version(&mut self, received: usize, now: Instant) -> Option<Vec<u8>> {
+        let answer = Packet::Rejected(RejectReason::WrongVersion).encode();
+        (answer.len() <= received && self.allow_stranger(now)).then_some(answer)
+    }
+
+    /// Takes a packet from what all senders that proved nothing may send together.
+    fn allow_stranger(&mut self, now: Instant) -> bool {
+        let allowed = self.limits.allow_stranger(now);
+        if !allowed {
+            self.rate_limited += 1;
+        }
+        allowed
     }
 
     /// Answers a `Hello` from `from`, which gave `cookie` and plays `game`.
@@ -163,16 +173,25 @@ impl Gate {
         if self.bans.contains(&from.ip().to_canonical()) {
             return None;
         }
-        // A repeat means the reply was lost.
-        if let Some(peer) = self.peers.get(&from) {
-            let handshake = peer.accept.clone();
-            return Some(Packet::Accept { handshake }.encode());
-        }
-        // Nothing is kept for a stranger until it proves it receives at its address.
+        // Nothing is kept for a stranger until it proves it receives at its address, not even
+        // an allowance: a Challenge, no larger than the Hello, comes from what all share.
         if !self.is_valid_cookie(from, cookie, now) {
+            if !self.allow_stranger(now) {
+                return None;
+            }
             let cookie = self.cookie(from, self.cookie_period(now));
             let salt = self.salt;
             return Some(Packet::Challenge { cookie, salt }.encode());
+        }
+        if !self.limits.allow_cookie_hello(from, now) {
+            self.rate_limited += 1;
+            return None;
+        }
+        // A repeat means the reply was lost. Only to a Hello with its cookie: the reply is
+        // larger than a Hello, which may have been forged under the player's address.
+        if let Some(peer) = self.peers.get(&from) {
+            let handshake = peer.accept.clone();
+            return Some(Packet::Accept { handshake }.encode());
         }
         if self.is_locked_out(from.ip(), now) {
             return None;
@@ -303,11 +322,12 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::{COOKIE_PERIOD, Gate, LOCKOUT, MAX_FAILURES};
+    use crate::limits::STRANGERS_PER_SECOND;
     use crate::{Config, Session};
     use b3313_protocol::secure::{Channel, Initiator, PublicKey, ServerKey, derive_key};
     use b3313_protocol::{PLAYER_STATE_SIZE, Packet, PlayerId, RejectReason};
     use std::net::{Ipv4Addr, SocketAddr};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -601,36 +621,118 @@ mod tests {
         let mut answer = |data: &[u8]| decode(gate.receive(&mut session, client(0), data, now));
         assert_eq!(answer(b"hello?"), None);
         assert_eq!(answer(b"B3NP\x1C\x04\0"), None);
-        assert_eq!(
-            answer(b"B3NP\x00\x01"),
-            Some(Packet::Rejected(RejectReason::WrongVersion))
-        );
+        // Told only by a packet at least as large as the answer, which would otherwise make
+        // the server a way to send a forged address more than was sent to it.
+        let refusal = Packet::Rejected(RejectReason::WrongVersion);
+        let mut probe = b"B3NP\x00\x01".to_vec();
+        probe.resize(refusal.encode().len() - 1, 0);
+        assert_eq!(answer(&probe), None);
+        probe.push(0);
+        assert_eq!(answer(&probe), Some(refusal));
         assert_eq!(session.take_events(), []);
         Ok(())
     }
 
-    #[test]
-    fn a_flooding_address_is_cut_off_and_counted() -> TestResult {
-        let now = Instant::now();
-        let config = Config {
-            packets_per_second: 100,
-            ..Config::default()
-        };
-        let mut gate = Gate::new(&config, now)?;
-        let mut session = Session::new();
-        let hello = Packet::Hello {
+    /// The `number`th of many machines, each at an address of its own.
+    fn machine(number: u32) -> SocketAddr {
+        let [_, high, middle, low] = number.to_be_bytes();
+        SocketAddr::from((Ipv4Addr::new(10, high, middle, low), 1000))
+    }
+
+    fn cookieless_hello() -> Vec<u8> {
+        Packet::Hello {
             cookie: 0,
             game: 0,
             handshake: vec![],
         }
-        .encode();
-        let answered = (0..200)
-            .filter(|_| gate.receive(&mut session, client(0), &hello, now).is_some())
+        .encode()
+    }
+
+    #[test]
+    fn hellos_without_a_cookie_share_one_allowance_and_are_counted() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut session = Session::new();
+        // An address that has its cookie already is not held up by the flood that follows.
+        let (cookie, salt) = challenge(&mut gate, &mut session, client(1), now);
+        let hello = cookieless_hello();
+        let flood = 2 * STRANGERS_PER_SECOND;
+        let answered = (0..flood)
+            .filter(|&number| {
+                let reply = gate.receive(&mut session, machine(number), &hello, now);
+                reply.is_some()
+            })
             .count();
-        // A burst of half a second's worth of what an address that proved nothing may send.
-        assert_eq!(answered, 10);
-        assert_eq!(gate.take_rate_limited(), 190);
-        assert!(gate.receive(&mut session, client(1), &hello, now).is_some());
+        // Half a second's worth, less the challenge above.
+        let burst = usize::try_from(STRANGERS_PER_SECOND / 2)?;
+        assert_eq!(answered, burst - 1);
+        assert_eq!(
+            gate.take_rate_limited(),
+            u64::from(flood) - u64::try_from(burst - 1)?
+        );
+
+        let key = derive_key("", &salt)?;
+        let (_, handshake) = Initiator::start(&key)?;
+        let returned = Packet::Hello {
+            cookie,
+            game: 0,
+            handshake,
+        };
+        let reply = decode(gate.receive(&mut session, client(1), &returned.encode(), now));
+        assert!(matches!(reply, Some(Packet::Accept { .. })), "{reply:?}");
+        Ok(())
+    }
+
+    /// Forged packets, from as many addresses as the forger likes, must keep nobody out once
+    /// they stop: the gate keeps nothing for an address until it has returned its cookie.
+    #[test]
+    fn packets_from_countless_forged_addresses_leave_room_for_a_newcomer() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut session = Session::new();
+        let hello = cookieless_hello();
+        let garbage = Packet::Sealed {
+            nonce: 9,
+            sealed: vec![7; 40],
+        }
+        .encode();
+        for number in 0..5000 {
+            gate.receive(&mut session, machine(number), &hello, now);
+            gate.receive(&mut session, machine(number), &garbage, now);
+        }
+        // A moment later, sooner than any address would be forgotten.
+        let later = now + Duration::from_secs(1);
+        let joined = join(&mut gate, &mut session, client(1), "", later);
+        assert!(joined.is_ok(), "{:?}", joined.err());
+        Ok(())
+    }
+
+    /// A Hello is smaller than the handshake's answer, and anyone can send one under a
+    /// player's address: the answer is sent again only to a Hello with the cookie.
+    #[test]
+    fn a_hello_forged_under_a_players_address_does_not_draw_the_handshakes_answer() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut session = Session::new();
+        let (cookie, salt) = challenge(&mut gate, &mut session, client(1), now);
+        let key = derive_key("", &salt)?;
+        let (_, handshake) = Initiator::start(&key)?;
+        let hello = |cookie| Packet::Hello {
+            cookie,
+            game: 0,
+            handshake: handshake.clone(),
+        };
+        let first = decode(gate.receive(&mut session, client(1), &hello(cookie).encode(), now));
+        assert!(matches!(first, Some(Packet::Accept { .. })), "{first:?}");
+
+        let forged = decode(gate.receive(&mut session, client(1), &hello(0).encode(), now));
+        assert!(
+            matches!(forged, Some(Packet::Challenge { .. })),
+            "{forged:?}"
+        );
+        // The player's own, its answer lost, is answered again as before.
+        let again = decode(gate.receive(&mut session, client(1), &hello(cookie).encode(), now));
+        assert_eq!(again, first);
         Ok(())
     }
 

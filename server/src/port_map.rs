@@ -126,7 +126,8 @@ fn serve_port(
 }
 
 /// Opens the UDP port of `local`, this machine's address on its network, on the router. Waits
-/// for the router's answer, a few seconds at most.
+/// for the router's answer: a second or so from one that answers at once, and a minute or so
+/// at worst from one slow at each step, as each exchange with it may take its whole timeout.
 ///
 /// # Errors
 /// Says, in a sentence for the user, why players over the internet cannot be let in this way.

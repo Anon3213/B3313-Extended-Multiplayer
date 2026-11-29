@@ -137,8 +137,13 @@ static WORDS: [Word; 10] = [
     },
 ];
 
+/// The command of a word, whatever the case of its letters, as a player's bridge reads its own.
 fn word(name: &str) -> Option<&'static Word> {
-    WORDS.iter().find(|word| word.names.contains(&name))
+    WORDS.iter().find(|word| {
+        word.names
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+    })
 }
 
 /// Reads a chat message that starts with `/`: the command it is, and who may give it.
@@ -205,6 +210,22 @@ mod tests {
         assert!(read("/stop").is_err());
         let color = read("/color  Dark Green ").map(|(command, _)| command);
         assert_eq!(color, Ok(ChatCommand::Color("Dark Green".to_owned())));
+    }
+
+    /// A player's bridge reads its own commands in any case, so "/Warp" works: so must
+    /// "/Kick", and at the console "LIST".
+    #[test]
+    fn command_words_are_read_in_any_case() {
+        assert_eq!(read("/Kick Luigi"), read("/kick Luigi"));
+        assert_eq!(read("/HELP"), read("/help"));
+        assert_eq!(read("/COLOUR red"), read("/color red"));
+        assert!(names_a_player("BAN"));
+        assert_eq!(Command::parse("LIST"), Ok(Command::List));
+        assert_eq!(Command::parse("/Kick 3"), Command::parse("kick 3"));
+        assert_eq!(Command::parse("Status"), Ok(Command::Status));
+        assert_eq!(Command::parse("Ban 3"), Command::parse("ban 3"));
+        assert_eq!(Command::parse("SAY Hello"), Command::parse("say Hello"));
+        assert!(Command::parse("SAY Hello").is_ok());
     }
 
     #[test]

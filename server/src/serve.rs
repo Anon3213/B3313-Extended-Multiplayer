@@ -168,6 +168,54 @@ fn no_player(player: PlayerId) -> Event {
     Event::CommandFailed(format!("There is no player {}.", player.get()))
 }
 
+/// Takes the datagrams waiting on `socket`, `most` at most, through the gate, and sends the
+/// answers. Says whether it took all there were.
+///
+/// # Errors
+/// Fails if the socket stops working.
+fn receive_waiting(
+    socket: &UdpSocket,
+    gate: &mut Gate,
+    session: &mut Session,
+    most: usize,
+) -> io::Result<bool> {
+    let mut buffer = [0; MAX_DATAGRAM_SIZE + 1];
+    for _ in 0..most {
+        let (length, from) = match socket.recv_from(&mut buffer) {
+            Ok(received) => received,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+            // Windows reports an earlier send to a closed port as a failed receive.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => continue,
+            // Anyone can send one; it is no reason to stop.
+            Err(error) if is_oversized_datagram(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        let data = buffer.get(..length).unwrap_or_default();
+        if let Some(reply) = gate.receive(session, from, data, Instant::now()) {
+            // UDP gives no delivery promise anyway; the client resends Hello.
+            let _ = socket.send_to(&reply, from);
+            session.record_sent(from, reply.len());
+        }
+    }
+    Ok(false)
+}
+
+/// How long the serve loop sleeps before its next turn, `until_tick` being the time left
+/// before the next tick. None while datagrams were left waiting: a flood the turn stopped short
+/// of would otherwise fill the system's buffer, which then drops players' packets with the
+/// flood's long before the processor is busy.
+fn pause(drained: bool, has_players: bool, until_tick: Duration) -> Duration {
+    if !drained {
+        return Duration::ZERO;
+    }
+    let longest = if has_players {
+        POLL_STEP
+    } else {
+        IDLE_POLL_STEP
+    };
+    until_tick.min(longest)
+}
+
 /// Runs a session as `serve` does, also carrying out the console's commands as they arrive.
 /// It runs until `stop` is set or the session is ended, from the console or the chat, or the
 /// console asks it to restart, and says which. Every player's bridge is told, so none waits out
@@ -185,32 +233,14 @@ pub fn serve_with_console(
     let started = Instant::now();
     let mut gate = Gate::new(&config, started).map_err(io::Error::other)?;
     let mut session = Session::with_config(config);
-    let mut buffer = [0; MAX_DATAGRAM_SIZE + 1];
     socket.set_nonblocking(true)?;
     let mut next_tick = Instant::now() + TICK_INTERVAL;
     // Why the server stops, once a command or the chat says so.
     let mut stopped = None;
     while stopped.is_none() && !stop.load(Ordering::Relaxed) {
-        // Until nothing waits, and so many at most: a flood must not put the ticks off. The
-        // turn's first look is never skipped, or what came in just before a tick would wait
-        // for the tick after.
-        for _ in 0..MOST_RECEIVED_PER_TURN {
-            let (length, from) = match socket.recv_from(&mut buffer) {
-                Ok(received) => received,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                // Windows reports an earlier send to a closed port as a failed receive.
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => continue,
-                // Anyone can send one; it is no reason to stop.
-                Err(error) if is_oversized_datagram(&error) => continue,
-                Err(error) => return Err(error),
-            };
-            let data = buffer.get(..length).unwrap_or_default();
-            if let Some(reply) = gate.receive(&mut session, from, data, Instant::now()) {
-                // UDP gives no delivery promise anyway; the client resends Hello.
-                let _ = socket.send_to(&reply, from);
-                session.record_sent(from, reply.len());
-            }
-        }
+        // So many at most: a flood must not put the ticks off. The turn's first look is never
+        // skipped, or what came in just before a tick would wait for the tick after.
+        let drained = receive_waiting(socket, &mut gate, &mut session, MOST_RECEIVED_PER_TURN)?;
         let now = Instant::now();
         if now >= next_tick {
             session.record_rate_limited(gate.take_rate_limited());
@@ -246,16 +276,8 @@ pub fn serve_with_console(
             }
         }
         session.take_events().into_iter().for_each(&mut log);
-        let longest_wait = if session.has_players() {
-            POLL_STEP
-        } else {
-            IDLE_POLL_STEP
-        };
-        thread::sleep(
-            next_tick
-                .saturating_duration_since(Instant::now())
-                .min(longest_wait),
-        );
+        let until_tick = next_tick.saturating_duration_since(Instant::now());
+        thread::sleep(pause(drained, session.has_players(), until_tick));
     }
     let stopped = stopped.unwrap_or(Stopped::Asked);
     // What the players' bridges are told as the server stops: that the session is over, unless
@@ -268,4 +290,45 @@ pub fn serve_with_console(
         notify_removed(socket, &mut gate, address, parting);
     }
     Ok(stopped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IDLE_POLL_STEP, POLL_STEP, pause, receive_waiting};
+    use crate::gate::Gate;
+    use crate::{Config, Session};
+    use std::net::{Ipv4Addr, UdpSocket};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_turn_says_whether_it_left_datagrams_waiting() -> Result<(), Box<dyn std::error::Error>> {
+        let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut gate = Gate::new(&Config::default(), Instant::now())?;
+        let mut session = Session::new();
+        for _ in 0..5 {
+            sender.send_to(b"noise", server.local_addr()?)?;
+        }
+        // Each waited for as it comes, so the turn surely finds more than it may take.
+        server.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let drained = receive_waiting(&server, &mut gate, &mut session, 3)?;
+        assert!(!drained, "two were left");
+
+        server.set_nonblocking(true)?;
+        let drained = receive_waiting(&server, &mut gate, &mut session, 10)?;
+        assert!(drained, "all were taken");
+        Ok(())
+    }
+
+    #[test]
+    fn the_loop_sleeps_only_once_nothing_is_left_waiting() {
+        let tick = Duration::from_millis(30);
+        assert_eq!(pause(false, true, tick), Duration::ZERO);
+        assert_eq!(pause(false, false, tick), Duration::ZERO);
+        assert_eq!(pause(true, true, tick), POLL_STEP);
+        assert_eq!(pause(true, false, tick), IDLE_POLL_STEP);
+        // Never past the tick.
+        let soon = IDLE_POLL_STEP / 4;
+        assert_eq!(pause(true, false, soon), soon);
+    }
 }

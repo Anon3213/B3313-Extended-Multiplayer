@@ -5,7 +5,7 @@
 //! whoever has this file can pose as the server.
 
 use b3313_protocol::secure::ServerKey;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -38,8 +38,32 @@ fn parse(text: &str) -> Result<ServerKey, String> {
 
 /// Makes the file at `path` with a new key in it, failing if something is already there:
 /// a key is never written over.
+///
+/// The file is written whole under another name first and then linked in place, as a file
+/// left half written, by a crash or a full disk, would stop every later start: it holds no
+/// key, and is never replaced.
 fn create(path: &Path) -> io::Result<ServerKey> {
     let key = ServerKey::generate().map_err(io::Error::other)?;
+    let text = format!("{HEADER}{}\n", key.private_text());
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.new", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    write_new(&temporary, |file| file.write_all(text.as_bytes()))?;
+    // Fails if a file is there, which is never written over.
+    let linked = std::fs::hard_link(&temporary, path);
+    let _ = std::fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+        // A file system without links, as a memory stick's may be: written in place.
+        Err(_) => write_new(path, |file| file.write_all(text.as_bytes()))?,
+    }
+    Ok(key)
+}
+
+/// Makes the file at `path`, failing if something is already there, and has `write` fill it;
+/// the file is removed again if that fails.
+fn write_new(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -49,8 +73,12 @@ fn create(path: &Path) -> io::Result<ServerKey> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
-    file.write_all(format!("{HEADER}{}\n", key.private_text()).as_bytes())?;
-    Ok(key)
+    let written = write(&mut file).and_then(|()| file.sync_all());
+    if written.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 /// The key kept in the file at `path`, or None if there is no such file yet.
@@ -96,7 +124,8 @@ pub fn load_or_create(path: &Path) -> Result<ServerKey, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{beside, load_or_create, read};
+    use super::{beside, load_or_create, read, write_new};
+    use std::io::{self, Write as _};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -108,9 +137,28 @@ mod tests {
         assert!(!folder.exists(), "reading makes nothing");
         let made = load_or_create(&path)?;
         let kept = read(&path)?.map(|key| key.public());
+        // And nothing else beside it, such as what it was written to first.
+        let files: Vec<_> = std::fs::read_dir(&folder)
+            .map_err(|error| error.to_string())?
+            .filter_map(|entry| Some(entry.ok()?.file_name()))
+            .collect();
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(kept, Some(made.public()));
+        assert_eq!(files, ["server.key"]);
         Ok(())
+    }
+
+    /// A file that could not be written whole, as on a full disk, holds no key, and would
+    /// stop every later start were it left.
+    #[test]
+    fn a_key_file_that_could_not_be_written_whole_is_not_left() {
+        let file = Scratch::new("unwritten");
+        let full = write_new(&file.0, |file| {
+            file.write_all(b"# half")?;
+            Err(io::Error::other("the disk is full"))
+        });
+        assert!(full.is_err());
+        assert!(!file.0.exists(), "left half written");
     }
 
     /// A file in the temporary folder, removed when the test ends.

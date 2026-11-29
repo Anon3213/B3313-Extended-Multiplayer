@@ -8,15 +8,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// the silence and try to join again for two minutes.
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
-/// Set by SIGHUP, which `systemctl reload` sends: the server restarts with its settings read
-/// again, as `restart` does.
+/// Set by SIGHUP, which `systemctl reload` sends, while the server's input is not a terminal:
+/// the server restarts with its settings read again, as `restart` does.
 pub static RELOAD: AtomicBool = AtomicBool::new(false);
 
 /// What stops or restarts the server from outside it on this system, as its help says.
 #[cfg(unix)]
 pub const HOW_TO_STOP: &str = "Ctrl+C, or SIGTERM as a service manager's stop sends, ends the \
-                               session for everyone and stops the server;\nSIGHUP restarts it \
-                               with its settings read again, as restart does.";
+                               session for everyone and stops the server, as closing its \
+                               terminal does;\nSIGHUP to a server whose input is not a \
+                               terminal, such as a service, restarts it with its settings read \
+                               again, as restart does.";
 #[cfg(not(unix))]
 pub const HOW_TO_STOP: &str = "Ctrl+C ends the session for everyone and stops the server.";
 
@@ -45,9 +47,13 @@ pub fn listen() {
 }
 
 /// Has the signals that ask a program to stop, Ctrl+C's and a service manager's, set `STOP`,
-/// and SIGHUP set `RELOAD`.
+/// and SIGHUP set `RELOAD`, or `STOP` when the server's input is a terminal: a terminal sends
+/// it as it closes, and leaves nobody at the server's console to see its log or stop it. A
+/// SIGHUP ignored when the server started, as under `nohup`, stays ignored.
 #[cfg(unix)]
 pub fn listen() {
+    use std::io::IsTerminal as _;
+
     extern "C" fn on_stop(_: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
     }
@@ -57,10 +63,15 @@ pub fn listen() {
 
     let stop: extern "C" fn(libc::c_int) = on_stop;
     let reload: extern "C" fn(libc::c_int) = on_reload;
+    let hang_up = if std::io::stdin().is_terminal() {
+        stop
+    } else {
+        reload
+    };
     for (signal, handler) in [
         (libc::SIGINT, stop),
         (libc::SIGTERM, stop),
-        (libc::SIGHUP, reload),
+        (libc::SIGHUP, hang_up),
     ] {
         #[expect(
             clippy::as_conversions,
@@ -72,6 +83,10 @@ pub fn listen() {
         let before = unsafe { libc::signal(signal, handler) };
         if before == libc::SIG_ERR {
             eprintln!("Signal {signal} will not reach the server in order.");
+        } else if signal == libc::SIGHUP && before == libc::SIG_IGN {
+            // Started under `nohup`, which has the server outlive its terminal: it still does.
+            // SAFETY: SIG_IGN is a disposition `signal` takes, and runs no code of the program.
+            let _ = unsafe { libc::signal(signal, libc::SIG_IGN) };
         }
     }
 }

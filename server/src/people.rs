@@ -20,6 +20,12 @@ const INTRODUCTION_GRACE: Duration = Duration::from_secs(3);
 /// for a quick exchange, not for filling everyone's screen.
 const SAY_BURST: f64 = 5.0;
 const SAY_INTERVAL: Duration = Duration::from_secs(2);
+/// Changes of outfit a bridge may ask for at once, and how long each further one takes to be
+/// allowed. Each change sends every player the roster, so a bridge that asked without end
+/// would multiply the server's traffic. A bridge asks again each second until the roster shows
+/// the outfit worn, so a change refused here is made a moment later.
+const WEAR_BURST: f64 = 2.0;
+const WEAR_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What the chat's `/help` says to each kind of player, a line to each message. Each line is
 /// short enough to be one row of the chat in the game, which is 200 pixels wide and shows six.
@@ -110,6 +116,8 @@ struct Member {
     says: Inbox,
     /// How many messages the player may still send.
     say_allowance: Bucket,
+    /// How many changes of outfit the player's bridge may still ask for.
+    wear_allowance: Bucket,
     /// Lines to send, each until the player's bridge acknowledges it.
     lines: Outbox<ChatLine>,
     /// The roster version this player was last sent, and its resends still to go.
@@ -122,6 +130,12 @@ impl Member {
     fn may_say(&mut self, now: Instant) -> bool {
         let rate = SAY_INTERVAL.as_secs_f64().recip();
         self.say_allowance.take(1.0, rate, SAY_BURST, now)
+    }
+
+    /// Takes one change of outfit from the bridge's allowance, if it has one.
+    fn may_change_outfit(&mut self, now: Instant) -> bool {
+        let rate = WEAR_INTERVAL.as_secs_f64().recip();
+        self.wear_allowance.take(1.0, rate, WEAR_BURST, now)
     }
 }
 
@@ -158,6 +172,7 @@ impl People {
                 renamed: None,
                 says: Inbox::default(),
                 say_allowance: Bucket::full(SAY_BURST, now),
+                wear_allowance: Bucket::full(WEAR_BURST, now),
                 lines: Outbox::default(),
                 roster_sent: 0,
                 roster_resends: 0,
@@ -457,6 +472,18 @@ impl People {
         }
     }
 
+    /// Has a player wear the outfit their bridge asked for, as `wear` does, unless the bridge
+    /// has asked for more changes than its allowance holds: it asks again until it sees the
+    /// outfit worn.
+    pub fn wear_asked(&mut self, player: PlayerId, outfit: Outfit, now: Instant) {
+        let allowed = self
+            .member_mut(player)
+            .is_some_and(|member| member.outfit == Some(outfit) || member.may_change_outfit(now));
+        if allowed {
+            self.wear(player, outfit);
+        }
+    }
+
     /// Carries out `/color` for a player: has them wear the outfit called `wanted`, or tells
     /// them the outfits there are if it names none.
     ///
@@ -684,8 +711,10 @@ const READS_AS_NUMBER: &str = "reads as a player's number, which commands would 
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatCommand, INTRODUCTION_GRACE, People, SAY_INTERVAL, Spoken, Target};
-    use b3313_protocol::{Message, Name, Packet, PlayerId, Role};
+    use super::{
+        ChatCommand, INTRODUCTION_GRACE, People, SAY_INTERVAL, Spoken, Target, WEAR_INTERVAL,
+    };
+    use b3313_protocol::{Message, Name, Outfit, Packet, PlayerId, Role};
     use std::time::{Duration, Instant};
 
     fn id(value: u8) -> PlayerId {
@@ -921,5 +950,45 @@ mod tests {
         assert_eq!(rosters(&mut people), 1);
         assert_eq!(heard(&mut people, id(0)), ["Luigi left"]);
         assert_eq!(people.listing(), ["0 Mario (host)"]);
+    }
+
+    /// Each change of outfit sends everyone the roster; a bridge that flips between two
+    /// outfits must not have it sent on every tick.
+    #[test]
+    fn a_bridge_changes_outfit_only_so_often_and_a_change_refused_lands_when_asked_again() {
+        let now = Instant::now();
+        let mut people = people(&["Mario", "Luigi"], now);
+        let roster_sent = |people: &mut People| {
+            let packets = people.packets_for(id(0), false, false);
+            packets
+                .iter()
+                .any(|packet| matches!(packet, Packet::Roster(_)))
+        };
+        roster_sent(&mut people);
+        let (red, blue) = (Outfit::all().next(), Outfit::all().nth(1));
+        let (Some(red), Some(blue)) = (red, blue) else {
+            unreachable!("there are outfits");
+        };
+
+        // A hundred flips in a second, a roster looked for after each, as at every tick.
+        let flips = (0..100_u32)
+            .filter(|&flip| {
+                let outfit = if flip % 2 == 0 { red } else { blue };
+                let at = now + WEAR_INTERVAL * flip / 100;
+                people.wear_asked(id(1), outfit, at);
+                roster_sent(&mut people)
+            })
+            .count();
+        assert!(flips <= 3, "{flips} rosters sent");
+
+        // A change refused is made when the bridge asks again, as it does each second.
+        let worn = |people: &People| people.roster().get(1).map(|entry| entry.outfit);
+        let later = now + WEAR_INTERVAL * 5;
+        for outfit in [red, blue, red] {
+            people.wear_asked(id(1), outfit, later);
+        }
+        assert_eq!(worn(&people), Some(blue));
+        people.wear_asked(id(1), red, later + WEAR_INTERVAL);
+        assert_eq!(worn(&people), Some(red));
     }
 }

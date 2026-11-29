@@ -17,7 +17,7 @@ use b3313_server::bans::BanList;
 use b3313_server::{Command, Config, Event, Kind, Stopped, serve_with_console};
 use console::Names;
 use output::Output;
-use reaching::{Reaching, Router};
+use reaching::Reaching;
 use settings::{Loaded, Source};
 use signals::{RELOAD, STOP};
 use std::error::Error;
@@ -169,22 +169,19 @@ fn prepare_restart(shared: &Shared) -> Result<String, String> {
 }
 
 /// Asks the router to open the server's port, if it is to be asked, on a thread of its own:
-/// a router takes up to a few seconds to answer, and the server is not kept waiting.
+/// a router may take a minute or so to answer, and the server is not kept waiting.
 fn ask_router(shared: &Shared, open_port: bool) {
-    let mut reaching = lock(&shared.reaching);
-    let Some(local) = reaching.to_open(open_port) else {
+    let Some((local, request)) = lock(&shared.reaching).begin_asking(open_port) else {
         return;
     };
-    reaching.router = Router::Asking;
-    drop(reaching);
     let shared = shared.clone();
     thread::spawn(move || {
         let answer = b3313_server::port_map::open(local);
         let mut reaching = lock(&shared.reaching);
-        reaching.router = match answer {
-            Ok(map) => Router::Open(map),
-            Err(why) => Router::Refused(why),
-        };
+        // A restart since may have turned open_port off, or asked again.
+        if !reaching.answered(request, answer) {
+            return;
+        }
         let text = reaching.describe();
         drop(reaching);
         lock(&shared.out).note(Kind::Session, &text);
@@ -209,10 +206,7 @@ fn apply_restart(shared: &Shared, mut loaded: Loaded) -> Config {
         if let Some(key) = &loaded.config.key {
             reaching.update(key.public(), &standalone.invite_address);
         }
-        // Closed, if open_port is no now; dropping the port closes it on the router.
-        if !standalone.open_port {
-            reaching.router = Router::NotAsked;
-        }
+        reaching.restarted(standalone.open_port);
     }
     ask_router(shared, standalone.open_port);
     loaded.config

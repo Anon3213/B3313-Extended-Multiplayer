@@ -1,10 +1,15 @@
 //! Rate limits, so a flood costs the server little and cannot crowd out players.
 //!
-//! Every address gets a token bucket, and join attempts from new addresses share one more. A
-//! player's bucket is spent only by packets that prove they are the player's; everything else
-//! spends a smaller one, whatever address it claims. Each table of addresses is bounded: when it is full, packets from addresses not in it are dropped
-//! until idle entries expire. One IP address may have only a small part of the table, so that
-//! one machine sending from a thousand ports cannot fill it and keep every newcomer out.
+//! A player's packets spend a token bucket of the player's own, and only packets that prove they
+//! are the player's do. An address that has returned the cookie it was given, and so is known to
+//! receive there, gets a smaller bucket of its own for its Hellos. Everything else, whatever
+//! address it claims, spends one bucket all such senders share: nothing is kept per address for
+//! it, so packets from forged addresses cannot fill a table and keep newcomers out. Join attempts
+//! share one more.
+//!
+//! Each table of addresses is bounded: when it is full, packets from addresses not in it are
+//! dropped until idle entries expire. One IP address may have only a small part of a table, so
+//! that one machine sending from a thousand ports cannot fill it and keep every newcomer out.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -82,11 +87,23 @@ impl LogLimit {
     }
 }
 
-/// What an address that has proved nothing may send in a second: a join's few packets, sent
-/// again a few times over. Kept apart from a player's allowance, which only packets sealed
-/// under the player's own channel spend: an address is easy to forge, and a flood sent under
-/// a player's would otherwise use up what the player may send, and so cut them off.
-const UNPROVEN_PER_SECOND: u32 = 20;
+/// The Hellos a second from an address that returned its cookie: a join's few, sent again a few
+/// times over. Kept apart from a player's allowance, which only packets sealed under the
+/// player's own channel spend: an address is easy to forge, and a flood sent under a player's
+/// would otherwise use up what the player may send, and so cut them off.
+const COOKIE_HELLOS_PER_SECOND: u32 = 20;
+
+/// The packets a second that every sender that has proved nothing may send together, half of
+/// them at once: Hellos without a valid cookie, and packets of another protocol version. Each
+/// is answered with one no larger than itself, so this also caps what a forger can have the
+/// server send to the address it forges. Sixteen bridges that join at once send one each, and
+/// four a second until answered.
+///
+/// Far more than joiners need, on purpose: answering one costs a hash and keeps nothing, and
+/// what is shared can be used up by one sender, with no forging at all. A flood above this has
+/// joiners' first Hellos dropped at random with its own; at ten times this, a bridge that asks
+/// four times a second for ten seconds is still answered all but surely.
+pub(crate) const STRANGERS_PER_SECOND: u32 = 4000;
 
 /// The allowances of one kind of sender, each address with a bucket of its own.
 #[derive(Debug)]
@@ -102,8 +119,10 @@ struct Allowances {
 pub struct Limits {
     /// For packets that proved they are a player's.
     players: Allowances,
+    /// For Hellos from addresses that returned their cookie.
+    cookie_hellos: Allowances,
     /// For everything else, whatever address it claims to come from.
-    unproven: Allowances,
+    strangers: Bucket,
     join_rate: f64,
     joins: Bucket,
 }
@@ -116,7 +135,8 @@ impl Limits {
         let join_rate = f64::from(joins);
         Self {
             players: Allowances::new(per_address),
-            unproven: Allowances::new(UNPROVEN_PER_SECOND),
+            cookie_hellos: Allowances::new(COOKIE_HELLOS_PER_SECOND),
+            strangers: Bucket::full(strangers_burst(), now),
             join_rate,
             joins: Bucket::full(join_rate, now),
         }
@@ -127,10 +147,16 @@ impl Limits {
         self.players.allow(from, now)
     }
 
-    /// Reports whether a packet that proved nothing, from what it says is `from`, may be
-    /// handled.
-    pub fn allow_unproven(&mut self, from: SocketAddr, now: Instant) -> bool {
-        self.unproven.allow(from, now)
+    /// Reports whether a Hello from `from`, which returned the cookie given to that address, may
+    /// be handled.
+    pub fn allow_cookie_hello(&mut self, from: SocketAddr, now: Instant) -> bool {
+        self.cookie_hellos.allow(from, now)
+    }
+
+    /// Reports whether a packet that proved nothing, from wherever it says, may be handled.
+    pub fn allow_stranger(&mut self, now: Instant) -> bool {
+        let rate = f64::from(STRANGERS_PER_SECOND);
+        self.strangers.take(1.0, rate, strangers_burst(), now)
     }
 
     /// Reports whether a join attempt from a new address may be handled.
@@ -141,8 +167,13 @@ impl Limits {
     /// Forgets addresses unheard for a while.
     pub fn forget_idle(&mut self, now: Instant) {
         self.players.forget_idle(now);
-        self.unproven.forget_idle(now);
+        self.cookie_hellos.forget_idle(now);
     }
+}
+
+/// How many packets that proved nothing are taken at once: half a second's worth.
+pub(crate) fn strangers_burst() -> f64 {
+    f64::from(STRANGERS_PER_SECOND) / 2.0
 }
 
 impl Allowances {
@@ -193,7 +224,7 @@ impl Allowances {
 
 #[cfg(test)]
 mod tests {
-    use super::{IDLE_EXPIRY, Limits, MAX_TRACKED, MAX_TRACKED_PER_IP};
+    use super::{IDLE_EXPIRY, Limits, MAX_TRACKED, MAX_TRACKED_PER_IP, STRANGERS_PER_SECOND};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
 
@@ -232,6 +263,25 @@ mod tests {
         let mut limits = Limits::new(100, 5, now);
         assert_eq!((0..20).filter(|_| limits.allow_join(now)).count(), 5);
         assert!(limits.allow_join(now + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn packets_that_proved_nothing_share_one_allowance() {
+        let now = Instant::now();
+        let mut limits = Limits::new(100, 5, now);
+        let burst = STRANGERS_PER_SECOND / 2;
+        let taken = |limits: &mut Limits, at: Instant| {
+            (0..STRANGERS_PER_SECOND * 2)
+                .filter(|_| limits.allow_stranger(at))
+                .count()
+        };
+        assert_eq!(taken(&mut limits, now), usize::try_from(burst).unwrap_or(0));
+        let tenth = now + Duration::from_millis(100);
+        let refilled = STRANGERS_PER_SECOND / 10;
+        assert_eq!(
+            taken(&mut limits, tenth),
+            usize::try_from(refilled).unwrap_or(0)
+        );
     }
 
     #[test]

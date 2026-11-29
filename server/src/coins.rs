@@ -1,7 +1,8 @@
 //! Shared coins: a coin any player collects counts for, and goes from, every player in the level.
 //!
-//! The server cannot see a game, so it limits how fast each player's coins may count for everyone:
-//! enough for any coin line or ring, but not to hand everyone a hundred coins at once.
+//! The server cannot see a game, so it limits how fast the coins of each address's players may
+//! count for everyone: enough for any coin line or ring, but not to hand everyone a hundred coins
+//! at once.
 
 use crate::limits::{Bucket, LogLimit};
 use crate::objects::Place;
@@ -49,12 +50,14 @@ impl CollectedCoins {
     }
 }
 
-/// Coins' worth a player may collect at once, as in a coin ring and a blue coin together.
+/// Coins' worth the players of an address may collect at once, as in a coin ring and a blue coin
+/// together.
 const ALLOWANCE: u32 = 40;
 /// And this much more every second, beyond that.
 const REFILL_PER_SECOND: u32 = 10;
 
-/// How many coins' worth one player may still collect for everyone.
+/// How many coins' worth the players of one address may still collect for everyone: kept for
+/// the address, so leaving and joining again is no way to a full one.
 #[derive(Clone, Copy, Debug)]
 pub struct CoinAllowance {
     worth: Bucket,
