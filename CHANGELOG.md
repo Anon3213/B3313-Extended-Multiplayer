@@ -24,9 +24,12 @@ so the panel builds it again by itself the next time you play.
   is back; and a program that connects to the bot port and says nothing for ten seconds is
   closed, so it cannot keep a real bot out.
 - `/follow` and `/goto` keep going after the same player when the server restarts and
-  everyone joins again with new numbers. `/warp` and the others wait while your game is paused,
-  instead of warping with the pause menu still up, and an order given at the title screen
-  presses through its menus as it should.
+  everyone joins again with new numbers. `/warp` and the others are refused while your game is
+  paused, instead of warping with the pause menu still up or choosing in it, and an order given
+  at the title screen presses through its menus as it should.
+- **Less memory:** joining while your game is paused, behind RetroArch's menu or in the
+  background no longer makes the bridge search all of the emulator's memory, which left
+  RetroArch holding 1.5 GB more for as long as it ran.
 - A punch landed just as its puncher left is no longer counted as coming from whoever joins
   next in their place.
 - **Warps no longer stop the game.** A warp into an area with no painting's way in could
