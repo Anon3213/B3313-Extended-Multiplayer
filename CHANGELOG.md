@@ -24,7 +24,11 @@ so the panel builds it again by itself the next time you play.
   is back; and a program that connects to the bot port and says nothing for ten seconds is
   closed, so it cannot keep a real bot out.
 - `/follow` and `/goto` keep going after the same player when the server restarts and
-  everyone joins again with new numbers.
+  everyone joins again with new numbers. `/warp` and the others wait while your game is paused,
+  instead of warping with the pause menu still up, and an order given at the title screen
+  presses through its menus as it should.
+- A punch landed just as its puncher left is no longer counted as coming from whoever joins
+  next in their place.
 - **Warps no longer stop the game.** A warp into an area with no painting's way in could
   arrive by one of the level's ways out, which stopped the game; and `/goto`, `/follow` and
   bots no longer go after a player whose game says it is somewhere a warp may not go.
