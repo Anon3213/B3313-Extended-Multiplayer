@@ -251,8 +251,21 @@ const STARTS_NOWHERE: [(u8, i16); 3] = [(1, 11), (2, 14), (3, 14)];
 /// number, level and area. Area 7 of level 15 stops 1.0.2 hotfix 3 as it draws an object whose
 /// animation is no animation, with one game alone, arriving by the paintings' node; the same
 /// warp is well in the version with the Unabandoned team's changes, and in the A2 Anniversary
-/// Edition.
-const STOPPING_AREAS: [(u8, i16, u8); 1] = [(2, 15, 7)];
+/// Edition. Area 7 of level 8 stops every version, alone too: its sound thread runs into what
+/// is no code. And two areas of the 1.0.2 versions stop the game as Mario arrives by B3313's
+/// own design, which a warp need not walk a player into: 17-11, where a 1-up that stops the
+/// game comes to him, and 30-10, which stops it with every register reading `0x33133313`.
+/// All found by the level sweep and seen again with one game alone and nothing pressed.
+const STOPPING_AREAS: [(u8, i16, u8); 8] = [
+    (1, 8, 7),
+    (2, 8, 7),
+    (3, 8, 7),
+    (2, 15, 7),
+    (2, 17, 11),
+    (3, 17, 11),
+    (2, 30, 10),
+    (3, 30, 10),
+];
 
 /// Why area `area` of level `level` cannot be warped to in the game numbered `game`, if it
 /// cannot.

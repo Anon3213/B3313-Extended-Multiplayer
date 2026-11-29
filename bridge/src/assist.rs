@@ -200,10 +200,12 @@ impl Assist {
             self.bot_gone(&seen, mailbox, people, notices)?;
         }
         for one in asked {
-            self.answer(one, &seen, mailbox, connection, people, notices)?;
+            if !(bot_left && one.request.acts_on_the_game()) {
+                self.answer(one, &seen, mailbox, connection, people, notices)?;
+            }
         }
-        // After what it asked in its last lines, which held the controller or sent Mario
-        // somewhere as it went.
+        // After its last lines: the controller it held before them is let go, and what it
+        // sent Mario to do before them ends.
         if bot_left {
             self.bot_gone(&seen, mailbox, people, notices)?;
         }
@@ -697,6 +699,19 @@ mod tests {
             drop(bot);
             assert!(rig.turn_until(|rig| Ok(rig.was_told_left(1)))?);
             assert_eq!(rig.assist.travel.origin(), Some(Origin::Chat));
+
+            // Nor does a bot that sends Mario elsewhere, or takes the controller, as it goes.
+            let last_lines = [
+                r#"{"type":"hello"}"#,
+                r#"{"type":"warp","level":6}"#,
+                r#"{"type":"pad","buttons":["A"],"frames":900}"#,
+            ];
+            bot_that_leaves(port, &last_lines)?;
+            assert!(rig.turn_until(|rig| Ok(rig.was_told_left(2)))?);
+            assert_eq!(rig.assist.travel.origin(), Some(Origin::Chat));
+            // The player's own order may press a button for a few frames; the bot's long hold
+            // is not what holds the controller.
+            assert_ne!(rig.pad_frames()?, 900);
             Ok(())
         })
     }

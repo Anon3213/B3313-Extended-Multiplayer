@@ -109,7 +109,8 @@ say what happened: `"At 9-2."`, `"Level 9 has no area 15; it has 0, 1, 2, 3."`. 
 `goto`, `follow`, `go` or `pad` replaces whatever Mario was doing, and one of the first four that
 is taken lets go of the controller a `pad` held. When the bot disconnects, the controller it
 held is let go and what it sent Mario to do ends; what the player sent him to do from the chat
-goes on.
+goes on. A `pad`, `warp`, `goto`, `follow`, `go` or `stop` sent in the same moment as the
+bot disconnects is not carried out.
 
 ### What comes unasked
 
@@ -178,7 +179,8 @@ which for a door or a pipe is also where to go to leave by it. Paintings are not
   level to play in, as 1, the title screen, and others that stop the game, are refused, and so
   is a level this version of B3313 cannot start, as 11 in the A2 Anniversary Edition and 14
   in the 1.0.2 versions, which are reached by their paintings alone, and an area that stops
-  this version, as area 7 of level 15 in 1.0.2 hotfix 3. `welcome` lists the levels a warp may name in the game's
+  this version as Mario arrives, as area 7 of level 8 in every version and area 7 of level 15
+  in 1.0.2 hotfix 3. `welcome` lists the levels a warp may name in the game's
   version.
 - **Act selectors:** a level started afresh may show its act selector first, or a text box,
   where `playing` is false. The warp gives the level three seconds to load and then presses A

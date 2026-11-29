@@ -73,7 +73,8 @@ so the panel builds it again by itself the next time you play.
 - **Warps that would stop the game are refused,** by the version of B3313: `/warp 11` on
   the A2 Anniversary Edition and `/warp 14` on the 1.0.2 versions, where starting that level
   stops the game (`/goto` and `/follow` do not start it either: it is reached by its
-  painting), and `/warp 15 7` on 1.0.2 hotfix 3, whose area 7 of level 15 stops the game.
+  painting), and the areas found to stop a version as Mario arrives: 8-7 on every version,
+  15-7 on 1.0.2 hotfix 3, and 17-11 and 30-10 on the 1.0.2 versions.
 - A warp that lands on a level's act selector, or on a text box, presses through it by itself
   after a few seconds, so a bot game sent after its player no longer waits there for someone.
 - **Joining again works where it did not:** on Linux, a server gone for a moment ended the
@@ -91,7 +92,8 @@ so the panel builds it again by itself the next time you play.
   the middle of a level's loading no longer leaves the game on its own world for the rest of
   the session; and large chat text ends before the minimap instead of running under it.
 - **Bots:** a bot that disconnects right after its last request lets go of the controller and
-  ends what it sent Mario to do, and leaves what you typed in the chat going; `warp`, `goto`,
+  ends what it sent Mario to do, and leaves what you typed in the chat going, which a request
+  it sent as it left no longer replaces; `warp`, `goto`,
   `follow` and `stop` let go of a controller the bot held; an empty player name is refused;
   time the game is paused no longer counts against a walk or a warp; and a bot game whose port
   cannot be opened is closed and says so. `BOTS.md` says all of it, and what a bot must do at

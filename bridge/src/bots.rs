@@ -79,6 +79,16 @@ pub enum Request {
     Travel(Order),
 }
 
+impl Request {
+    /// Whether it takes the controller or sends Mario somewhere. Asked by a bot in its last
+    /// lines as it went, such a request is for nobody, and is not carried out: it would
+    /// replace what the player sent Mario to do, which the bot's leaving does not put back.
+    #[must_use]
+    pub const fn acts_on_the_game(&self) -> bool {
+        matches!(self, Self::Pad(_) | Self::Travel(_))
+    }
+}
+
 /// A request, with the ticket its answers are sent under.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
