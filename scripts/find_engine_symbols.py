@@ -36,6 +36,9 @@ _SHT_PROGBITS, _SHT_SYMTAB, _SHT_REL = 1, 2, 9
 _JAL = 3
 _JR_RA = 0x03E00008
 _LUI = 0x0F
+_ADDIU = 0x09
+_ORI = 0x0D
+_CACHE = 0x2F
 
 # The engine's segments, the same in every version found so far: (RAM start, ROM start, size).
 # Each ROM's own loader is checked against these before anything else is read.
@@ -190,6 +193,25 @@ def parse_object(data: bytes) -> EngineObject | None:
     return found
 
 
+def _is_memory(opcode: int) -> bool:
+    """Whether `opcode` is a load or a store, which address memory by a base and an offset:
+    those from LB on, but for CACHE, whose base addresses a cache line."""
+    return 0x20 <= opcode <= 0x3F and opcode != _CACHE
+
+
+def _written(word: int) -> tuple[int, ...]:
+    """The general registers the instruction `word` writes, as far as the LUI's half goes."""
+    opcode = word >> 26
+    if opcode == 0:
+        return ((word >> 11) & 31,)
+    if opcode == _JAL:
+        return (31,)
+    # The immediate arithmetic and logic, and the loads into general registers.
+    if 0x08 <= opcode <= 0x0F or 0x20 <= opcode <= 0x27 or opcode in (0x30, 0x34, 0x37):
+        return ((word >> 16) & 31,)
+    return ()
+
+
 def _signed16(value: int) -> int:
     return value - 0x10000 if value & 0x8000 else value
 
@@ -243,16 +265,23 @@ class Rom:
         ]
 
     def addresses_named(self, start: int, end: int) -> set[int]:
-        """Every address the code builds from a LUI and a 16-bit offset on the same register."""
+        """Every address the code builds from a LUI and a 16-bit offset on the same register:
+        by ADDIU or a load or store, which add the offset sign-extended, or ORI, which adds it
+        as it is. A register written by anything else no longer holds the LUI's half."""
         upper: dict[int, int] = {}
         named: set[int] = set()
         for address in range(start, end, 4):
             word = self.word(address)
             opcode, base, target = word >> 26, (word >> 21) & 31, (word >> 16) & 31
+            low = word & 0xFFFF
             if opcode == _LUI:
-                upper[target] = (word & 0xFFFF) << 16
-            elif opcode >= 8 and base in upper:
-                named.add((upper[base] + _signed16(word & 0xFFFF)) & 0xFFFFFFFF)
+                upper[target] = low << 16
+                continue
+            if base in upper and (opcode in (_ADDIU, _ORI) or _is_memory(opcode)):
+                offset = low if opcode == _ORI else _signed16(low)
+                named.add((upper[base] + offset) & 0xFFFFFFFF)
+            for written in _written(word):
+                upper.pop(written, None)
         return named
 
 

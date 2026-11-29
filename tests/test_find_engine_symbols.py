@@ -88,6 +88,20 @@ def test_a_function_the_rom_has_twice_or_changed_tells_nothing() -> None:
         changed.need("helper")
 
 
+def test_an_address_is_read_as_the_processor_builds_it() -> None:
+    code = (
+        0x3C088034,  # lui   t0, 0x8034
+        0x35099000,  # ori   t1, t0, 0x9000: zero-extended, so 0x80349000
+        0x01294021,  # addu  t0, t1, t1: t0 holds no upper half any more
+        0x8D0A0010,  # lw    t2, 0x10(t0): names nothing
+        0x03E00008,  # jr    ra
+        0x00000000,  # nop
+    )
+    rom = Rom(_words(code) + bytes(0x100))
+    start = 0x80245000
+    assert rom.addresses_named(start, rom.function_end(start)) == {0x80349000}
+
+
 def test_a_name_found_at_two_addresses_is_refused() -> None:
     votes = Votes()
     votes.add("counter", _COUNTER)
