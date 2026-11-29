@@ -3,7 +3,7 @@
 //! players panel does.
 
 use b3313_protocol::secure::{PublicKey, join_code};
-use b3313_server::address::{self, Reach, is_public, place_to_give};
+use b3313_server::address::{self, Reach, is_public, place_to_give, port_to_open};
 use b3313_server::port_map::PortMap;
 use std::net::SocketAddr;
 
@@ -49,10 +49,8 @@ impl Reaching {
     /// The address on this machine's network to ask the router to open, if it is to be asked:
     /// only a private one, as a public address has no router in front of it to ask.
     pub fn to_open(&self, open_port: bool) -> Option<SocketAddr> {
-        match (self.reach, &self.router) {
-            (Reach::Network(local), Router::NotAsked) if open_port && !is_public(local.ip()) => {
-                Some(local)
-            }
+        match self.router {
+            Router::NotAsked => port_to_open(self.reach, open_port),
             _ => None,
         }
     }

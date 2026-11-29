@@ -17,7 +17,7 @@ use b3313_bridge::typing::{chat_key, chat_lines, chat_seconds};
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
 use b3313_protocol::{Outfit, PlayerId};
-use b3313_server::address::{Reach, is_public, local_network_ip, place_to_give, reach};
+use b3313_server::address::{Reach, local_network_ip, place_to_give, port_to_open, reach};
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::console::with_numbers;
 use b3313_server::port_map::{self, PortMap};
@@ -301,12 +301,7 @@ pub fn host(address: Option<SocketAddr>, flags: &Flags, stop: &AtomicBool) -> Re
 /// address on a private network, which a router stands in front of, and only if `open_port`
 /// says to. Says what it answered.
 fn ask_router(reach: Reach, open_port: bool) -> Option<PortMap> {
-    let Reach::Network(local) = reach else {
-        return None;
-    };
-    if !open_port || is_public(local.ip()) {
-        return None;
-    }
+    let local = port_to_open(reach, open_port)?;
     let port = local.port();
     match port_map::open(local) {
         Ok(map) => {

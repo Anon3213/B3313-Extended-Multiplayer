@@ -28,6 +28,17 @@ pub enum Reach {
     Unknown { port: u16 },
 }
 
+/// The address on this machine's network to ask the router to open the server's port for, if
+/// `open_port` says to: only a private one, as a public address has no router in front of it to
+/// ask. Every program that runs a server asks by this.
+#[must_use]
+pub fn port_to_open(reach: Reach, open_port: bool) -> Option<SocketAddr> {
+    match reach {
+        Reach::Network(local) if open_port && !is_public(local.ip()) => Some(local),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub fn reach(listening: SocketAddr, local: Option<IpAddr>) -> Reach {
     let ip = listening.ip();
@@ -112,8 +123,21 @@ pub fn listen_error(address: &str, error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reach, is_public, place_to_give, reach};
+    use super::{Reach, is_public, place_to_give, port_to_open, reach};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    #[test]
+    fn the_router_is_asked_only_for_a_private_address_and_only_if_wanted() {
+        let at = |ip: [u8; 4]| SocketAddr::from((ip, 41313));
+        let lan = at([192, 168, 1, 20]);
+        assert_eq!(port_to_open(Reach::Network(lan), true), Some(lan));
+        assert_eq!(port_to_open(Reach::Network(lan), false), None);
+        // A public address has no router in front of it to ask.
+        let public = at([203, 0, 113, 7]);
+        assert_eq!(port_to_open(Reach::Network(public), true), None);
+        assert_eq!(port_to_open(Reach::ThisPc(at([127, 0, 0, 1])), true), None);
+        assert_eq!(port_to_open(Reach::Unknown { port: 41313 }, true), None);
+    }
 
     #[test]
     fn the_address_to_give_depends_on_where_the_server_listens() {

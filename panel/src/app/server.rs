@@ -10,7 +10,7 @@ use crate::settings::SettingsForm;
 use crate::system;
 use crate::widgets::{Button, Tone};
 use b3313_bridge::files;
-use b3313_server::address::{self, Reach};
+use b3313_server::address::{self, Reach, port_to_open};
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::port_map::{self, PortMap};
 use b3313_server::{Config, Event};
@@ -133,16 +133,17 @@ impl Panel {
                     reach,
                     port: RouterPort::NotAsked,
                 });
-                match (reach, self.preferences.open_port, kept_port) {
+                // Only for a private address, as the other programs that run a server ask.
+                match (port_to_open(reach, self.preferences.open_port), kept_port) {
                     // Still open, for the same address: closing it and asking again could
                     // have the old closing reach the router after the new opening.
-                    (Reach::Network(local), true, Some((mapped, map))) if mapped == local => {
+                    (Some(local), Some((mapped, map))) if mapped == local => {
                         if let Some(running) = &mut self.running {
                             running.port = RouterPort::Open(map);
                         }
                     }
-                    (Reach::Network(local), true, _) => self.open_router_port(local, cx),
-                    _ => {}
+                    (Some(local), _) => self.open_router_port(local, cx),
+                    (None, _) => {}
                 }
             }
             Err(message) => self.report_problem(message),
