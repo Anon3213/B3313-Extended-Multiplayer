@@ -393,7 +393,8 @@ impl Panel {
                 .icon(IconName::Download)
                 .enabled(any_shown)
                 .tooltip(if any_shown {
-                    "Saves the entries shown, as filtered, searched and sorted, to a text file"
+                    "Saves the entries shown, as filtered, searched and sorted, to a text file, \
+                     with every address and name in full, as streamer mode hides only the screen"
                 } else {
                     "No entries are shown to save"
                 })
