@@ -176,16 +176,6 @@ impl Assist {
             others: &others,
         };
         let mut moves = GameMoves { mailbox };
-        if bot_left {
-            notices(BotNotice::Left);
-            self.release(mailbox)?;
-            if self.travel.doing().is_some() {
-                let (_, reports) =
-                    self.travel
-                        .order(Order::Stop, Origin::Chat, &seen, &mut moves)?;
-                self.report(people, &reports);
-            }
-        }
         for order in orders {
             let said = match order {
                 Ok(order) => {
@@ -201,9 +191,14 @@ impl Assist {
         for one in asked {
             self.answer(one, &seen, mailbox, connection, people, notices)?;
         }
+        // After what it asked in its last lines, which held the controller or sent Mario
+        // somewhere as it went.
+        if bot_left {
+            self.bot_gone(&seen, mailbox, people, notices)?;
+        }
         let reports = self.travel.step(&seen, &mut moves)?;
         self.report(people, &reports);
-        if let Some(bots) = &mut self.bots {
+        let dropped = self.bots.as_mut().is_some_and(|bots| {
             for (from, words) in heard {
                 bots.tell(&bots::chat(from.as_deref(), &words));
             }
@@ -213,10 +208,31 @@ impl Assist {
             if bots.is_watch_due(now) {
                 bots.tell(&bots::state(&seen, self.travel.doing()));
             }
-            if bots.flush() {
-                notices(BotNotice::Left);
-                self.release(mailbox)?;
-            }
+            bots.flush()
+        });
+        if dropped {
+            self.bot_gone(&seen, mailbox, people, notices)?;
+        }
+        Ok(())
+    }
+
+    /// The bot is gone: the player is told, the controller it held is let go, and what it sent
+    /// Mario to do ends. What the player sent him to do goes on.
+    fn bot_gone<M: ProcessMemory>(
+        &mut self,
+        seen: &Seen<'_>,
+        mailbox: &Mailbox<M>,
+        people: &mut People,
+        notices: &mut impl FnMut(BotNotice),
+    ) -> io::Result<()> {
+        notices(BotNotice::Left);
+        release(&mut self.bot_holds, mailbox)?;
+        if matches!(self.travel.origin(), Some(Origin::Bot(_))) {
+            let mut moves = GameMoves { mailbox };
+            let (_, reports) = self
+                .travel
+                .order(Order::Stop, Origin::Chat, seen, &mut moves)?;
+            self.report(people, &reports);
         }
         Ok(())
     }
@@ -289,6 +305,11 @@ impl Assist {
                 let (result, reports) =
                     self.travel
                         .order(order, Origin::Bot(ticket), seen, &mut moves)?;
+                // An order taken replaces what the bot held the controller for, as one refused
+                // leaves what Mario was doing as it was.
+                if result.is_ok() {
+                    release(&mut self.bot_holds, mailbox)?;
+                }
                 match result {
                     Ok(_) if stopping => bots.reply(ticket, ok()),
                     Ok(doing) => bots.started(ticket, &doing),
@@ -310,14 +331,14 @@ impl Assist {
             }
         }
     }
+}
 
-    /// Lets go of the controller the bot held.
-    fn release<M: ProcessMemory>(&mut self, mailbox: &Mailbox<M>) -> io::Result<()> {
-        if std::mem::take(&mut self.bot_holds) {
-            mailbox.hold_pad(&HeldPad::default())?;
-        }
-        Ok(())
+/// Lets go of the controller the bot held, if `bot_holds` says it does.
+fn release<M: ProcessMemory>(bot_holds: &mut bool, mailbox: &Mailbox<M>) -> io::Result<()> {
+    if std::mem::take(bot_holds) {
+        mailbox.hold_pad(&HeldPad::default())?;
     }
+    Ok(())
 }
 
 fn ok() -> crate::json::Value {
@@ -362,16 +383,21 @@ mod tests {
     use super::{Assist, BotNotice, Bots};
     use crate::client::{Connection, Received};
     use crate::interpolation::Interpolator;
+    use crate::layout::len;
     use crate::mailbox::Mailbox;
-    use crate::mailbox::testing::{game, make_ready};
+    use crate::mailbox::testing::{game, make_ready, raw};
     use crate::people::People;
     use crate::ram::N64Ram;
+    use crate::ram::testing::FakeProcess;
+    use crate::session::Input;
     use crate::session::testing::options;
+    use crate::travel::Origin;
     use b3313_protocol::{ChatLine, Message, PlayerId};
     use b3313_server::{Config, StopOnDrop, serve};
     use std::io::{self, Write as _};
-    use std::net::{Ipv4Addr, TcpStream, UdpSocket};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
     use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -460,6 +486,174 @@ mod tests {
             hear(&mut people, me, 2, "hello")?;
             turn(&mut assist, &mut people)?;
             assert_eq!(people.take_heard(), [(None, "hello".to_owned())]);
+            Ok(())
+        })
+    }
+
+    /// A ready game in a session, with its assist and a bot port, as the session's loop has
+    /// them: what the tests of a bot coming and going share.
+    struct Rig<'a> {
+        process: &'a FakeProcess,
+        mailbox: &'a Mailbox<'a, FakeProcess>,
+        connection: Connection,
+        people: People,
+        assist: Assist,
+        drawn: Interpolator,
+        notices: Vec<BotNotice>,
+    }
+
+    impl Rig<'_> {
+        fn port(&self) -> io::Result<SocketAddr> {
+            self.notices
+                .iter()
+                .find_map(|notice| match notice {
+                    BotNotice::Listening(address) => Some(*address),
+                    _ => None,
+                })
+                .ok_or_else(|| io::Error::other("no bot port"))
+        }
+
+        fn turn(&mut self) -> io::Result<()> {
+            let notices = &mut self.notices;
+            self.assist.turn(
+                self.mailbox,
+                &mut self.connection,
+                &mut self.people,
+                (&self.drawn, true),
+                &mut |notice| notices.push(notice),
+            )
+        }
+
+        /// Turns until `done`, for five seconds at most; whether it came to be.
+        fn turn_until(&mut self, done: impl Fn(&Self) -> io::Result<bool>) -> io::Result<bool> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                self.turn()?;
+                if done(self)? {
+                    return Ok(true);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(false)
+        }
+
+        /// The frames the game still reads a held controller for, from `padIn`.
+        fn pad_frames(&self) -> io::Result<u16> {
+            let pad = raw(self.process, len::MAILBOX_PAD_IN_OFFSET, len::PAD_IN_SIZE)?;
+            let at = len::PAD_IN_FRAMES_OFFSET;
+            let frames = pad.get(at..at + 2).and_then(|bytes| bytes.try_into().ok());
+            Ok(frames.map_or(0, u16::from_be_bytes))
+        }
+
+        /// Whether the player was last told that a bot left, and of `times` bots so far.
+        fn was_told_left(&self, times: usize) -> bool {
+            let left = |notice: &&BotNotice| **notice == BotNotice::Left;
+            self.notices.last() == Some(&BotNotice::Left)
+                && self.notices.iter().filter(left).count() == times
+        }
+    }
+
+    fn in_a_session(test: impl FnOnce(&mut Rig<'_>) -> io::Result<()>) -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let process = game();
+            make_ready(&process)?;
+            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut notices = Vec::new();
+            let assist = Assist::new(Some(0), &mut |notice| notices.push(notice));
+            let mut rig = Rig {
+                process: &process,
+                mailbox: &mailbox,
+                connection: Connection::join(server, "", 0)?,
+                people: People::new(&options(server)),
+                assist,
+                drawn: Interpolator::default(),
+                notices,
+            };
+            test(&mut rig)
+        })
+    }
+
+    /// Sends `lines` as a bot that leaves at once after them, as one that crashes does: its
+    /// lines and its leaving are read in one turn.
+    fn bot_that_leaves(port: SocketAddr, lines: &[&str]) -> io::Result<()> {
+        let mut bot = TcpStream::connect(port)?;
+        for line in lines {
+            writeln!(bot, "{line}")?;
+        }
+        drop(bot);
+        thread::sleep(Duration::from_millis(100));
+        Ok(())
+    }
+
+    #[test]
+    fn a_bot_that_leaves_after_its_last_lines_lets_go_of_what_they_asked() -> io::Result<()> {
+        in_a_session(|rig| {
+            let port = rig.port()?;
+            bot_that_leaves(
+                port,
+                &[
+                    r#"{"type":"hello"}"#,
+                    r#"{"type":"pad","buttons":["A"],"frames":900}"#,
+                ],
+            )?;
+            assert!(rig.turn_until(|rig| Ok(rig.was_told_left(1)))?);
+            assert_eq!(rig.pad_frames()?, 0, "A is held for no bot");
+
+            bot_that_leaves(
+                port,
+                &[r#"{"type":"hello"}"#, r#"{"type":"warp","level":9}"#],
+            )?;
+            assert!(rig.turn_until(|rig| Ok(rig.was_told_left(2)))?);
+            assert_eq!(
+                rig.assist.travel.doing(),
+                None,
+                "Mario goes nowhere for no bot"
+            );
+            assert_eq!(rig.assist.bots.as_ref().map(Bots::has_bot), Some(false));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_bots_order_to_travel_or_stop_lets_go_of_the_controller_it_held() -> io::Result<()> {
+        in_a_session(|rig| {
+            let mut bot = TcpStream::connect(rig.port()?)?;
+            writeln!(bot, r#"{{"type":"hello"}}"#)?;
+            writeln!(bot, r#"{{"type":"pad","stick":[0,1],"frames":900}}"#)?;
+            assert!(rig.turn_until(|rig| Ok(rig.pad_frames()? == 900))?);
+
+            writeln!(bot, r#"{{"type":"stop"}}"#)?;
+            assert!(rig.turn_until(|rig| Ok(rig.pad_frames()? == 0))?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_bot_that_leaves_does_not_end_what_the_player_sent_mario_to_do() -> io::Result<()> {
+        in_a_session(|rig| {
+            let (typed, input) = mpsc::channel();
+            typed
+                .send(Input::Say("/warp 9".to_owned()))
+                .map_err(|_| io::Error::other("closed"))?;
+            rig.people
+                .send(&mut rig.connection, &input, Instant::now())?;
+            rig.turn()?;
+            assert_eq!(rig.assist.travel.origin(), Some(Origin::Chat));
+
+            let port = rig.port()?;
+            let bot = TcpStream::connect(port)?;
+            let mut writer = &bot;
+            writeln!(writer, r#"{{"type":"hello"}}"#)?;
+            let connected = BotNotice::Connected;
+            assert!(rig.turn_until(|rig| Ok(rig.notices.contains(&connected)))?);
+            drop(bot);
+            assert!(rig.turn_until(|rig| Ok(rig.was_told_left(1)))?);
+            assert_eq!(rig.assist.travel.origin(), Some(Origin::Chat));
             Ok(())
         })
     }

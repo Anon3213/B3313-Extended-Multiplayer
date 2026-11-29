@@ -141,6 +141,23 @@ impl Bridge {
         self.stop.store(true, Ordering::SeqCst);
     }
 
+    /// A bridge with no session behind it, for the tests of what holds one, and the flag
+    /// `ask_to_leave` sets, which says whether it was asked to.
+    #[cfg(test)]
+    pub(crate) fn idle() -> (Self, Arc<AtomicBool>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (_, notices) = mpsc::channel();
+        let (input, _) = mpsc::channel();
+        let bridge = Self {
+            stop: Arc::clone(&stop),
+            preparing: Arc::new(AtomicBool::new(false)),
+            notices,
+            input,
+            thread: None,
+        };
+        (bridge, stop)
+    }
+
     fn shut_down(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         // A session still getting ready, which may be building the game for a while yet,

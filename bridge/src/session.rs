@@ -31,10 +31,16 @@ use std::time::{Duration, Instant};
 
 const WORLD_OFFER_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a bridge whose server has gone silent keeps trying to join it again: long enough
-/// for a server to be started again, or a connection to come back, and not for ever. Each try
-/// is short, as the game is seen to between them.
+/// for a server to be started again, or a connection to come back, and not for ever.
 const REJOIN_FOR: Duration = Duration::from_secs(120);
-const REJOIN_ATTEMPT: Duration = Duration::from_secs(1);
+/// How long one try to join again waits for the server: as long as the first join does, so a
+/// link slow enough for a join to take seconds, as over a satellite, joins again too. The
+/// game is kept going while it waits (`play_alone`).
+const REJOIN_ATTEMPT: Duration = JOIN_TIMEOUT;
+/// The longest the game goes without its bridge between two tries to join again: a lookup of
+/// the server's name, or the wait before the next try with no network to try over. Well
+/// within the bridge's lease, which the game counts down meanwhile.
+const REJOIN_PAUSE: Duration = Duration::from_secs(1);
 /// A game that has not published its Mario for this many send slots, half a second, has
 /// stopped running its objects. It publishes once a frame, about once a slot, so a slot or
 /// two without is nothing.
@@ -289,7 +295,7 @@ pub fn run(
         &options.password,
         mailbox.game()?,
         JOIN_TIMEOUT,
-        stop,
+        &mut || !stop.load(Ordering::Relaxed),
     );
     let mut connection = match joined {
         Ok(connection) => connection,
@@ -507,10 +513,7 @@ fn rejoin<M: ProcessMemory>(
             return Err(End::Left);
         }
         let now = Instant::now();
-        // To the ten seconds above: often enough to be believed, and not a row a second.
-        let left = deadline.saturating_duration_since(now).as_secs();
-        let left = left.div_ceil(COUNTDOWN_STEP) * COUNTDOWN_STEP;
-        play_alone(mailbox, link, me, left, now).map_err(End::GameClosed)?;
+        play_alone(mailbox, link, me, time_left(deadline, now), now).map_err(End::GameClosed)?;
         // To a server that is there again but still has this player down as here: so the
         // name they had is free when they ask for it. One that started again ignores it.
         link.connection.leave();
@@ -520,15 +523,33 @@ fn rejoin<M: ProcessMemory>(
         // with a new address. Following it unasked is safe because the key is checked. A
         // lookup that fails or takes too long leaves the address last known.
         if let Some(name) = &options.server_name {
-            server = resolve_within(name, REJOIN_ATTEMPT).unwrap_or(server);
+            server = resolve_within(name, REJOIN_PAUSE).unwrap_or(server);
         }
+        // The game goes on alone while the server is waited for, and a game that can no
+        // longer be reached ends the session as it does between two tries.
+        let mut game_lost = None;
         let attempt = Connection::join_unless(
             (server, Some(server_key)),
             &options.password,
             game,
-            REJOIN_ATTEMPT,
-            stop,
+            REJOIN_ATTEMPT.min(deadline.saturating_duration_since(Instant::now())),
+            &mut || {
+                if stop.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let now = Instant::now();
+                match play_alone(mailbox, link, me, time_left(deadline, now), now) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        game_lost = Some(error);
+                        false
+                    }
+                }
+            },
         );
+        if let Some(error) = game_lost {
+            return Err(End::GameClosed(error));
+        }
         match attempt {
             Ok(joined) => break joined,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(End::Left),
@@ -543,7 +564,7 @@ fn rejoin<M: ProcessMemory>(
                 if Instant::now() >= deadline {
                     return Err(End::ServerSilent);
                 }
-                thread::sleep(REJOIN_ATTEMPT.saturating_sub(now.elapsed()));
+                thread::sleep(REJOIN_PAUSE.saturating_sub(now.elapsed()));
             }
             // A password that is no longer right, a session now full, another version, or a
             // session that now plays another game.
@@ -558,6 +579,13 @@ fn rejoin<M: ProcessMemory>(
     link.people.rejoined();
     events(Event::Joined(link.connection.player()));
     Ok(())
+}
+
+/// The seconds left until `deadline` at `now`, as the game's chat says them: rounded up to
+/// the ten seconds, often enough to be believed, and not a row a second.
+fn time_left(deadline: Instant, now: Instant) -> u64 {
+    let left = deadline.saturating_duration_since(now).as_secs();
+    left.div_ceil(COUNTDOWN_STEP) * COUNTDOWN_STEP
 }
 
 /// Keeps a game going with no server: nobody else in it, every object its own to run, the
@@ -768,17 +796,37 @@ impl Session {
     }
 
     /// Whether the game has published its Mario again within the last `STALLED_AFTER` send
-    /// slots, which it does in every frame in which it runs its objects. Call it once per
-    /// send slot.
-    fn is_game_running<M: ProcessMemory>(&mut self, mailbox: &Mailbox<M>) -> io::Result<bool> {
-        let published = mailbox.local_player_sequence()?;
+    /// slots, which it does in every frame in which it runs its objects, given its count of
+    /// publishings now (`Mailbox::read_local_published`). Call it once per send slot.
+    fn is_game_running(&mut self, published: u32) -> bool {
         if self.published == Some(published) {
             self.slots_unpublished = self.slots_unpublished.saturating_add(1);
         } else {
             self.published = Some(published);
             self.slots_unpublished = 0;
         }
-        Ok(self.slots_unpublished < STALLED_AFTER)
+        self.slots_unpublished < STALLED_AFTER
+    }
+
+    /// Takes the session's world, which the server sends again every few seconds for the
+    /// whole session, into a ready game. It is written when it is news, or when the game's
+    /// copy is not it, as after a save state from before the session, or from another, is
+    /// loaded: the game makes its levels from that copy and nothing else puts it right. It is
+    /// not written otherwise: the game reads it once for each step of making a level, with no
+    /// second try, and a read that fell in the middle of a write made that step from the
+    /// player's own world, unlike everyone else's.
+    fn take_world<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        world: Box<WorldInputs>,
+    ) -> io::Result<()> {
+        let is_news = !self.has_session_world || self.world.as_ref() != Some(&world);
+        if is_news || mailbox.read_session_world()? != Some(*world) {
+            mailbox.write_session_world(&world)?;
+        }
+        self.has_session_world = true;
+        self.world = Some(world);
+        Ok(())
     }
 
     /// One turn of the session: sends what is due, draws the others, and takes in what arrived.
@@ -817,16 +865,17 @@ impl Session {
             }
         }
         if self.sends.is_due(now) {
-            let state = if ready {
-                mailbox.read_local_player()?
+            let published = if ready {
+                mailbox.read_local_published()?
             } else {
                 None
             };
-            let playing = state.is_some();
+            let playing = published.is_some();
             // A game that is paused, or has stopped for anything else, runs no objects: its
             // state is not sent, so the server has others run the ones it had, where they
             // would stand still for everyone until it went on.
-            let running = playing && self.is_game_running(mailbox)?;
+            let running = published.is_some_and(|(_, count)| self.is_game_running(count));
+            let state = published.map(|(state, _)| state);
             self.play = match (playing, running) {
                 (_, true) => Play::Running,
                 (true, false) => Play::Still,
@@ -892,15 +941,7 @@ impl Session {
                 .receive(snapshot.arrived, snapshot.present, &snapshot.players);
         }
         if ready && let Some(world) = received.world.take() {
-            // The server sends the same world every few seconds for the whole session. It
-            // is written when it is news: the game reads it once for each step of making a
-            // level, with no second try, and a read that fell in the middle of a write made
-            // that step from the player's own world, unlike everyone else's.
-            if !self.has_session_world || self.world.as_ref() != Some(&world) {
-                mailbox.write_session_world(&world)?;
-            }
-            self.has_session_world = true;
-            self.world = Some(world);
+            self.take_world(mailbox, world)?;
         }
         people.receive(connection.player(), &mut received, events);
         if ready {
@@ -1218,6 +1259,98 @@ mod tests {
         })
     }
 
+    /// A link to `server` that holds every datagram `delay` on its way each way, as a satellite
+    /// does, for the one bridge that sends to it. Its threads run until the test ends.
+    fn slow_link(
+        server: std::net::SocketAddr,
+        delay: Duration,
+    ) -> io::Result<std::net::SocketAddr> {
+        let near = std::sync::Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
+        let far = std::sync::Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
+        far.connect(server)?;
+        let address = near.local_addr()?;
+        // The bridge's address, which changes with each try to join.
+        let bridge = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let held = move |send: Box<dyn FnOnce() + Send>| {
+            thread::spawn(move || {
+                thread::sleep(delay);
+                send();
+            });
+        };
+        let (out_near, out_far, out_bridge) = (near.clone(), far.clone(), bridge.clone());
+        thread::spawn(move || {
+            let mut buffer = [0; 2048];
+            while let Ok((length, from)) = out_near.recv_from(&mut buffer) {
+                if let Ok(mut bridge) = out_bridge.lock() {
+                    *bridge = Some(from);
+                }
+                let datagram = buffer.get(..length).unwrap_or_default().to_vec();
+                let far = out_far.clone();
+                held(Box::new(move || {
+                    let _ = far.send(&datagram);
+                }));
+            }
+        });
+        thread::spawn(move || {
+            let mut buffer = [0; 2048];
+            while let Ok(length) = far.recv(&mut buffer) {
+                let to = bridge.lock().ok().and_then(|bridge| *bridge);
+                let datagram = buffer.get(..length).unwrap_or_default().to_vec();
+                let near = near.clone();
+                if let Some(to) = to {
+                    held(Box::new(move || {
+                        let _ = near.send_to(&datagram, to);
+                    }));
+                }
+            }
+        });
+        Ok(address)
+    }
+
+    #[test]
+    fn a_bridge_joins_again_over_a_link_slower_than_a_second_a_join() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            // 300 ms each way: a join's two round trips take 1.2 s, longer than the second
+            // each try to join again once had.
+            let slow = slow_link(server, Duration::from_millis(300))?;
+            let process = game();
+            make_ready(&process)?;
+            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let options = options(slow);
+            let mut people = People::new(&options);
+            let mut connection = Connection::join(server, "", 0)?;
+            let mut session = Session::new(Instant::now());
+            let mut link = Link {
+                connection: &mut connection,
+                session: &mut session,
+                people: &mut people,
+            };
+
+            // Given up after a while, should it never join, rather than after two minutes.
+            let leaving = AtomicBool::new(false);
+            let (joined, ended) = mpsc::channel::<()>();
+            let rejoined = thread::scope(|inner| {
+                let leaving = &leaving;
+                inner.spawn(move || {
+                    if ended.recv_timeout(Duration::from_secs(8)).is_err() {
+                        leaving.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+                let rejoined = rejoin(&options, leaving, &mailbox, &mut link, &mut |_| {});
+                let _ = joined.send(());
+                rejoined
+            });
+
+            assert!(rejoined.is_ok(), "{rejoined:?}");
+            Ok(())
+        })
+    }
+
     #[test]
     fn a_player_who_leaves_while_the_server_is_gone_is_let_go_at_once() -> io::Result<()> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -1332,19 +1465,56 @@ mod tests {
         let mailbox = Mailbox::new(N64Ram::new(&process, 0));
         let mut session = Session::new(Instant::now());
         let state = [1; PLAYER_STATE_SIZE];
+        let count = || -> io::Result<u32> {
+            let published = mailbox.read_local_published()?;
+            published
+                .map(|(_, count)| count)
+                .ok_or_else(|| io::Error::other("nothing published"))
+        };
 
         // A frame or two without a new publishing is nothing; half a second is a stop.
         crate::mailbox::testing::publish(&process, &state, 2)?;
         let mut running = Vec::new();
         for _ in 0..=super::STALLED_AFTER {
-            running.push(session.is_game_running(&mailbox)?);
+            running.push(session.is_game_running(count()?));
         }
         assert_eq!(running.pop(), Some(false));
         assert!(running.iter().all(|&running| running));
 
         // It goes on as soon as the game does.
         crate::mailbox::testing::publish(&process, &state, 4)?;
-        assert!(session.is_game_running(&mailbox)?);
+        assert!(session.is_game_running(count()?));
+        Ok(())
+    }
+
+    /// A save state loaded from before the session, or from another, puts another world in
+    /// the game, which goes on making its levels from it while the server sends the right one.
+    #[test]
+    fn the_sessions_world_is_put_back_in_a_game_that_has_another() -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut session = Session::new(Instant::now());
+        let world = [7; WORLD_INPUTS_SIZE];
+        let world_at = len::MAILBOX_SESSION_WORLD_OFFSET;
+        let in_game = || raw(&process, world_at, WORLD_INPUTS_SIZE);
+
+        session.take_world(&mailbox, Box::new(world))?;
+        assert_eq!(in_game()?, world);
+
+        // Sent again while the game has it: left alone, as a write could tear a read of it.
+        crate::mailbox::testing::written(&process);
+        session.take_world(&mailbox, Box::new(world))?;
+        assert_eq!(
+            crate::mailbox::testing::written(&process),
+            Vec::<usize>::new()
+        );
+
+        // The save state, as from before the game had a session world.
+        let address = layout::MAILBOX_ADDR + layout::MAILBOX_SESSION_WORLD_OFFSET;
+        N64Ram::new(&process, 0).write(address, &[0; WORLD_INPUTS_SIZE])?;
+        session.take_world(&mailbox, Box::new(world))?;
+        assert_eq!(in_game()?, world);
         Ok(())
     }
 

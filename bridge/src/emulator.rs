@@ -288,8 +288,11 @@ fn typing_hotkeys(settings: &str) -> Vec<(&str, &str)> {
                 // The key that must be held for any hotkey to act: without it, they all
                 // act by themselves.
                 && name != "input_enable_hotkey"
-                // A gamepad's button or stick, or a mouse's button, by its number.
-                && !["_btn", "_axis", "_mbtn"].iter().any(|kind| name.ends_with(kind));
+                // A gamepad's button or stick, or a mouse's button, by its number; or which
+                // driver reads them, as `input_driver = "x"`, X11's, on Linux.
+                && !["_btn", "_axis", "_mbtn", "_driver"]
+                    .iter()
+                    .any(|kind| name.ends_with(kind));
             (is_hotkey && is_typing_key(key)).then_some((name, key))
         })
         .collect()

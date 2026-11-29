@@ -211,6 +211,12 @@ const _: () = assert!(b3313_protocol::progress::SHARED_SAVE_FLAGS == layout::SHA
 const _: () = assert!(
     b3313_protocol::WORLD_INPUTS_SIZE == len::WORLD_TRACKERS_OFFSET + 4 * len::TRACKER_FLOATS
 );
+// A state is the slot's fields through `platformOffset`, its last, and ends before the
+// sequence that guards the slot, which a state written whole must never overwrite.
+const _: () = assert!(
+    PLAYER_STATE_SIZE >= len::PLAYER_SLOT_PLATFORM_OFFSET_OFFSET + 3 * 2
+        && PLAYER_STATE_SIZE <= len::PLAYER_SLOT_SEQUENCE_OFFSET
+);
 const _: () = assert!(
     Whereabouts::AREA_AT == len::PLAYER_SLOT_AREA_INDEX_OFFSET
         && Whereabouts::LEVEL_AT == len::PLAYER_SLOT_LEVEL_NUM_OFFSET
@@ -380,12 +386,22 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         address: u32,
         sequence_address: u32,
     ) -> io::Result<Option<[u8; N]>> {
+        let read = self.read_guarded_at(address, sequence_address)?;
+        Ok(read.map(|(record, _)| record))
+    }
+
+    /// Reads a record as `read_guarded` does, with the sequence number it was read at.
+    fn read_guarded_at<const N: usize>(
+        &self,
+        address: u32,
+        sequence_address: u32,
+    ) -> io::Result<Option<([u8; N], u32)>> {
         for _ in 0..READ_ATTEMPTS {
             let before = self.ram.read_u32(sequence_address)?;
             let mut record = [0; N];
             self.ram.read(address, &mut record)?;
             if before % 2 == 0 && self.ram.read_u32(sequence_address)? == before {
-                return Ok(Some(record));
+                return Ok(Some((record, before)));
             }
         }
         Ok(None)
@@ -409,20 +425,21 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     /// # Errors
     /// Fails if the game's memory cannot be read.
     pub fn read_local_player(&self) -> io::Result<Option<PlayerState>> {
-        let state: Option<PlayerState> =
-            self.read_guarded(LOCAL_PLAYER_ADDRESS, LOCAL_PLAYER_ADDRESS + SEQUENCE_OFFSET)?;
-        // The first byte is `active`: zero until the game has a Mario to tell of.
-        Ok(state.filter(|state| state.first().is_some_and(|&active| active != 0)))
+        Ok(self.read_local_published()?.map(|(state, _)| state))
     }
 
-    /// How many times the game has published its Mario, doubled: it moves on in every frame
-    /// in which the game runs its objects, and stands still while it is paused, between two
-    /// areas, or at a menu after play.
+    /// Reads the state as `read_local_player` does, with how many times the game had
+    /// published its Mario then, doubled: that count moves on in every frame in which the
+    /// game runs its objects, and stands still while it is paused, between two areas, or at a
+    /// menu after play.
     ///
     /// # Errors
     /// Fails if the game's memory cannot be read.
-    pub fn local_player_sequence(&self) -> io::Result<u32> {
-        self.ram.read_u32(LOCAL_PLAYER_ADDRESS + SEQUENCE_OFFSET)
+    pub fn read_local_published(&self) -> io::Result<Option<(PlayerState, u32)>> {
+        let read: Option<(PlayerState, u32)> =
+            self.read_guarded_at(LOCAL_PLAYER_ADDRESS, LOCAL_PLAYER_ADDRESS + SEQUENCE_OFFSET)?;
+        // The first byte is `active`: zero until the game has a Mario to tell of.
+        Ok(read.filter(|(state, _)| state.first().is_some_and(|&active| active != 0)))
     }
 
     /// The game's count of the frames it has run, which goes on while it is paused and
@@ -454,6 +471,20 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         )?;
         // The first byte is `valid`: zero until the game has generated a level.
         Ok(world.filter(|world| world.first().is_some_and(|&valid| valid != 0)))
+    }
+
+    /// Reads the session's world as the game has it, `valid` byte and all, which may not be
+    /// the one last written, as after a save state from before the session is loaded.
+    ///
+    /// Returns `None` if a write of it was under way on every attempt.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be read.
+    pub fn read_session_world(&self) -> io::Result<Option<WorldInputs>> {
+        self.read_guarded(
+            SESSION_WORLD_ADDRESS,
+            SESSION_WORLD_ADDRESS + WORLD_SEQUENCE_OFFSET,
+        )
     }
 
     /// Gives the game the session's world, which it generates every later level from.

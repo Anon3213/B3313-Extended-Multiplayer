@@ -11,14 +11,13 @@ use b3313_protocol::{
     Ack, ChatLine, Coin, DecodeError, Hit, HitKind, Hurt, Inbox, Interaction, MAX_COIN_VALUE,
     MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET, MAX_INTERACTIONS_PER_PACKET,
     Message, Name, ObjectState, Outbox, Outfit, PROTOCOL_VERSION, Packet, PlayerId, PlayerState,
-    PlayerUpdate, Progress, RejectReason, RemoveReason, RosterEntry, Stream, WorldInputs, game,
-    is_oversized_datagram,
+    PlayerUpdate, Progress, RejectReason, RemoveReason, RosterEntry, Stream, Whereabouts,
+    WorldInputs, game, is_oversized_datagram,
 };
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -57,6 +56,22 @@ pub fn player_for(me: PlayerId, slot: RemoteSlot) -> Option<PlayerId> {
     }
 }
 
+/// The farthest from the origin along any axis a player shown in the game may be. Super Mario
+/// 64's levels end at 8192 units, and B3313's scaled ones not many times farther, so this is
+/// far beyond any level. The game turns a player's place on its screen into whole numbers for
+/// their name tag, and on its processor a float too large for that conversion stops the game:
+/// a state from another player's bridge, which may send anything, is shown only within this.
+const FARTHEST_SHOWN: f32 = 1.0e6;
+
+/// Whether `state` is one the game may be given to show: its place is a number, and within
+/// `FARTHEST_SHOWN` on every axis.
+fn may_show(state: &PlayerState) -> bool {
+    Whereabouts::of(state)
+        .position
+        .iter()
+        .all(|value| value.abs() <= FARTHEST_SHOWN)
+}
+
 /// A player is written again after this many draws even if nothing about them changed: a
 /// game whose slots were cleared under the bridge, as when its lease ran out while the PC
 /// slept, has everyone back within a second.
@@ -83,7 +98,8 @@ impl ShownPlayers {
     }
 }
 
-/// Writes every player in a snapshot into the game, and clears slots of players who left.
+/// Writes every player in a snapshot into the game, and clears slots of players who left. A
+/// player whose state the game may not be given (`may_show`) is shown as one who left.
 ///
 /// # Errors
 /// Fails if the game's memory cannot be written.
@@ -94,7 +110,7 @@ pub fn apply_snapshot<M: ProcessMemory>(
     shown: &mut ShownPlayers,
 ) -> io::Result<()> {
     let mut present = ShownPlayers::default();
-    for (other, state) in players {
+    for (other, state) in players.iter().filter(|(_, state)| may_show(state)) {
         let Some(slot) = slot_for(me, *other) else {
             continue;
         };
@@ -305,12 +321,16 @@ fn wrong_game(session: u8, own: u8) -> String {
 }
 
 fn is_quiet(error: &io::Error) -> bool {
-    // Windows reports an earlier send to a closed port as a failed receive. The server timeout
-    // covers that case, so here it means only that no packet arrived. Nor is a datagram too
-    // long to be a packet one.
+    // An earlier send to a closed port is reported on the next receive or send: as
+    // `ConnectionReset` on Windows, and as `ConnectionRefused` on Linux, whose connected UDP
+    // socket keeps the ICMP error for the next call. The server timeout covers that case, so
+    // here it means only that no packet arrived. Nor is a datagram too long to be a packet one.
     matches!(
         error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionReset
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
     ) || is_oversized_datagram(error)
 }
 
@@ -342,30 +362,25 @@ impl Connection {
         game: u8,
         limit: Duration,
     ) -> io::Result<Self> {
-        Self::join_unless(
-            (server, None),
-            password,
-            game,
-            limit,
-            &AtomicBool::new(false),
-        )
+        Self::join_unless((server, None), password, game, limit, &mut || true)
     }
 
-    /// Joins as `join_within` does, giving up as soon as `stop` is set: for a session that may
-    /// be left while it is still joining, which must not wait out a server that never answers.
-    /// The server is its address and, if the player knows it, the key it must have: an
-    /// address may come to be another server's, and the password is known to every player,
-    /// so only the key says that this is the server meant.
+    /// Joins as `join_within` does, asking `go_on` every `HELLO_INTERVAL` while the server
+    /// has not answered, and giving up as soon as it says no: for a session that may be left
+    /// while it is still joining, which must not wait out a server that never answers, and
+    /// that keeps its game going meanwhile. The server is its address and, if the player knows
+    /// it, the key it must have: an address may come to be another server's, and the password
+    /// is known to every player, so only the key says that this is the server meant.
     ///
     /// # Errors
-    /// As `join_within`; one given up for `stop` is `io::ErrorKind::Interrupted`, and a
+    /// As `join_within`; one given up for `go_on` is `io::ErrorKind::Interrupted`, and a
     /// server with another key than the one given is told by `wrong_server`.
     pub fn join_unless(
         (server, key): (SocketAddr, Option<PublicKey>),
         password: &str,
         game: u8,
         limit: Duration,
-        stop: &AtomicBool,
+        go_on: &mut dyn FnMut() -> bool,
     ) -> io::Result<Self> {
         let local: SocketAddr = if server.is_ipv4() {
             (Ipv4Addr::UNSPECIFIED, 0).into()
@@ -383,8 +398,8 @@ impl Connection {
         // Started once the server's salt is known, and again if a restarted server sends another.
         let mut handshake: Option<(Salt, Initiator, Vec<u8>)> = None;
         while Instant::now() < deadline {
-            // Looked at every `HELLO_INTERVAL`, which is as long as a receive waits.
-            if stop.load(Ordering::Relaxed) {
+            // Asked every `HELLO_INTERVAL`, which is as long as a receive waits.
+            if !go_on() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let first = handshake.as_ref().map(|(_, _, message)| message.clone());
@@ -394,7 +409,12 @@ impl Connection {
                 handshake: first.unwrap_or_default(),
             };
             let asked = Instant::now();
-            socket.send(&hello.encode())?;
+            // An error kept from an earlier send to a closed port may come back here as well.
+            if let Err(error) = socket.send(&hello.encode())
+                && !is_quiet(&error)
+            {
+                return Err(error);
+            }
             let length = match socket.recv(&mut buffer) {
                 Ok(length) => length,
                 Err(error) if is_quiet(&error) => {
@@ -954,7 +974,6 @@ mod tests {
     use b3313_protocol::{PLAYER_STATE_SIZE, PlayerId};
     use b3313_protocol::{PROTOCOL_VERSION, Packet, RejectReason};
     use std::io;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -1119,25 +1138,68 @@ mod tests {
     }
 
     #[test]
-    fn a_join_that_is_given_up_stops_waiting_on_a_silent_server() -> io::Result<()> {
+    fn a_join_is_asked_whether_to_go_on_while_it_waits_and_stops_when_told() -> io::Result<()> {
         // A server that is there and never answers: its socket takes what is sent.
         let silent = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         let server = silent.local_addr()?;
-        let stop = AtomicBool::new(false);
         let started = Instant::now();
-        let joined = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(50));
-                stop.store(true, Ordering::Relaxed);
-            });
-            Connection::join_unless((server, None), "", 0, Duration::from_secs(30), &stop)
-        });
+        let mut asked = 0;
+        let mut go_on = || {
+            asked += 1;
+            asked < 4
+        };
+        let joined =
+            Connection::join_unless((server, None), "", 0, Duration::from_secs(30), &mut go_on);
         assert_eq!(
             joined.err().map(|error| error.kind()),
             Some(io::ErrorKind::Interrupted)
         );
-        // Within a look or two at the flag, and nowhere near the thirty seconds allowed.
+        // Asked again as it waits, which keeps a game going meanwhile, and let go at the no,
+        // nowhere near the thirty seconds allowed.
+        assert_eq!(asked, 4);
         assert!(started.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[test]
+    fn a_port_nobody_listens_at_is_waited_out_as_a_silent_server_is() -> io::Result<()> {
+        // Linux reports an earlier send to a closed port as a refused connection, where
+        // Windows reports it as a reset one: either is no answer yet, not the end of the join.
+        assert!(super::is_quiet(&io::ErrorKind::ConnectionRefused.into()));
+        assert!(super::is_quiet(&io::ErrorKind::ConnectionReset.into()));
+        let closed = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
+        let limit = Duration::from_millis(800);
+        let started = Instant::now();
+        let joined = Connection::join_within(closed, "", 0, limit);
+        assert_eq!(
+            joined.err().map(|error| error.kind()),
+            Some(io::ErrorKind::TimedOut)
+        );
+        assert!(started.elapsed() >= limit);
+        Ok(())
+    }
+
+    #[test]
+    fn a_player_said_to_be_beyond_any_level_is_not_given_to_the_game() -> io::Result<()> {
+        let process = game();
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut shown = ShownPlayers::default();
+        let at = |x: f32| {
+            let mut state = [1; PLAYER_STATE_SIZE];
+            if let Some(position) = state.get_mut(4..8) {
+                position.copy_from_slice(&x.to_be_bytes());
+            }
+            state
+        };
+        // Far, but in a level as large as any; then a number too large for the game to turn
+        // into a place on its screen, which a bridge may send though no game would.
+        apply_snapshot(&mailbox, id(5), &[(id(0), at(-9000.0))], &mut shown)?;
+        assert_eq!(slot_contents(&process, 0)?, 1);
+        for beyond in [1.0e30, -2.0e6, f32::INFINITY, f32::NAN] {
+            apply_snapshot(&mailbox, id(5), &[(id(0), at(beyond))], &mut shown)?;
+            assert_eq!(slot_contents(&process, 0)?, 0, "{beyond}");
+            apply_snapshot(&mailbox, id(5), &[(id(0), at(0.0))], &mut shown)?;
+        }
         Ok(())
     }
 }

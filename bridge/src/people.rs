@@ -331,6 +331,9 @@ impl People {
         self.wanted = None;
         self.draft.close();
         self.holds_keys = false;
+        // Down to the newest rows, which say why, as the chat closes: no key is read to page
+        // down with while joining again.
+        self.scroll.back = 0;
         self.told_left = None;
         self.say_here("Connection lost.");
     }
@@ -354,6 +357,10 @@ impl People {
         match (self.told_left, self.chat_count) {
             (Some(_), Some(count)) => {
                 mailbox.rewrite_chat_row(count, &row)?;
+                // The newest row scrolled back from is this one, as it is now.
+                if let Some(newest) = self.scroll.history.back_mut() {
+                    *newest = row;
+                }
                 self.shown = self.shown.max(1);
                 self.hide_at = Some(now + self.shown_for);
             }
@@ -1129,6 +1136,52 @@ mod tests {
                 .first()
                 .is_some_and(|&rows| rows > 0)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_lost_with_the_chat_scrolled_back_shows_why_and_the_time_left() -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let server = (Ipv4Addr::LOCALHOST, 9).into();
+        let mut people = People::new(&options(server));
+        let me = PlayerId::new(0).ok_or_else(|| io::Error::other("no player 0"))?;
+        let start = Instant::now();
+        // The newest row, and the one before it, as the game draws them.
+        let newest = |back: u32| -> io::Result<String> {
+            let count = raw(&process, CHAT_COUNT, 4)?
+                .first_chunk()
+                .map_or(0, |bytes| u32::from_be_bytes(*bytes));
+            let slot = usize::try_from(count.wrapping_sub(back) % 8).unwrap_or(0);
+            text_at(&process, CHAT_ROWS + slot * text::ROW_BYTES)
+        };
+        for line in 1..=12 {
+            people.say_here(&format!("line {line}"));
+        }
+        people.show(&mailbox, me, start, false)?;
+        people.draft.press(Key::Chat, start);
+        people.scroll.page(true);
+        people.show(&mailbox, me, start, false)?;
+        assert!(newest(1)?.contains("newer below"));
+
+        // The server goes silent while the player reads back.
+        people.lose_link();
+        people.tell_time_left(&mailbox, 120, start)?;
+        people.show(&mailbox, me, start, false)?;
+        assert_eq!(newest(2)?, "- Connection lost.");
+        assert_eq!(newest(1)?, "- Joining again, 2:00 left.");
+
+        // Ten seconds on, the row says so; scrolled back and down again later, it still does.
+        let later = start + Duration::from_secs(10);
+        people.tell_time_left(&mailbox, 110, later)?;
+        people.show(&mailbox, me, later, false)?;
+        people.draft.press(Key::Chat, later);
+        people.scroll.page(true);
+        people.show(&mailbox, me, later, false)?;
+        people.scroll.page(false);
+        people.show(&mailbox, me, later, false)?;
+        assert_eq!(newest(1)?, "- Joining again, 1:50 left.");
         Ok(())
     }
 }

@@ -369,6 +369,12 @@ impl Warping {
     }
 
     fn advance(&mut self, seen: &Seen<'_>, moves: &mut impl Moves) -> io::Result<WarpStep> {
+        if seen.paused {
+            // The player has the game, and nothing goes on until they let it: the warp is
+            // timed afresh once it does. An act's choice is no pause, and is waited out.
+            self.began = None;
+            return Ok(WarpStep::Underway);
+        }
         let began = *self.began.get_or_insert(seen.now);
         if let Some((_, loads)) = self.written
             && loads != seen.area_loads
@@ -626,6 +632,12 @@ impl Travel {
         Some(self.task.as_ref()?.kind.describe())
     }
 
+    /// Who sent Mario on what he is doing, if anything.
+    #[must_use]
+    pub fn origin(&self) -> Option<Origin> {
+        Some(self.task.as_ref()?.origin)
+    }
+
     /// Takes an order: what Mario starts doing, in words, or why he cannot. Whatever he was
     /// doing ends, and its sender is told so in the reports returned.
     ///
@@ -803,6 +815,12 @@ impl Travel {
                 if distance <= ARRIVED_WITHIN {
                     return Ok(Turn::Done("Arrived.".to_owned()));
                 }
+                if seen.paused {
+                    // The player has the game: the walk is timed afresh once it goes on.
+                    *progress = Progress::default();
+                    self.let_go(moves)?;
+                    return Ok(Turn::Going);
+                }
                 if progress.is_stalled(distance, seen.now) {
                     return Ok(Turn::Failed("Could not get there on foot.".to_owned()));
                 }
@@ -971,8 +989,8 @@ impl<M: ProcessMemory> Moves for GameMoves<'_, '_, M> {
 mod tests {
     use super::{
         A_BUTTON, ENTER_LIMIT, ENTER_PRESS_EVERY, EXIT_PATIENCE, GIVE_UP_AFTER, Moves, Order,
-        Origin, Other, Report, START_BUTTON, Seen, Travel, WARP_AGAIN_AFTER, command, find_again,
-        stick_toward,
+        Origin, Other, Report, START_BUTTON, Seen, Travel, WARP_AGAIN_AFTER, WARP_LIMIT, command,
+        find_again, stick_toward,
     };
     use crate::game::{Area, Mario, WarpNode};
     use crate::mailbox::HeldPad;
@@ -1440,6 +1458,45 @@ mod tests {
         let stuck = start + GIVE_UP_AFTER;
         let reports = travel.step(&seen(stuck, (9, 1), 3, here, &[]), &mut record)?;
         assert_eq!(reports.first().map(|r| r.done), Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn a_walk_or_a_warp_is_not_given_up_for_the_time_the_game_was_paused() -> io::Result<()> {
+        let start = Instant::now();
+        let mut record = Record::default();
+        let here = [0.0; 3];
+        let paused_at = |now: Instant| Seen {
+            playing: false,
+            paused: true,
+            ..seen(now, (9, 1), 3, here, &[])
+        };
+        let back = start + WARP_LIMIT + GIVE_UP_AFTER;
+        let orders = [
+            Order::Go([0.0, 0.0, -1000.0]),
+            Order::Warp {
+                level: 6,
+                area: None,
+            },
+        ];
+        for order in orders {
+            let mut travel = Travel::default();
+            send(
+                &mut travel,
+                order.clone(),
+                Origin::Chat,
+                &seen(start, (9, 1), 3, here, &[]),
+                &mut record,
+            )?;
+            travel.step(&seen(start, (9, 1), 3, here, &[]), &mut record)?;
+            // Paused for longer than either is given, then going on.
+            let reports = travel.step(&paused_at(start + Duration::from_secs(1)), &mut record)?;
+            assert_eq!(reports, [], "{order:?}");
+            travel.step(&paused_at(back), &mut record)?;
+            let reports = travel.step(&seen(back, (9, 1), 3, here, &[]), &mut record)?;
+            assert_eq!(reports, [], "{order:?}");
+            assert!(travel.doing().is_some(), "{order:?}");
+        }
         Ok(())
     }
 

@@ -39,6 +39,16 @@ pub fn data_home() -> Option<PathBuf> {
         })
 }
 
+/// Reads a file of settings as text. What is not UTF-8 in it becomes the replacement
+/// character, where reading it as text would refuse the whole file: one edited by hand and
+/// saved in another encoding still has its settings, for every program that reads it.
+///
+/// # Errors
+/// Fails if the file cannot be read.
+pub fn read_settings(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+}
+
 /// Writes `text` as the whole of the file at `path`, which keeps what it had until all of
 /// `text` is on the disk: a crash or a power cut half way leaves the old file, not half a new
 /// one. It is written beside the file under a name of this project's own, then moved into place.
@@ -51,3 +61,20 @@ pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
 
 /// As `replace_file`, for a file that is not text; the server's ban file is written the same way.
 pub use b3313_server::saving::replace_file_bytes;
+
+#[cfg(test)]
+mod tests {
+    use super::read_settings;
+
+    #[test]
+    fn settings_saved_in_another_encoding_are_still_read() -> std::io::Result<()> {
+        let name = format!("b3313-settings-encoding-{}.conf", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // A comment with an accent as Windows' own encoding writes it, which is not UTF-8.
+        std::fs::write(&path, b"# pr\xE9f\xE9rences\nname = Luigi\n")?;
+        let text = read_settings(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(text?.lines().any(|line| line == "name = Luigi"));
+        Ok(())
+    }
+}

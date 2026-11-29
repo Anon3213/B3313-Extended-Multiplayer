@@ -68,10 +68,12 @@ RetroArch's ParallelN64 core, as Parallel Launcher installs it.
 
 The bot opens a TCP connection to the port and sends requests, one JSON object a line, each
 ending in a newline. The bridge answers each request on a line of its own, and sends news
-between answers as things happen. Start with a `hello`: every request before it is refused,
-and a connection is closed at a line before it that is not a request at all, or if it has not
-sent one within ten seconds of connecting. Requests sent while the game is not ready, as while
-it is reset, are answered once it is again.
+between answers as things happen. Start with a `hello`. Before it, a line the bridge cannot read
+as a request closes the connection without an answer: one that is not JSON, names no request,
+or lacks a value its request needs, as `{"type":"warp"}` with no level. Any other request before
+the `hello` is refused, and a connection that has not sent one within ten seconds of connecting
+is closed. Requests sent while the game is not ready, as while it is reset, are answered once it
+is again, up to 64 of them; any more are refused, to be asked again then.
 
 Give a request an `"id"`, any number or text, and every answer to it carries the same value as
 `"re"`. A request that cannot be done is answered `{"type":"error","error":"...","re":...}`.
@@ -93,18 +95,21 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 | `{"type":"look"}` | `state` | Where everything is now (below) |
 | `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest; `0` stops it |
 | `{"type":"map"}` | `map` | The areas of the level the game is in, and where each one's warps lead (below) |
-| `{"type":"pad","buttons":["A"],"stick":[0,1],"frames":30}` | `ok` | Holds those buttons and that stick for so many of the game's frames, at most 900, in place of the controller; `"frames":0` lets go at once. The stick is `[right, up]`, each from -1 to 1 |
-| `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed |
+| `{"type":"pad","buttons":["A"],"stick":[0,1],"frames":30}` | `ok` | Holds those buttons and that stick for so many of the game's frames, at most 900, in place of the controller; `"frames":0` lets go at once. The stick is `[right, up]`, each from -1 to 1. Left out, `frames` is 1, `buttons` none and `stick` `[0,0]` |
+| `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed. `/warp`, `/goto`, `/follow`, `/stop` and `/map` do not: a player's own bridge carries those out from the game's chat, and from a bot they reach the server, which knows none of them. Send the `warp`, `goto`, `follow` and `stop` requests instead |
 | `{"type":"warp","level":9,"area":2}` | `ok`, then `done` | Takes Mario to that area of that level, or to where the level starts if no area is named |
 | `{"type":"goto","player":"Luigi"}` | `ok`, then `done` | Takes Mario to the area that player is in, and puts him beside them |
 | `{"type":"follow","player":"Luigi"}` | `ok` | Has Mario follow that player until stopped (below); `done` comes only if it fails |
 | `{"type":"go","x":100,"y":0,"z":-2500}` | `ok`, then `done` | Walks Mario to that point of the area he is in, jumping when he is stuck or the way goes up |
-| `{"type":"stop"}` | `ok` | Ends a `warp`, `goto`, `follow` or `go`, whose sender is told `done` with `"ok":false` |
+| `{"type":"stop"}` | `ok` | Ends a `warp`, `goto`, `follow` or `go`, whose sender is told `done` with `"ok":false`, and lets go of the controller a `pad` held |
 
-A player's name may be given whole, in any case, or by its start, if only one name starts so.
-`done` carries `"ok"`, true if Mario got there, and `"words"`, which say what happened: `"At
-9-2."`, `"Level 9 has no area 15; it has 0, 1, 2, 3."`. A new `warp`, `goto`, `follow`, `go`
-or `pad` replaces whatever Mario was doing.
+A player's name may be given whole, in any case, or by its start, if only one name starts so;
+an empty one is refused. `done` carries `"ok"`, true if Mario got there, and `"words"`, which
+say what happened: `"At 9-2."`, `"Level 9 has no area 15; it has 0, 1, 2, 3."`. A new `warp`,
+`goto`, `follow`, `go` or `pad` replaces whatever Mario was doing, and one of the first four that
+is taken lets go of the controller a `pad` held. When the bot disconnects, the controller it
+held is let go and what it sent Mario to do ends; what the player sent him to do from the chat
+goes on.
 
 ### What comes unasked
 
@@ -172,6 +177,11 @@ which for a door or a pipe is also where to go to leave by it. Paintings are not
   player who is in another level starts that level first. The level numbers that are no
   level to play in, as 1, the title screen, and others that stop the game, are refused. `welcome` lists the
   levels a warp may name.
+- **Act selectors:** a level started afresh may show its act selector first, where `playing` is
+  false. The warp waits there and presses nothing, and fails after 30 seconds if nobody chooses
+  an act; time the game spends paused is not counted. A `pad` sent to choose one ends the warp,
+  which is told `done` with `"ok":false`, and the game goes on from the act selector as the pad
+  presses.
 - **Learning the maze:** the `moved` news, kept from session to session, is a graph of where
   each way out of an area leads. The B3313 community's maps, such as
   [b3313-unpacked](https://github.com/b3313-unpacked/b3313-unpacked) and the

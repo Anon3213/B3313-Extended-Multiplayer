@@ -117,7 +117,13 @@ impl BotGame {
             Notice::Event(Event::Reconnecting(_)) => self.status = Status::Rejoining,
             Notice::Event(Event::Bot(notice)) => match notice {
                 BotNotice::Listening(address) => self.address = Some(address),
-                BotNotice::Unavailable(why) => self.status = Status::Ended(why),
+                BotNotice::Unavailable(why) => {
+                    // A bot game is for its bot, and none can reach this one: it leaves the
+                    // session, and its emulator closes, as the ending says.
+                    self.stop();
+                    self.has_bot = false;
+                    self.status = Status::Ended(why);
+                }
                 BotNotice::Connected => {
                     self.has_bot = true;
                     // A bot that takes the controller ends the following; one that only
@@ -437,6 +443,38 @@ mod tests {
             assert!(std::time::Instant::now() < until, "an emulator stayed open");
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
+    }
+
+    #[test]
+    fn a_bot_game_whose_port_cannot_open_leaves_the_session() {
+        use super::{BotGame, Status};
+        use crate::assist::BotNotice;
+        use crate::join::{Bridge, Notice};
+        use crate::session::Event;
+        use std::sync::atomic::Ordering;
+        let (bridge, asked_to_leave) = Bridge::idle();
+        let mut game = BotGame {
+            name: "Bot 1".to_owned(),
+            address: None,
+            has_bot: false,
+            status: Status::Playing(3),
+            bridge: Some(bridge),
+            emulator: None,
+            follow: None,
+            following: None,
+        };
+        // As its session says once it has joined, when another program has the port.
+        let why = "port 33131 could not be opened (in use)".to_owned();
+        game.take(Notice::Event(Event::Bot(BotNotice::Unavailable(
+            why.clone(),
+        ))));
+        assert!(
+            asked_to_leave.load(Ordering::SeqCst),
+            "it would play on for nobody"
+        );
+        assert_eq!(game.status, Status::Ended(why));
+        // Nothing more comes from a session left, to say it plays again.
+        assert!(!game.poll());
     }
 
     #[test]

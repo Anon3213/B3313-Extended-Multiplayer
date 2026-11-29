@@ -9,7 +9,7 @@ use b3313_bridge::files;
 use b3313_bridge::game_setup::{self, GAMES};
 use b3313_bridge::host::{self, Host};
 use b3313_bridge::join::{Bridge, Hosting, Notice, Request};
-use b3313_bridge::player::PlayerSettings;
+use b3313_bridge::player::{LastServer, PlayerSettings};
 use b3313_bridge::process::{EMULATOR, find_processes};
 use b3313_bridge::session::{End, Event};
 use b3313_bridge::text::ChatSize;
@@ -188,6 +188,27 @@ fn saved_settings(flags: &Flags) -> PlayerSettings {
     }
 }
 
+/// The server to join, `server` with the server's `key` from the environment if it names
+/// none, or else the key the panel kept from joining it last (`last`), so that it is that
+/// server which is joined; and `last`, if it is that server. The panel's saved passwords are of
+/// the server they were saved with, so `last` is matched only once the key is known: a server
+/// proven by another key is not given them.
+fn known_server<'a>(
+    server: String,
+    key: Option<&str>,
+    last: Option<&'a LastServer>,
+) -> (String, Option<&'a LastServer>) {
+    let server = match key {
+        Some(key) if !server.contains('#') => format!("{server}#{}", key.trim()),
+        _ => server,
+    };
+    let kept = last.filter(|last| last.is(&server));
+    match kept {
+        Some(last) if !server.contains('#') => (last.address.clone(), kept),
+        _ => (server, kept),
+    }
+}
+
 /// Joins `server`, or the invite's, or the panel's last.
 pub fn play(server: Option<String>, flags: &Flags, stop: &AtomicBool) -> Result<(), String> {
     let saved = saved_settings(flags);
@@ -209,14 +230,8 @@ pub fn play(server: Option<String>, flags: &Flags, stop: &AtomicBool) -> Result<
             (last.address.clone(), None)
         }
     };
-    // The panel's saved passwords are of the server they were saved with.
-    let kept = saved.last_server.as_ref().filter(|last| last.is(&server));
-    let server = match (std::env::var("B3313_SERVER_KEY"), kept) {
-        (Ok(key), _) if !server.contains('#') => format!("{server}#{}", key.trim()),
-        // The key the panel kept from joining it, so that it is that server which is joined.
-        (_, Some(last)) if !server.contains('#') => last.address.clone(),
-        _ => server,
-    };
+    let key = std::env::var("B3313_SERVER_KEY").ok();
+    let (server, kept) = known_server(server, key.as_deref(), saved.last_server.as_ref());
     let mut request = player_request(flags, &saved, server)?;
     request.password = std::env::var("B3313_PASSWORD")
         .ok()
@@ -485,5 +500,44 @@ fn console(host: &Host, typed: &str, reporter: &Reporter) {
         Ok(Command::Invite) => println!("[server] The join code was given as hosting began."),
         Ok(command) => host.send(command),
         Err(message) => println!("[server] {message}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::known_server;
+    use b3313_bridge::player::LastServer;
+    use b3313_protocol::secure::{SecureError, ServerKey, join_code};
+
+    #[test]
+    fn saved_passwords_go_only_to_the_server_they_were_saved_with() -> Result<(), SecureError> {
+        let (kept_key, other_key) = (
+            ServerKey::generate()?.public(),
+            ServerKey::generate()?.public(),
+        );
+        let last = LastServer {
+            address: join_code("203.0.113.9:41313", &kept_key),
+            password: Some("in".to_owned()),
+            host_password: Some("crown".to_owned()),
+        };
+        let place = "203.0.113.9:41313".to_owned();
+
+        // The same address with the key the panel kept: that server, with its passwords.
+        let (server, kept) = known_server(place.clone(), None, Some(&last));
+        assert_eq!(
+            (server.as_str(), kept),
+            (last.address.as_str(), Some(&last))
+        );
+        let same_key = kept_key.to_string();
+        let (_, kept) = known_server(place.clone(), Some(&same_key), Some(&last));
+        assert_eq!(kept, Some(&last));
+
+        // The same address, and another key from the environment: another server, which is
+        // joined as asked and given neither password.
+        let another = other_key.to_string();
+        let (server, kept) = known_server(place.clone(), Some(&another), Some(&last));
+        assert_eq!(server, join_code(&place, &other_key));
+        assert_eq!(kept, None);
+        Ok(())
     }
 }

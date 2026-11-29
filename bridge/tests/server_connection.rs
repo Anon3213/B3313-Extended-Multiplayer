@@ -70,10 +70,9 @@ fn a_join_that_names_the_servers_key_joins_that_server_and_no_other() -> io::Res
         ..Config::default()
     };
     with_configured_server(config, |server| {
-        let stop = AtomicBool::new(false);
         let join = |expected| {
             let limit = Duration::from_secs(5);
-            Connection::join_unless((server, Some(expected)), "", 0, limit, &stop)
+            Connection::join_unless((server, Some(expected)), "", 0, limit, &mut || true)
         };
 
         // The server answers, and knows the password, and is not the one meant.

@@ -228,33 +228,35 @@ fn choose_live_base<M: ProcessMemory>(
         .ok_or_else(|| {
             // The emulator's copy of the ROM holds the code too, and never runs: only a copy the
             // game has marked as its own at boot is its RAM, standing still.
-            let marked = bases
-                .iter()
-                .filter(|&&base| {
-                    N64Ram::new(memory, base)
-                        .read_u32(crate::layout::MAILBOX_ADDR)
-                        .is_ok_and(|mark| mark == crate::layout::MAILBOX_MAGIC)
-                })
-                .count();
-            let error: Box<dyn std::error::Error + Send + Sync> = if marked > 0 {
-                Box::new(NotRunning(marked))
+            let marked = bases.iter().any(|&base| {
+                N64Ram::new(memory, base)
+                    .read_u32(crate::layout::MAILBOX_ADDR)
+                    .is_ok_and(|mark| mark == crate::layout::MAILBOX_MAGIC)
+            });
+            // Said to the player as why they could not join, so in words of what they see.
+            let error: Box<dyn std::error::Error + Send + Sync> = if marked {
+                Box::new(NotRunning)
             } else if bases.is_empty() {
-                "no copy of the game's code is in the emulator's memory".into()
+                "the emulator is not running this game's ROM".into()
             } else {
-                format!("none of {} copies of the game's code runs", bases.len()).into()
+                // Only the emulator's copy of the ROM holds the code: the game has not booted.
+                "the game has not started in the emulator".into()
             };
             io::Error::new(io::ErrorKind::NotFound, error)
         })
 }
 
-/// The game's RAM was found, in this many places the game marked, but none of it runs: it is
-/// paused, or its emulator's menu is open. Searching more memory finds no more.
+/// The game's RAM was found, in a place the game marked, but none of it runs: it is paused, or
+/// its emulator's menu is open. Searching more memory finds no more.
 #[derive(Debug)]
-pub struct NotRunning(pub usize);
+pub struct NotRunning;
 
 impl std::fmt::Display for NotRunning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the game's memory, found {} times, stands still", self.0)
+        f.write_str(
+            "the game is paused, or the emulator's menu is open: go on with the game and join \
+             again",
+        )
     }
 }
 

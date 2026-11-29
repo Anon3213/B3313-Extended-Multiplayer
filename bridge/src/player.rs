@@ -141,7 +141,7 @@ impl PlayerSettings {
     #[must_use]
     pub fn load() -> Self {
         crate::files::folder()
-            .and_then(|folder| std::fs::read_to_string(folder.join("panel.conf")).ok())
+            .and_then(|folder| crate::files::read_settings(&folder.join("panel.conf")).ok())
             .map_or_else(Self::default, |text| Self::parse(&text))
     }
 }

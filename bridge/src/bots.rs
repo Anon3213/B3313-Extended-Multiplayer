@@ -4,10 +4,10 @@
 //! and how what it sent Mario to do went. `BOTS.md` is the guide for whoever writes one.
 //!
 //! The bridge takes one bot at a time, and only when the player asked it to (`Options::bot_port`):
-//! the port is opened for this PC alone, a connection is closed at a line before its `hello`
-//! that is no request the bridge can read, or if it has not said hello within ten seconds, and
-//! every request before the `hello` is refused, so a web page that has a browser send something
-//! to the port does nothing. The player's own
+//! the port is opened for this PC alone, a connection is closed without a word at a line before
+//! its `hello` that is no request the bridge can read, or if it has not said hello within ten
+//! seconds, and every other request before the `hello` is refused, so a web page that has a
+//! browser send something to the port does nothing. The player's own
 //! programs can reach the game's memory as the bridge does, so the port gives them nothing they
 //! could not take; another user of the same PC could not, and the port is for the player alone
 //! only as far as the PC keeps its users apart.
@@ -121,6 +121,17 @@ fn text<'a>(request: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{key} is missing, or not text"))
 }
 
+/// The player a request is after, by name. An empty one is refused, as the chat refuses
+/// `/follow` with none: every name begins with nothing, so it would go after whoever is alone
+/// in a level.
+fn player(request: &Value) -> Result<String, String> {
+    let name = text(request, "player")?;
+    if name.trim().is_empty() {
+        return Err("player is empty: give a player's name".to_owned());
+    }
+    Ok(name.to_owned())
+}
+
 fn buttons(request: &Value) -> Result<u16, String> {
     let Some(given) = request.get("buttons") else {
         return Ok(0);
@@ -181,8 +192,8 @@ pub fn read_request(request: &Value) -> Result<Request, String> {
             level: whole(request, "level")?.ok_or("level is missing")?,
             area: whole(request, "area")?,
         }),
-        "goto" => Request::Travel(Order::Goto(text(request, "player")?.to_owned())),
-        "follow" => Request::Travel(Order::Follow(text(request, "player")?.to_owned())),
+        "goto" => Request::Travel(Order::Goto(player(request)?)),
+        "follow" => Request::Travel(Order::Follow(player(request)?)),
         "go" => {
             let point = |key| number(request, key)?.ok_or(format!("{key} is missing"));
             let [x, y, z] = [point("x")?, point("y")?, point("z")?]
@@ -771,6 +782,9 @@ mod tests {
             r#"{"type":"warp","level":9.5}"#,
             r#"{"type":"warp"}"#,
             r#"{"type":"say"}"#,
+            // No name: it would go after whoever is alone in a level.
+            r#"{"type":"follow","player":""}"#,
+            r#"{"type":"goto","player":"  "}"#,
             r#"{"type":"fly"}"#,
             r#"{"kind":"look"}"#,
         ] {
