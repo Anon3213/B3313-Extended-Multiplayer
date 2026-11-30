@@ -27,6 +27,9 @@ const PEOPLE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 /// How often the game is told that a line is still being typed. It takes that to hold for a
 /// second of play (`MP_TYPING_LEASE`), which is a third as long in the test emulators.
 const TYPING_RENEW_INTERVAL: Duration = Duration::from_millis(100);
+/// How long after the game was last told to draw the chat's rows a picture of it may still
+/// show them: longer than the frames an emulator is behind with the picture it keeps.
+const CHAT_LINGERS: Duration = Duration::from_secs(1);
 /// How many of the chat's rows are kept to scroll back through.
 const HISTORY_ROWS: usize = 200;
 /// How far Page Up and Page Down scroll: the rows the game shows, but for the one that says
@@ -78,6 +81,8 @@ pub(crate) struct People {
     told_draft: Option<[u8; ROW_BYTES]>,
     told_view: Option<(u8, bool)>,
     told_view_at: Option<Instant>,
+    /// When the game was last told to draw rows of the chat, and how many.
+    chat_drawn: Option<(Instant, u8)>,
     /// How large the game draws the chat, which its rows are cut for.
     size: ChatSize,
     /// The rows written to the game, and how far back the player has scrolled them.
@@ -208,6 +213,7 @@ impl People {
             told_draft: None,
             told_view: None,
             told_view_at: None,
+            chat_drawn: None,
             size: options.chat_size,
             scroll: Scroll::default(),
             orders: Vec::new(),
@@ -456,6 +462,14 @@ impl People {
         } else {
             self.shown
         };
+        // The most rows drawn of late: when fewer are drawn than a moment ago, as when the
+        // mouse leaves the chat, a picture may still have the more.
+        let had_more = self.chat_drawn.is_some_and(|(at, most)| {
+            most > rows && now.saturating_duration_since(at) <= CHAT_LINGERS
+        });
+        if rows > 0 && !had_more {
+            self.chat_drawn = Some((now, rows));
+        }
         let view = (rows, self.holds_keys);
         let is_renewal_due = self.holds_keys
             && self
@@ -467,6 +481,14 @@ impl People {
             self.told_view_at = Some(now);
         }
         Ok(())
+    }
+
+    /// The size the game draws the chat's rows at and how many of them, if it draws any now
+    /// or did a moment ago: a picture of the game is of a frame or two before, and may still
+    /// have them.
+    pub(crate) fn chat_on_screen(&self, now: Instant) -> Option<(ChatSize, u8)> {
+        let (drawn, rows) = self.chat_drawn?;
+        (now.saturating_duration_since(drawn) <= CHAT_LINGERS).then_some((self.size, rows))
     }
 
     /// Puts the rows the player has scrolled to where the game draws the newest, when that
@@ -744,6 +766,7 @@ mod tests {
         let start = Instant::now();
         let shown = || Ok::<_, io::Error>(raw(&process, CHAT_SHOWN, 4)?.first().copied());
 
+        assert_eq!(people.chat_on_screen(start), None, "nothing said yet");
         people
             .rows
             .extend(text::rows("Luigi: hello", ChatSize::Normal));
@@ -751,8 +774,13 @@ mod tests {
         assert_eq!(shown()?, Some(1));
         people.show(&mailbox, me, start + Duration::from_secs(19), false)?;
         assert_eq!(shown()?, Some(1));
-        people.show(&mailbox, me, start + Duration::from_secs(20), false)?;
+        let hidden = start + Duration::from_secs(20);
+        people.show(&mailbox, me, hidden, false)?;
         assert_eq!(shown()?, Some(0));
+        // A picture taken as the row goes may still have it, and one a while after cannot.
+        assert_eq!(people.chat_on_screen(hidden), Some((ChatSize::Normal, 1)));
+        let after = hidden + Duration::from_secs(3);
+        assert_eq!(people.chat_on_screen(after), None);
         // The mouse on the chat shows it again, all there is room for, for as long as it rests
         // there.
         let later = start + Duration::from_secs(30);

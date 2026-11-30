@@ -123,6 +123,11 @@ impl Game {
         self.said.push_back(line.trim().to_owned());
     }
 
+    /// Whether the model is told every line of the chat, and so may see the chat too.
+    pub(super) fn hears_everyone(&self) -> bool {
+        self.hear == Hear::Everyone
+    }
+
     /// How many lines of the chat were kept from the model since this was last asked.
     pub(super) fn take_unheard(&mut self) -> u32 {
         std::mem::take(&mut self.unheard)

@@ -330,14 +330,23 @@ impl Assist {
                 let objects = bots::objects(seen, &game::areas(ram)?, &game::things(ram)?, &which);
                 bots.reply(ticket, objects);
             }
-            Request::Picture { scale, bits } => match game::frame(ram)? {
-                Some(pixels) => bots.reply(ticket, bots::picture(&pixels, scale, bits)),
+            Request::Picture { scale, bits, chat } => match game::frame(ram)? {
+                Some(pixels) => {
+                    // Blanked only while the game draws rows there, or just did.
+                    let without = people.chat_on_screen(seen.now).filter(|_| !chat);
+                    bots.reply(ticket, bots::picture(&pixels, scale, bits, without));
+                }
                 None => bots.refuse(
                     ticket,
                     "The game's memory holds no picture now. If it never does, this emulator \
                      draws only on the graphics card: BOTS.md says which settings keep one.",
                 ),
             },
+            Request::Say(words) if is_for_a_role(&words) => bots.refuse(
+                ticket,
+                "A bot may not give a command that takes the host's or a moderator's role: \
+                 the player whose game this is gives those themselves.",
+            ),
             Request::Say(words) => match Message::new(&words) {
                 Some(line) => {
                     connection.queue_say(line);
@@ -466,6 +475,17 @@ fn release<M: ProcessMemory>(bot_holds: &mut bool, mailbox: &Mailbox<M>) -> io::
         mailbox.hold_pad(&HeldPad::default())?;
     }
     Ok(())
+}
+
+/// Whether a line for the chat is a command only the host or a moderator may give, as the
+/// server reads it: to remove or ban a player, to give or take a role, or to end the session.
+/// A bot plays whoever's game it is given, the host's too, and what it says may be what a
+/// stranger asked of it; so it is never the one to give these, whatever its player's role.
+fn is_for_a_role(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with('/')
+        && b3313_server::commands::read(line)
+            .is_ok_and(|(_, rule)| !rule.may.allows(b3313_protocol::Role::Player))
 }
 
 fn ok() -> Value {
@@ -974,6 +994,49 @@ mod tests {
             // And the second hold never comes, though the game has counted the first down.
             rig.turn()?;
             assert_eq!(rig.pad_frames()?, 0);
+            Ok(())
+        })
+    }
+
+    /// A bot may play the host's own game, and what it says may be what a stranger asked of
+    /// it: the commands that take a role are never a bot's to give.
+    #[test]
+    fn a_bot_is_refused_the_commands_of_a_host_or_a_moderator() -> io::Result<()> {
+        for line in [
+            "/kick 1",
+            "/ban Luigi",
+            "/mod 2",
+            " /HOST 2",
+            "/end",
+            "/unmod 2",
+        ] {
+            assert!(super::is_for_a_role(line), "{line}");
+        }
+        // What any player may say or ask, and what is no command at all, is the bot's too.
+        for line in [
+            "/list",
+            "/name Mapper",
+            "/color red",
+            "kick 1",
+            "the end",
+            "/nonsense",
+        ] {
+            assert!(!super::is_for_a_role(line), "{line}");
+        }
+        in_a_session(|rig| {
+            let mut bot = TcpStream::connect(rig.port()?)?;
+            bot.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut heard = BufReader::new(bot.try_clone()?);
+            writeln!(bot, r#"{{"type":"hello"}}"#)?;
+            writeln!(bot, r#"{{"type":"say","text":"/end","id":1}}"#)?;
+            writeln!(bot, r#"{{"type":"say","text":"/list","id":2}}"#)?;
+            let answered = |rig: &Rig<'_>| Ok(rig.notices.contains(&BotNotice::Connected));
+            assert!(rig.turn_until(answered)?);
+            rig.turn()?;
+            let refused = next_of(&mut heard, "error")?;
+            assert_eq!(refused.get("re"), Some(&Value::Number(1.0)));
+            let taken = next_of(&mut heard, "ok")?;
+            assert_eq!(taken.get("re"), Some(&Value::Number(2.0)));
             Ok(())
         })
     }

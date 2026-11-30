@@ -105,7 +105,8 @@ pub const REQUESTS: [(&str, &str); 18] = [
     ),
     (
         "picture",
-        "The game's picture as a PNG in base64, each pixel `scale` (1 to 4) across.",
+        "The game's picture as a PNG in base64, each pixel `scale` (1 to 4) across; `chat` \
+         false blanks the chat in it.",
     ),
     (
         "pad",
@@ -203,8 +204,9 @@ pub enum Request {
     Map,
     /// The objects of the area Mario is in.
     Objects(ObjectsAsked),
-    /// The game's picture, each pixel `scale` across, with `bits` bits of each color kept.
-    Picture { scale: u8, bits: u8 },
+    /// The game's picture, each pixel `scale` across, with `bits` bits of each color kept,
+    /// and with the chat as the game draws it, or its box blanked.
+    Picture { scale: u8, bits: u8, chat: bool },
     /// The controller held so, for `frames` of the game's frames.
     Pad(HeldPad),
     /// The controller held through these steps, one after another.
@@ -442,7 +444,12 @@ pub fn read_request(request: &Value) -> Result<Request, String> {
             if !(1..=PICTURE_BITS_MOST).contains(&bits) {
                 return Err(format!("bits is from 1 to {PICTURE_BITS_MOST}"));
             }
-            Request::Picture { scale, bits }
+            let chat = match request.get("chat") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(chat)) => *chat,
+                Some(_) => return Err("chat is true or false".to_owned()),
+            };
+            Request::Picture { scale, bits, chat }
         }
         "pad" => Request::Pad(held_pad(request)?),
         "press" => Request::Press(press_steps(request)?),
@@ -961,11 +968,19 @@ mod tests {
         );
         assert_eq!(
             request(r#"{"type":"picture"}"#),
-            Ok(Request::Picture { scale: 2, bits: 5 })
+            Ok(Request::Picture {
+                scale: 2,
+                bits: 5,
+                chat: true
+            })
         );
         assert_eq!(
-            request(r#"{"type":"picture","scale":4,"bits":3}"#),
-            Ok(Request::Picture { scale: 4, bits: 3 })
+            request(r#"{"type":"picture","scale":4,"bits":3,"chat":false}"#),
+            Ok(Request::Picture {
+                scale: 4,
+                bits: 3,
+                chat: false
+            })
         );
         assert_eq!(request(r#"{"type":"heal"}"#), Ok(Request::Heal(None)));
         assert_eq!(
@@ -1004,6 +1019,7 @@ mod tests {
             r#"{"type":"picture","scale":5}"#,
             r#"{"type":"picture","bits":0}"#,
             r#"{"type":"picture","bits":6}"#,
+            r#"{"type":"picture","chat":"no"}"#,
             r#"{"type":"heal","lives":0}"#,
             r#"{"type":"press"}"#,
             r#"{"type":"press","steps":[]}"#,

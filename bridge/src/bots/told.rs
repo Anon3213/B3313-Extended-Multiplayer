@@ -12,7 +12,9 @@ use crate::game::{
     Area, FRAME_HEIGHT, FRAME_WIDTH, FULL_HEALTH, Mario, Thing, ThingKind, WarpNode,
 };
 use crate::json::Value;
+use crate::layout::len;
 use crate::picture;
+use crate::text::ChatSize;
 use crate::travel::{self, Other, Seen, flat_distance};
 use b3313_protocol::PlayerId;
 
@@ -341,11 +343,59 @@ fn object(seen: &Seen<'_>, exits: &[WarpNode], thing: &Thing) -> Value {
 pub const PICTURE_SCALE_MOST: u8 = 4;
 pub const PICTURE_BITS_MOST: u8 = 5;
 
+/// Where the game draws the chat, as `Multiplayer/people.c` has it, in the picture's pixels
+/// from its lower left corner: the box begins `CHAT_BOX_LEFT` in and `CHAT_BOX_BOTTOM` up,
+/// its rows begin at `CHAT_LEFT`, the row being typed is `CHAT_ROW_BOTTOM` up with the
+/// `CHAT_ROW_GAP` between it and the rows, a row is `CHAT_LINE` high and the box reaches
+/// `CHAT_SIDE` past the text. Large text is twice all of a row's own measures.
+const CHAT_BOX_LEFT: usize = 7;
+const CHAT_BOX_BOTTOM: usize = 14;
+const CHAT_LEFT: usize = 12;
+const CHAT_SIDE: usize = 5;
+const CHAT_ROW_BOTTOM: usize = 17;
+const CHAT_CELL: usize = 12;
+const CHAT_ROW_GAP: usize = 5;
+const CHAT_LINE: usize = 13;
+/// How far past the box the picture is blanked, for a line drawn a pixel out of it.
+const CHAT_MARGIN: usize = 2;
+
+/// Blanks the chat's box in the game's picture `rgb`: all of where `rows` rows of it and the
+/// row being typed are drawn at `size`, whatever is there. For a bot that is not to read what
+/// others say in a picture either.
+fn blank_chat(rgb: &mut [u8], (size, rows): (ChatSize, u8)) {
+    let twice = usize::from(size == ChatSize::Large);
+    let width = match size {
+        ChatSize::Normal => len::CHAT_ROW_PIXELS,
+        ChatSize::Large => 2 * len::CHAT_ROW_PIXELS_LARGE,
+    };
+    let rows = usize::from(rows).min(len::CHAT_SHOWN_MOST);
+    let top = CHAT_ROW_BOTTOM + (CHAT_CELL << twice) + CHAT_ROW_GAP + rows * (CHAT_LINE << twice);
+    let columns = CHAT_BOX_LEFT.saturating_sub(CHAT_MARGIN)
+        ..(CHAT_LEFT + width + CHAT_SIDE + CHAT_MARGIN).min(FRAME_WIDTH);
+    let lines = FRAME_HEIGHT.saturating_sub(top + CHAT_SIDE + CHAT_MARGIN)
+        ..FRAME_HEIGHT.saturating_sub(CHAT_BOX_BOTTOM.saturating_sub(CHAT_MARGIN));
+    for line in lines {
+        let row = line * FRAME_WIDTH * 3;
+        let part = row + columns.start * 3..row + columns.end * 3;
+        if let Some(part) = rgb.get_mut(part) {
+            part.fill(0);
+        }
+    }
+}
+
 /// The game's picture, from its pixels `rgb` as `game::frame` reads them, each `scale` pixels
 /// across and with `bits` bits of each color kept: a PNG file in base64. Fewer bits make a
-/// smaller file of a busy picture, for a bot whose client takes only so much.
+/// smaller file of a busy picture, for a bot whose client takes only so much. `without_chat`
+/// is the size the chat is drawn at and how many rows of it, for a picture that is to have
+/// its box blanked.
 #[must_use]
-pub fn picture(rgb: &[u8], scale: u8, bits: u8) -> Value {
+pub fn picture(rgb: &[u8], scale: u8, bits: u8, without_chat: Option<(ChatSize, u8)>) -> Value {
+    let blanked = without_chat.map(|chat| {
+        let mut rgb = rgb.to_vec();
+        blank_chat(&mut rgb, chat);
+        rgb
+    });
+    let rgb = blanked.as_deref().unwrap_or(rgb);
     let scale = scale.clamp(1, PICTURE_SCALE_MOST);
     let side = |pixels: usize| {
         u32::try_from(pixels)
@@ -680,13 +730,16 @@ mod tests {
     fn a_picture_is_a_png_of_the_size_asked_for() {
         let pixels = crate::game::FRAME_WIDTH * crate::game::FRAME_HEIGHT;
         let flat = vec![40; pixels * 3];
-        let told = picture(&flat, 2, 5);
+        let told = picture(&flat, 2, 5, None);
         assert_eq!(number(&told, &["width"]), Some(640.0));
         assert_eq!(number(&told, &["height"]), Some(480.0));
         // A PNG file's first bytes, in base64.
         assert!(text(&told, &["data"]).is_some_and(|data| data.starts_with("iVBORw0KGgo")));
         // No larger than four times, whatever is asked.
-        assert_eq!(number(&picture(&flat, 9, 5), &["width"]), Some(1280.0));
+        assert_eq!(
+            number(&picture(&flat, 9, 5, None), &["width"]),
+            Some(1280.0)
+        );
 
         // Of a busy picture, one with no two pixels alike, fewer bits of each color make a
         // smaller file.
@@ -698,7 +751,34 @@ mod tests {
         })
         .take(pixels * 3)
         .collect();
-        let size = |bits| text(&picture(&busy, 1, bits), &["data"]).map_or(0, str::len);
+        let size = |bits| text(&picture(&busy, 1, bits, None), &["data"]).map_or(0, str::len);
         assert!(size(3) < size(5) * 3 / 4, "{} and {}", size(3), size(5));
+    }
+
+    #[test]
+    fn the_chats_box_is_blanked_where_its_rows_are_drawn_and_nowhere_else() {
+        use super::blank_chat;
+        use crate::game::{FRAME_HEIGHT, FRAME_WIDTH};
+        use crate::text::ChatSize;
+        let lit = |size, rows| {
+            let mut rgb = vec![200; FRAME_WIDTH * FRAME_HEIGHT * 3];
+            blank_chat(&mut rgb, (size, rows));
+            // Whether the pixel so far from the left and up from the bottom is still lit.
+            move |x: usize, up: usize| {
+                rgb.get(((FRAME_HEIGHT - 1 - up) * FRAME_WIDTH + x) * 3) == Some(&200)
+            }
+        };
+        // One row shown: it and the row being typed are blanked, and not the rows above.
+        let one = lit(ChatSize::Normal, 1);
+        assert!(!one(12, 17) && !one(12, 34 + 11) && one(12, 34 + 13 + 11));
+        let normal = lit(ChatSize::Normal, 6);
+        // The row being typed, the newest row's first letter, and the sixth row's last.
+        assert!(!normal(12, 17) && !normal(12, 34) && !normal(211, 34 + 5 * 13 + 11));
+        // Above the sixth row, right of the box, and the HUD at the top: as they were.
+        assert!(normal(12, 125) && normal(225, 60) && normal(40, 220));
+        // Large rows are twice as high and wider, and stop short of the minimap.
+        let large = lit(ChatSize::Large, 6);
+        assert!(!large(12, 46 + 5 * 26 + 23) && !large(241, 60));
+        assert!(large(252, 60) && large(12, 215));
     }
 }

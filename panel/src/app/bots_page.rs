@@ -210,6 +210,26 @@ fn claude_desktop_entry(bridge: &Path, game: (u16, bool)) -> String {
     )
 }
 
+/// What a player is told below the setup for a model: where a bot game differs, and what a
+/// model costs them and sends away.
+fn model_notes(theme: &Theme) -> [gpui::Div; 2] {
+    [
+        hint(
+            theme,
+            "For a bot game, add --bot-port and the port Bot games lists for it, and --hear and \
+             your name, as its own player is the bot. BOTS.md, beside this program, has the \
+             tools a model gets and how to run one safely.",
+        ),
+        hint(
+            theme,
+            "What Claude is shown of the game goes to Anthropic, as all it works on does: \
+             pictures of the game, players' names and the chat it hears. Everything it does \
+             counts against your Claude plan or is paid for by use, pictures and waiting for \
+             the chat too, so stop it when you are done.",
+        ),
+    ]
+}
+
 impl Panel {
     pub(super) fn render_bots_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
@@ -350,12 +370,7 @@ impl Panel {
                         ),
                     ),
             )
-            .child(hint(
-                theme,
-                "For a bot game, add --bot-port and the port Bot games lists for it, and --hear \
-                 and your name, as its own player is the bot. BOTS.md, beside this program, \
-                 has the tools a model gets and how to run one safely.",
-            ))
+            .children(model_notes(theme))
             .into_any_element()
     }
 

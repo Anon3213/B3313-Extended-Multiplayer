@@ -235,7 +235,9 @@ game's warps. Everything for bots is on the panel's **Bots** page:
 A language model such as Claude can be the bot with no program written: `b3313-bridge mcp`,
 beside the panel, is an MCP server that gives it the game as tools, to look around, see the
 game's picture, take an area's exits and talk in the chat. The Bots page has the command that
-tells Claude of it, ready to copy.
+tells Claude of it, ready to copy. What a model is shown of the game goes to its maker, and
+its use is paid for as any other: BOTS.md says what that is, and how to run one safely among
+other players.
 
 [BOTS.md](BOTS.md) explains how to set that up and how to write a bot.
 

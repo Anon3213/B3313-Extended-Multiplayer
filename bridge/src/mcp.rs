@@ -850,6 +850,19 @@ mod tests {
             [Some(5.0), Some(4.0)],
             "and no coarser than it had to be"
         );
+        // Set to hear everyone, it may see the chat in the picture; set to hear its owner
+        // alone, the chat is to be blanked there too.
+        let chat_asked = |hear: Hear| -> Result<Option<Value>, String> {
+            let (port, asked) =
+                bridge(|request| usual(request).unwrap_or_default()).map_err(|e| e.to_string())?;
+            Client::hearing(port, hear).ask(shot)?;
+            let picture = asked
+                .try_iter()
+                .find(|request| text(request, &["type"]) == "picture");
+            Ok(picture.and_then(|request| at(&request, &["chat"]).cloned()))
+        };
+        assert_eq!(chat_asked(Hear::Everyone)?, Some(Value::Bool(true)));
+        assert_eq!(chat_asked(Hear::Owner)?, Some(Value::Bool(false)));
         Ok(())
     }
 

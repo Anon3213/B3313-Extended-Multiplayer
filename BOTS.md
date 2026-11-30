@@ -144,6 +144,16 @@ A bot game's own player is the bot, so give it `--hear` and your name to talk to
 is all a player is known by: the server lets no two players have one name at once, but a name
 you left free is anyone's to take, so use a session password where it matters.
 
+The picture is kept to the same rule. The game draws the chat on its screen, so unless the
+model hears everyone, `screenshot` blanks the chat's corner of the picture while lines are
+shown there. Players' names are still told to it, and drawn over their Marios: a name is at
+most 16 characters, which is little to ask anything with, but it is not nothing.
+
+A bot is never the one to remove a player or end a session. Whoever's game it plays, the
+host's too, the bridge refuses a bot the commands that take the host's or a moderator's role:
+`/kick`, `/ban`, `/unban`, `/mod`, `/unmod`, `/host` and `/end`. This holds for every bot,
+the MCP server's or one of your own.
+
 Whatever it hears, run a model that plays with others with care:
 
 - Give it the game's tools and no more where you can, or start it in a folder with nothing in
@@ -151,6 +161,20 @@ Whatever it hears, run a model that plays with others with care:
 - Leave the client's questions on: never run it set to do everything unasked.
 - Give the session a password, so that only those you invited are in it.
 - `--hear everyone` only in a session of people you trust.
+
+### What it sends, and what it costs
+
+- **What the model is shown leaves your PC.** A model runs at its maker's, for Claude at
+  Anthropic: every tool's result goes there as part of the conversation, which is how the
+  model reads it. That is where Mario and the players are, the players' names, each picture
+  of the game it takes, and the chat it hears. With `--hear everyone` that is what the other
+  players say, who may not expect it: tell them a model is in the session. This project sends
+  nothing anywhere itself, and what the maker does with what it is sent is in its own terms.
+- **It is paid for by use.** Each tool the model calls, and all it reads and writes, counts
+  against your plan with its maker or is charged by the amount. A picture costs more than a
+  line of text, and a model left waiting for the chat calls `wait_for_events` again every
+  minute for as long as it is left to. Stop it when you are done, and set a limit on spending
+  where the client or the account has one.
 
 A tool waits up to a minute for Mario to arrive; one still under way then says so and goes on,
 and `look` shows how it went. A call the client withdraws stops Mario. The server speaks the
@@ -194,10 +218,10 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 | `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest; `0` stops it |
 | `{"type":"map"}` | `map` | The areas of the level the game is in, where each one's exits lead, and what and where those of Mario's area are (below) |
 | `{"type":"objects","kinds":["door","warp"],"within":3000,"limit":20}` | `objects` | The objects of the area Mario is in, the nearest first (below). All three values may be left out |
-| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps |
+| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"chat":false` blanks the chat's corner of it while the game draws lines there |
 | `{"type":"pad","buttons":["A"],"stick":[0,1],"frames":30}` | `ok` | Holds those buttons and that stick for so many of the game's frames, at most 900, in place of the controller; `"frames":0` lets go at once. The stick is `[right, up]`, each from -1 to 1. Left out, `frames` is 1, `buttons` none and `stick` `[0,0]` |
 | `{"type":"press","steps":[{"stick":[0,1],"frames":20},{"buttons":["A"],"stick":[0,1],"frames":8}]}` | `ok`, then `done` | Holds each step in turn, each as a `pad` of at least one frame, up to 32 of them and 900 frames together, and says `done` when the last is over |
-| `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed. `/warp`, `/goto`, `/follow`, `/stop` and `/map` do not: a player's own bridge carries those out from the game's chat, and from a bot they reach the server, which knows none of them. Send the `warp`, `goto`, `follow` and `stop` requests instead |
+| `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed. `/warp`, `/goto`, `/follow`, `/stop` and `/map` do not: a player's own bridge carries those out from the game's chat, and from a bot they reach the server, which knows none of them. Send the `warp`, `goto`, `follow` and `stop` requests instead. A command that takes the host's or a moderator's role, as `/kick` or `/end`, is refused: a bot gives none of those |
 | `{"type":"warp","level":9,"area":2}` | `ok`, then `done` | Takes Mario to that area of that level, or to where the level starts if no area is named |
 | `{"type":"exit","node":25}` | `ok`, then `done` | Takes Mario out of the area he is in by its exit of that node, to the level, area and node the exit names: what the game does when he walks through that door or into that painting |
 | `{"type":"teleport","x":100,"y":0,"z":-2500}` | `ok` | Puts Mario at that point of the area he is in, from where he falls to the floor. `{"type":"teleport","object":17}` puts him in front of an object, by its `id` from `objects`, and `{"type":"teleport","node":25}` in front of an exit. The answer's `pos` is where he was put |

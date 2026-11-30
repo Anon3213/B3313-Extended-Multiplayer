@@ -242,7 +242,13 @@ fn screenshot(game: &mut Game, arguments: &Value, cancelled: Cancel<'_>) -> Resu
     tries.push((1.0, PICTURE_BITS_FEWEST));
     let mut picture = None;
     for (scale, bits) in tries {
-        let request = Value::object([("scale", scale.into()), ("bits", bits.into())]);
+        // The chat is in the picture as the game draws it: a model that is not told what
+        // everyone says is not to read it there either.
+        let request = Value::object([
+            ("scale", scale.into()),
+            ("bits", bits.into()),
+            ("chat", game.hears_everyone().into()),
+        ]);
         let taken = ask(game, "picture", &request, cancelled)?.1;
         let data = taken.get("data").and_then(Value::as_str);
         let is_small = data.is_some_and(|data| data.len() <= PICTURE_MOST);
