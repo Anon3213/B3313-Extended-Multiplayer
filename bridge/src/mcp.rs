@@ -850,8 +850,8 @@ mod tests {
             [Some(5.0), Some(4.0)],
             "and no coarser than it had to be"
         );
-        // Set to hear everyone, it may see the chat in the picture; set to hear its owner
-        // alone, the chat is to be blanked there too.
+        // Set to hear everyone, it may see the chat in the picture; otherwise only the lines
+        // of those it hears, its owner or the players named.
         let chat_asked = |hear: Hear| -> Result<Option<Value>, String> {
             let (port, asked) =
                 bridge(|request| usual(request).unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -862,7 +862,16 @@ mod tests {
             Ok(picture.and_then(|request| at(&request, &["chat"]).cloned()))
         };
         assert_eq!(chat_asked(Hear::Everyone)?, Some(Value::Bool(true)));
-        assert_eq!(chat_asked(Hear::Owner)?, Some(Value::Bool(false)));
+        let names = |names: &[&str]| {
+            Some(Value::Array(
+                names.iter().map(|&name| name.into()).collect(),
+            ))
+        };
+        assert_eq!(chat_asked(Hear::Owner)?, names(&["Bot 1"]));
+        assert_eq!(
+            chat_asked(Hear::named("Luigi, Peach"))?,
+            names(&["luigi", "peach"])
+        );
         Ok(())
     }
 

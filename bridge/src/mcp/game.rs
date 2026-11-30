@@ -123,9 +123,18 @@ impl Game {
         self.said.push_back(line.trim().to_owned());
     }
 
-    /// Whether the model is told every line of the chat, and so may see the chat too.
-    pub(super) fn hears_everyone(&self) -> bool {
-        self.hear == Hear::Everyone
+    /// Whose lines of the chat a picture for the model may have, as `picture` takes it: all
+    /// of it, or the names of those it is told the lines of. A model is not to read in a
+    /// picture what it is not told.
+    pub(super) fn chat_seen(&self) -> Value {
+        let owner = self.welcome.as_ref();
+        let owner = owner.and_then(|welcome| welcome.get("name")?.as_str());
+        let names: Vec<Value> = match &self.hear {
+            Hear::Everyone => return true.into(),
+            Hear::Owner => owner.into_iter().map(Value::from).collect(),
+            Hear::Named(names) => names.iter().map(|name| name.as_str().into()).collect(),
+        };
+        Value::Array(names)
     }
 
     /// How many lines of the chat were kept from the model since this was last asked.

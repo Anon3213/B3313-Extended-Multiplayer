@@ -144,9 +144,13 @@ A bot game's own player is the bot, so give it `--hear` and your name to talk to
 is all a player is known by: the server lets no two players have one name at once, but a name
 you left free is anyone's to take, so use a session password where it matters.
 
-The picture is kept to the same rule. The game draws the chat on its screen, so unless the
-model hears everyone, `screenshot` blanks the chat's corner of the picture while lines are
-shown there. Players' names are still told to it, and drawn over their Marios: a name is at
+The picture is kept to the same rule. The game draws the chat on its screen, so in what
+`screenshot` gives the model, every row of the chat is blanked but the lines of those it
+hears: set to hear Luigi and Peach, it sees their lines and a black bar where anyone else's
+are. The server's lines are blanked too, and so is the line being typed in the game unless
+the model hears the game's own player. For a second after a line arrives or the chat is
+scrolled, all of the chat is blanked, as the picture may be of the moment before, with its
+rows a place lower. Players' names are still told to it, and drawn over their Marios: a name is at
 most 16 characters, which is little to ask anything with, but it is not nothing.
 
 A bot is never the one to remove a player or end a session. Whoever's game it plays, the
@@ -218,7 +222,7 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 | `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest; `0` stops it |
 | `{"type":"map"}` | `map` | The areas of the level the game is in, where each one's exits lead, and what and where those of Mario's area are (below) |
 | `{"type":"objects","kinds":["door","warp"],"within":3000,"limit":20}` | `objects` | The objects of the area Mario is in, the nearest first (below). All three values may be left out |
-| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"chat":false` blanks the chat's corner of it while the game draws lines there |
+| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"chat":false` blanks the chat's rows in it while the game draws them, and a list of players' names, as `"chat":["Luigi","Peach"]`, all of them but those players' lines |
 | `{"type":"pad","buttons":["A"],"stick":[0,1],"frames":30}` | `ok` | Holds those buttons and that stick for so many of the game's frames, at most 900, in place of the controller; `"frames":0` lets go at once. The stick is `[right, up]`, each from -1 to 1. Left out, `frames` is 1, `buttons` none and `stick` `[0,0]` |
 | `{"type":"press","steps":[{"stick":[0,1],"frames":20},{"buttons":["A"],"stick":[0,1],"frames":8}]}` | `ok`, then `done` | Holds each step in turn, each as a `pad` of at least one frame, up to 32 of them and 900 frames together, and says `done` when the last is over |
 | `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed. `/warp`, `/goto`, `/follow`, `/stop` and `/map` do not: a player's own bridge carries those out from the game's chat, and from a bot they reach the server, which knows none of them. Send the `warp`, `goto`, `follow` and `stop` requests instead. A command that takes the host's or a moderator's role, as `/kick` or `/end`, is refused: a bot gives none of those |

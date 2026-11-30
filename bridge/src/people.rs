@@ -54,7 +54,7 @@ pub(crate) struct People {
     /// When the game was last told who is here; None once that has changed.
     told_game: Option<Instant>,
     /// Chat rows the game has yet to be given, and how many it has been given in all.
-    rows: Vec<[u8; ROW_BYTES]>,
+    rows: Vec<Row>,
     chat_count: Option<u32>,
     /// How many of the newest rows the game is to draw while nobody types, and when it is to
     /// stop.
@@ -83,6 +83,8 @@ pub(crate) struct People {
     told_view_at: Option<Instant>,
     /// When the game was last told to draw rows of the chat, and how many.
     chat_drawn: Option<(Instant, u8)>,
+    /// When the rows the game draws were last other ones: a new one written, or scrolled.
+    chat_changed: Option<Instant>,
     /// How large the game draws the chat, which its rows are cut for.
     size: ChatSize,
     /// The rows written to the game, and how far back the player has scrolled them.
@@ -104,11 +106,29 @@ pub(crate) enum MapToggle {
     Key,
 }
 
+/// A row of the chat, and the player whose line it is of: nobody for the server's lines and
+/// the bridge's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    text: [u8; ROW_BYTES],
+    by: Option<String>,
+}
+
+/// The chat as a picture of the game may have it: the size it is drawn at, whose line each
+/// row drawn is of, from the lowest up, and who types the row under them. A row is nobody's
+/// while it cannot be said whose the picture has there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChatDrawn {
+    pub size: ChatSize,
+    pub rows: Vec<Option<String>>,
+    pub typing: Option<String>,
+}
+
 /// The chat's rows as written to the game, to scroll back through while a line is typed.
 #[derive(Debug, Default)]
 struct Scroll {
     /// The rows, oldest first, up to `HISTORY_ROWS`.
-    history: VecDeque<[u8; ROW_BYTES]>,
+    history: VecDeque<Row>,
     /// How many rows back from the newest the lowest shown is, and as the game was last given
     /// them: 0 is the newest, as written.
     back: usize,
@@ -116,7 +136,7 @@ struct Scroll {
 }
 
 impl Scroll {
-    fn add(&mut self, row: [u8; ROW_BYTES]) {
+    fn add(&mut self, row: Row) {
         if self.history.len() == HISTORY_ROWS {
             self.history.pop_front();
         }
@@ -149,15 +169,16 @@ impl Scroll {
     /// The rows the game is to show where the newest are, newest first: at the bottom a row
     /// that says how many are below, then the rows from `back` up; or, back at the newest, the
     /// newest, as they were written.
-    fn shown(&self, size: ChatSize) -> Vec<[u8; ROW_BYTES]> {
+    fn shown(&self, size: ChatSize) -> Vec<Row> {
         let newest = self.history.iter().rev();
         if self.back == 0 {
-            return newest.take(SHOWN_ROWS).copied().collect();
+            return newest.take(SHOWN_ROWS).cloned().collect();
         }
         let said = format!("- {} newer below: Page Down", self.back);
         let marker = text::rows(&said, size).into_iter().take(1);
         marker
-            .chain(newest.skip(self.back).take(SCROLL_STEP).copied())
+            .map(|text| Row { text, by: None })
+            .chain(newest.skip(self.back).take(SCROLL_STEP).cloned())
             .collect()
     }
 }
@@ -214,6 +235,7 @@ impl People {
             told_view: None,
             told_view_at: None,
             chat_drawn: None,
+            chat_changed: None,
             size: options.chat_size,
             scroll: Scroll::default(),
             orders: Vec::new(),
@@ -250,13 +272,19 @@ impl People {
     /// Says `words` in the game's chat, to this player alone, as the bridge's own: for what a
     /// command for their own game did.
     pub(crate) fn say_here(&mut self, words: &str) {
-        self.queue_rows(text::rows(&format!("- {words}"), self.size));
+        self.queue_rows(text::rows(&format!("- {words}"), self.size), None);
     }
 
-    /// Adds chat rows for `show` to give the game. While the game is not ready to take them,
-    /// as through a reset or with another ROM, no more are kept than scrolling back reaches.
-    fn queue_rows(&mut self, rows: impl IntoIterator<Item = [u8; ROW_BYTES]>) {
-        self.rows.extend(rows);
+    /// Adds chat rows of a line of `by` for `show` to give the game. While the game is not
+    /// ready to take them, as through a reset or with another ROM, no more are kept than
+    /// scrolling back reaches.
+    fn queue_rows(&mut self, rows: impl IntoIterator<Item = [u8; ROW_BYTES]>, by: Option<&str>) {
+        let by = by.map(str::to_owned);
+        let rows = rows.into_iter();
+        self.rows.extend(rows.map(|text| Row {
+            text,
+            by: by.clone(),
+        }));
         let over = self.rows.len().saturating_sub(HISTORY_ROWS);
         self.rows.drain(..over);
     }
@@ -365,13 +393,13 @@ impl People {
                 mailbox.rewrite_chat_row(count, &row)?;
                 // The newest row scrolled back from is this one, as it is now.
                 if let Some(newest) = self.scroll.history.back_mut() {
-                    *newest = row;
+                    newest.text = row;
                 }
                 self.shown = self.shown.max(1);
                 self.hide_at = Some(now + self.shown_for);
             }
             // The first time, a row like any other, which `show` writes.
-            _ => self.queue_rows([row]),
+            _ => self.queue_rows([row], None),
         }
         self.told_left = Some(left);
         Ok(())
@@ -483,12 +511,24 @@ impl People {
         Ok(())
     }
 
-    /// The size the game draws the chat's rows at and how many of them, if it draws any now
-    /// or did a moment ago: a picture of the game is of a frame or two before, and may still
-    /// have them.
-    pub(crate) fn chat_on_screen(&self, now: Instant) -> Option<(ChatSize, u8)> {
-        let (drawn, rows) = self.chat_drawn?;
-        (now.saturating_duration_since(drawn) <= CHAT_LINGERS).then_some((self.size, rows))
+    /// The chat's rows as the game draws them, if it draws any now or did a moment ago: a
+    /// picture of the game is of a frame or two before, and may still have them. For as long
+    /// after the rows changed, as when a line arrives and the others move up, the picture may
+    /// have either, so each row is nobody's.
+    pub(crate) fn chat_on_screen(&self, now: Instant) -> Option<ChatDrawn> {
+        let lingers = |at: Instant| now.saturating_duration_since(at) <= CHAT_LINGERS;
+        let (_, rows) = self.chat_drawn.filter(|&(drawn, _)| lingers(drawn))?;
+        let shown = if self.chat_changed.is_some_and(lingers) {
+            Vec::new()
+        } else {
+            self.scroll.shown(self.size)
+        };
+        let mut speakers = shown.into_iter().map(|row| row.by);
+        Some(ChatDrawn {
+            size: self.size,
+            rows: (0..rows).map(|_| speakers.next().flatten()).collect(),
+            typing: self.name.as_ref().map(|name| name.as_str().to_owned()),
+        })
     }
 
     /// Puts the rows the player has scrolled to where the game draws the newest, when that
@@ -502,7 +542,9 @@ impl People {
             None => mailbox.chat_count()?,
         };
         self.chat_count = Some(count);
-        mailbox.rewrite_chat_rows(count, &self.scroll.shown(self.size))?;
+        let shown = self.scroll.shown(self.size);
+        let rows: Vec<[u8; ROW_BYTES]> = shown.iter().map(|row| row.text).collect();
+        mailbox.rewrite_chat_rows(count, &rows)?;
         self.scroll.told_back = self.scroll.back;
         Ok(())
     }
@@ -535,8 +577,9 @@ impl People {
                 Some(count) => count,
                 None => mailbox.chat_count()?,
             };
+            self.chat_changed = Some(now);
             for row in self.rows.drain(..) {
-                count = mailbox.write_chat_row(count, &row)?;
+                count = mailbox.write_chat_row(count, &row.text)?;
                 self.scroll.add(row);
                 self.shown = self.shown.saturating_add(1).min(self.shown_most);
             }
@@ -552,7 +595,11 @@ impl People {
             self.shown = 0;
             self.hide_at = None;
         }
+        let told_back = self.scroll.told_back;
         self.show_scrolled(mailbox)?;
+        if self.scroll.told_back != told_back {
+            self.chat_changed = Some(now);
+        }
         self.show_chat(mailbox, now, hovering)
     }
 
@@ -631,7 +678,7 @@ impl People {
                 Some(name) => format!("{name}: {}", line.text.as_str()),
                 None => format!("- {}", line.text.as_str()),
             };
-            self.queue_rows(text::rows(&shown, self.size));
+            self.queue_rows(text::rows(&shown, self.size), name.as_deref());
             self.heard
                 .push((name.clone(), line.text.as_str().to_owned()));
             // A bot that is never asked for them is no reason to keep them without end.
@@ -767,18 +814,26 @@ mod tests {
         let shown = || Ok::<_, io::Error>(raw(&process, CHAT_SHOWN, 4)?.first().copied());
 
         assert_eq!(people.chat_on_screen(start), None, "nothing said yet");
-        people
-            .rows
-            .extend(text::rows("Luigi: hello", ChatSize::Normal));
+        people.queue_rows(text::rows("Luigi: hello", ChatSize::Normal), Some("Luigi"));
         people.show(&mailbox, me, start, false)?;
         assert_eq!(shown()?, Some(1));
+        // A picture taken as the row arrives may be of before it: the row is nobody's yet.
+        let whose = |people: &People, at| people.chat_on_screen(at).map(|chat| chat.rows);
+        assert_eq!(whose(&people, start), Some(vec![None]));
+        let settled = start + Duration::from_secs(2);
+        people.show(&mailbox, me, settled, false)?;
+        assert_eq!(
+            whose(&people, settled),
+            Some(vec![Some("Luigi".to_owned())])
+        );
         people.show(&mailbox, me, start + Duration::from_secs(19), false)?;
         assert_eq!(shown()?, Some(1));
         let hidden = start + Duration::from_secs(20);
         people.show(&mailbox, me, hidden, false)?;
         assert_eq!(shown()?, Some(0));
         // A picture taken as the row goes may still have it, and one a while after cannot.
-        assert_eq!(people.chat_on_screen(hidden), Some((ChatSize::Normal, 1)));
+        let last = people.chat_on_screen(hidden);
+        assert_eq!(last.map(|chat| chat.rows.len()), Some(1));
         let after = hidden + Duration::from_secs(3);
         assert_eq!(people.chat_on_screen(after), None);
         // The mouse on the chat shows it again, all there is room for, for as long as it rests
@@ -800,7 +855,7 @@ mod tests {
         }
         assert_eq!(people.rows.len(), super::HISTORY_ROWS);
         let newest = text::rows("- line 299", ChatSize::Normal);
-        assert_eq!(people.rows.last(), newest.last());
+        assert_eq!(people.rows.last().map(|row| &row.text), newest.last());
     }
 
     #[test]
@@ -819,10 +874,19 @@ mod tests {
         let shown = || Ok::<_, io::Error>(raw(&process, CHAT_SHOWN, 4)?.first().copied());
 
         for line in ["Luigi: one", "Luigi: two", "Luigi: three"] {
-            people.rows.extend(text::rows(line, ChatSize::Normal));
+            people.queue_rows(text::rows(line, ChatSize::Normal), Some("Luigi"));
         }
+        people.say_here("and one of the bridge's own");
         people.show(&mailbox, me, now, false)?;
         assert_eq!(shown()?, Some(2));
+        // Whose each row drawn is, from the lowest up.
+        let settled = now + Duration::from_secs(2);
+        people.show(&mailbox, me, settled, false)?;
+        let drawn = people.chat_on_screen(settled);
+        assert_eq!(
+            drawn.map(|chat| chat.rows),
+            Some(vec![None, Some("Luigi".to_owned())])
+        );
         // The mouse on the chat, as opening it, still shows all there is room for.
         people.show(&mailbox, me, now, true)?;
         assert_eq!(shown()?, Some(6));

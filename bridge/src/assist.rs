@@ -333,8 +333,12 @@ impl Assist {
             Request::Picture { scale, bits, chat } => match game::frame(ram)? {
                 Some(pixels) => {
                     // Blanked only while the game draws rows there, or just did.
-                    let without = people.chat_on_screen(seen.now).filter(|_| !chat);
-                    bots.reply(ticket, bots::picture(&pixels, scale, bits, without));
+                    let drawn = people.chat_on_screen(seen.now);
+                    let without = drawn.and_then(|drawn| chat.blanks(&drawn));
+                    bots.reply(
+                        ticket,
+                        bots::picture(&pixels, scale, bits, without.as_ref()),
+                    );
                 }
                 None => bots.refuse(
                     ticket,

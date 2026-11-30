@@ -240,14 +240,17 @@ fn screenshot(game: &mut Game, arguments: &Value, cancelled: Cancel<'_>) -> Resu
     let scale = asked.unwrap_or(PICTURE_SCALE_USUAL);
     let mut tries = PICTURE_BITS.map(|bits| (scale, bits)).to_vec();
     tries.push((1.0, PICTURE_BITS_FEWEST));
+    // Looked at first: it makes the link if there is none, and with it who the game's own
+    // player is, whose lines the picture may have. Unknown, it has nobody's.
+    let state = look(game, cancelled)?;
     let mut picture = None;
     for (scale, bits) in tries {
-        // The chat is in the picture as the game draws it: a model that is not told what
-        // everyone says is not to read it there either.
+        // The chat is in the picture as the game draws it: a model is not to read there
+        // what it is not told.
         let request = Value::object([
             ("scale", scale.into()),
             ("bits", bits.into()),
-            ("chat", game.hears_everyone().into()),
+            ("chat", game.chat_seen()),
         ]);
         let taken = ask(game, "picture", &request, cancelled)?.1;
         let data = taken.get("data").and_then(Value::as_str);
@@ -257,7 +260,6 @@ fn screenshot(game: &mut Game, arguments: &Value, cancelled: Cancel<'_>) -> Resu
             break;
         }
     }
-    let state = look(game, cancelled)?;
     Ok(Told {
         words: format!("The game's picture. {}\n", words::status(&state)),
         picture,

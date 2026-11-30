@@ -10,10 +10,13 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 It plays with 0.4.1 to 0.4.8: what the programs tell each other did not change, and nor did
 the game.
 
-- **A model does not read the chat in its pictures either.** The game draws the chat on its
-  screen, so a model set to hear only its own player could still read others' lines in a
-  screenshot. Unless it hears everyone, the chat's corner of the picture is now blanked while
-  lines are shown there. A bot of your own asks for the same with `"chat":false`.
+- **A model does not read in its pictures the chat it is not told.** The game draws the chat
+  on its screen, so a model set to hear only its own player could still read others' lines in
+  a screenshot. Now each row of the chat is blanked in the picture but the lines of those the
+  model hears: set to hear Luigi and Peach, it sees theirs and a black bar over anyone
+  else's. For a second after a line arrives all of the chat is blanked, as the picture may be
+  of the moment before. A bot of your own asks for the same with `"chat":false`, or with a
+  list of names, as `"chat":["Luigi","Peach"]`.
 - **A bot is refused the host's and the moderators' commands**, `/kick`, `/ban`, `/unban`,
   `/mod`, `/unmod`, `/host` and `/end`, whoever's game it plays. A bot may play the host's own
   game, and what it says may be what someone else asked of it.

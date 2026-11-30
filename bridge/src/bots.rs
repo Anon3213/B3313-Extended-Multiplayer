@@ -23,14 +23,15 @@ mod told;
 use crate::game::ThingKind;
 use crate::json::{self, Value};
 use crate::mailbox::HeldPad;
+use crate::people::ChatDrawn;
 use crate::travel::{self, Order, Report, Seen};
 use b3313_protocol::PlayerId;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 pub use told::{
-    PICTURE_BITS_MOST, PICTURE_SCALE_MOST, Ticking, chat, help, map, objects, picture, state,
-    welcome,
+    ChatBlank, PICTURE_BITS_MOST, PICTURE_SCALE_MOST, Ticking, chat, help, map, objects, picture,
+    state, welcome,
 };
 
 /// The port the panel opens for a bot unless the player names another: the game's name, and a
@@ -106,7 +107,7 @@ pub const REQUESTS: [(&str, &str); 18] = [
     (
         "picture",
         "The game's picture as a PNG in base64, each pixel `scale` (1 to 4) across; `chat` \
-         false blanks the chat in it.",
+         false blanks the chat in it, and a list of names all of it but those players' lines.",
     ),
     (
         "pad",
@@ -191,6 +192,40 @@ pub enum Target {
     Exit(u8),
 }
 
+/// Whose lines of the chat a picture is to have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatSeen {
+    /// The chat as the game draws it.
+    Everyone,
+    /// None of it: every row blanked.
+    Nobody,
+    /// Only the rows of lines these players said, by their names in any case. The server's
+    /// lines and the bridge's own are nobody's.
+    Named(Vec<String>),
+}
+
+impl ChatSeen {
+    /// What of the chat as `drawn` a picture has blanked for it; none if nothing.
+    pub(crate) fn blanks(&self, drawn: &ChatDrawn) -> Option<ChatBlank> {
+        let seen: Vec<String> = match self {
+            Self::Everyone => return None,
+            Self::Nobody => Vec::new(),
+            Self::Named(names) => names.iter().map(|name| name.to_lowercase()).collect(),
+        };
+        let is_blanked =
+            |by: Option<&String>| !by.is_some_and(|by| seen.contains(&by.to_lowercase()));
+        Some(ChatBlank {
+            size: drawn.size,
+            typing: is_blanked(drawn.typing.as_ref()),
+            rows: drawn
+                .rows
+                .iter()
+                .map(|by| is_blanked(by.as_ref()))
+                .collect(),
+        })
+    }
+}
+
 /// What a bot asked for that the session must answer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -205,8 +240,9 @@ pub enum Request {
     /// The objects of the area Mario is in.
     Objects(ObjectsAsked),
     /// The game's picture, each pixel `scale` across, with `bits` bits of each color kept,
-    /// and with the chat as the game draws it, or its box blanked.
-    Picture { scale: u8, bits: u8, chat: bool },
+    /// and with the chat as the game draws it, or the rows of it blanked that `chat` leaves
+    /// out.
+    Picture { scale: u8, bits: u8, chat: ChatSeen },
     /// The controller held so, for `frames` of the game's frames.
     Pad(HeldPad),
     /// The controller held through these steps, one after another.
@@ -423,6 +459,14 @@ fn target(request: &Value) -> Result<Target, String> {
     }
 }
 
+/// The players named whose chat a picture is to have: `names`, a list of names.
+fn names_seen(names: &Value) -> Result<Vec<String>, String> {
+    let wrong = || "chat is true, false, or a list of players' names".to_owned();
+    let names = names.as_array().ok_or_else(wrong)?;
+    let names = names.iter().map(|name| name.as_str().map(str::to_owned));
+    names.collect::<Option<_>>().ok_or_else(wrong)
+}
+
 /// What a line from a bot asks; the words that say what is wrong with it if it asks nothing.
 ///
 /// # Errors
@@ -445,9 +489,9 @@ pub fn read_request(request: &Value) -> Result<Request, String> {
                 return Err(format!("bits is from 1 to {PICTURE_BITS_MOST}"));
             }
             let chat = match request.get("chat") {
-                None | Some(Value::Null) => true,
-                Some(Value::Bool(chat)) => *chat,
-                Some(_) => return Err("chat is true or false".to_owned()),
+                None | Some(Value::Null | Value::Bool(true)) => ChatSeen::Everyone,
+                Some(Value::Bool(false)) => ChatSeen::Nobody,
+                Some(names) => ChatSeen::Named(names_seen(names)?),
             };
             Request::Picture { scale, bits, chat }
         }
@@ -870,7 +914,8 @@ impl Arrivals {
 #[cfg(test)]
 mod tests {
     use super::{
-        Arrivals, Asked, Bots, ObjectsAsked, REQUESTS, Request, Target, read_request, welcome,
+        Arrivals, Asked, Bots, ChatSeen, ObjectsAsked, REQUESTS, Request, Target, read_request,
+        welcome,
     };
     use crate::game::{Mario, ThingKind};
     use crate::json::{self, Value};
@@ -937,6 +982,36 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_keeps_of_the_chat_only_the_rows_of_the_players_named() -> Result<(), String> {
+        use crate::people::ChatDrawn;
+        use crate::text::ChatSize;
+        let asked = json::parse(r#"{"type":"picture","chat":["LUIGI","Peach"]}"#)?;
+        let Request::Picture { chat, .. } = read_request(&asked)? else {
+            return Err("not a picture".to_owned());
+        };
+        assert_eq!(
+            chat,
+            ChatSeen::Named(vec!["LUIGI".to_owned(), "Peach".to_owned()])
+        );
+        // Luigi's row stays, in whatever case he was named; Wario's, the server's and the row
+        // the game's own player types go.
+        let by = |name: &str| Some(name.to_owned());
+        let drawn = ChatDrawn {
+            size: ChatSize::Normal,
+            rows: vec![by("Luigi"), by("Wario"), None],
+            typing: by("Mario"),
+        };
+        let blank = chat.blanks(&drawn).ok_or("nothing blanked")?;
+        assert_eq!(blank.rows, [false, true, true]);
+        assert!(blank.typing);
+        // With no chat at all, every row; with all of it, nothing.
+        let none = ChatSeen::Nobody.blanks(&drawn).ok_or("nothing blanked")?;
+        assert_eq!(none.rows, [true, true, true]);
+        assert_eq!(ChatSeen::Everyone.blanks(&drawn), None);
+        Ok(())
+    }
+
+    #[test]
     fn the_requests_a_mapper_needs_are_read_with_their_values_checked() {
         assert_eq!(
             request(r#"{"type":"exit","node":25}"#),
@@ -971,7 +1046,7 @@ mod tests {
             Ok(Request::Picture {
                 scale: 2,
                 bits: 5,
-                chat: true
+                chat: ChatSeen::Everyone
             })
         );
         assert_eq!(
@@ -979,7 +1054,7 @@ mod tests {
             Ok(Request::Picture {
                 scale: 4,
                 bits: 3,
-                chat: false
+                chat: ChatSeen::Nobody
             })
         );
         assert_eq!(request(r#"{"type":"heal"}"#), Ok(Request::Heal(None)));
@@ -1020,6 +1095,7 @@ mod tests {
             r#"{"type":"picture","bits":0}"#,
             r#"{"type":"picture","bits":6}"#,
             r#"{"type":"picture","chat":"no"}"#,
+            r#"{"type":"picture","chat":["Luigi",7]}"#,
             r#"{"type":"heal","lives":0}"#,
             r#"{"type":"press"}"#,
             r#"{"type":"press","steps":[]}"#,

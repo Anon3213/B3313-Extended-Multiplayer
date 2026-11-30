@@ -359,26 +359,52 @@ const CHAT_LINE: usize = 13;
 /// How far past the box the picture is blanked, for a line drawn a pixel out of it.
 const CHAT_MARGIN: usize = 2;
 
-/// Blanks the chat's box in the game's picture `rgb`: all of where `rows` rows of it and the
-/// row being typed are drawn at `size`, whatever is there. For a bot that is not to read what
-/// others say in a picture either.
-fn blank_chat(rgb: &mut [u8], (size, rows): (ChatSize, u8)) {
-    let twice = usize::from(size == ChatSize::Large);
-    let width = match size {
+/// What of the chat a picture is to have blanked: the chat drawn at `size`, whether the row
+/// being typed is, and whether each row drawn is, from the lowest up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatBlank {
+    pub size: ChatSize,
+    pub typing: bool,
+    pub rows: Vec<bool>,
+}
+
+/// Blanks the chat's rows in the game's picture `rgb` that `blank` says to, each all of
+/// where it is drawn, whatever is there. For a bot that is not to read in a picture either
+/// what those it does not hear say.
+fn blank_chat(rgb: &mut [u8], blank: &ChatBlank) {
+    let twice = usize::from(blank.size == ChatSize::Large);
+    let width = match blank.size {
         ChatSize::Normal => len::CHAT_ROW_PIXELS,
         ChatSize::Large => 2 * len::CHAT_ROW_PIXELS_LARGE,
     };
-    let rows = usize::from(rows).min(len::CHAT_SHOWN_MOST);
-    let top = CHAT_ROW_BOTTOM + (CHAT_CELL << twice) + CHAT_ROW_GAP + rows * (CHAT_LINE << twice);
     let columns = CHAT_BOX_LEFT.saturating_sub(CHAT_MARGIN)
         ..(CHAT_LEFT + width + CHAT_SIDE + CHAT_MARGIN).min(FRAME_WIDTH);
-    let lines = FRAME_HEIGHT.saturating_sub(top + CHAT_SIDE + CHAT_MARGIN)
-        ..FRAME_HEIGHT.saturating_sub(CHAT_BOX_BOTTOM.saturating_sub(CHAT_MARGIN));
-    for line in lines {
-        let row = line * FRAME_WIDTH * 3;
-        let part = row + columns.start * 3..row + columns.end * 3;
-        if let Some(part) = rgb.get_mut(part) {
-            part.fill(0);
+    // How far up from the picture's bottom the lowest row begins, and how high a row is.
+    let first = CHAT_ROW_BOTTOM + (CHAT_CELL << twice) + CHAT_ROW_GAP;
+    let high = CHAT_LINE << twice;
+    let rows = blank.rows.iter().take(len::CHAT_SHOWN_MOST);
+    let top = rows.len().saturating_sub(1);
+    // Each stretch to blank, as how far up it begins and ends: under the rows, where the row
+    // being typed is, and each row, the top one with the box's edge over it.
+    let typed = blank
+        .typing
+        .then_some((CHAT_BOX_BOTTOM.saturating_sub(CHAT_MARGIN), first));
+    let stretches = rows.enumerate().filter(|&(_, &blanked)| blanked);
+    let stretches = stretches.map(|(row, _)| {
+        let edge = if row == top {
+            CHAT_SIDE + CHAT_MARGIN
+        } else {
+            0
+        };
+        (first + row * high, first + (row + 1) * high + edge)
+    });
+    for (from, to) in typed.into_iter().chain(stretches) {
+        for line in FRAME_HEIGHT.saturating_sub(to)..FRAME_HEIGHT.saturating_sub(from) {
+            let start = line * FRAME_WIDTH * 3;
+            let part = start + columns.start * 3..start + columns.end * 3;
+            if let Some(part) = rgb.get_mut(part) {
+                part.fill(0);
+            }
         }
     }
 }
@@ -386,10 +412,9 @@ fn blank_chat(rgb: &mut [u8], (size, rows): (ChatSize, u8)) {
 /// The game's picture, from its pixels `rgb` as `game::frame` reads them, each `scale` pixels
 /// across and with `bits` bits of each color kept: a PNG file in base64. Fewer bits make a
 /// smaller file of a busy picture, for a bot whose client takes only so much. `without_chat`
-/// is the size the chat is drawn at and how many rows of it, for a picture that is to have
-/// its box blanked.
+/// is what of the chat is blanked in it.
 #[must_use]
-pub fn picture(rgb: &[u8], scale: u8, bits: u8, without_chat: Option<(ChatSize, u8)>) -> Value {
+pub fn picture(rgb: &[u8], scale: u8, bits: u8, without_chat: Option<&ChatBlank>) -> Value {
     let blanked = without_chat.map(|chat| {
         let mut rgb = rgb.to_vec();
         blank_chat(&mut rgb, chat);
@@ -757,12 +782,34 @@ mod tests {
 
     #[test]
     fn the_chats_box_is_blanked_where_its_rows_are_drawn_and_nowhere_else() {
-        use super::blank_chat;
+        use super::{ChatBlank, blank_chat};
         use crate::game::{FRAME_HEIGHT, FRAME_WIDTH};
         use crate::text::ChatSize;
+        let lit_of = |blank: &ChatBlank| {
+            let mut rgb = vec![200; FRAME_WIDTH * FRAME_HEIGHT * 3];
+            blank_chat(&mut rgb, blank);
+            // Whether the pixel so far from the left and up from the bottom is still lit.
+            move |x: usize, up: usize| {
+                rgb.get(((FRAME_HEIGHT - 1 - up) * FRAME_WIDTH + x) * 3) == Some(&200)
+            }
+        };
+        // Of three rows the middle one alone is blanked: the rows about it and the row being
+        // typed are as they were, to their last pixels.
+        let middle = lit_of(&ChatBlank {
+            size: ChatSize::Normal,
+            typing: false,
+            rows: vec![false, true, false],
+        });
+        assert!(middle(12, 17) && middle(12, 34 + 12) && middle(12, 34 + 26));
+        assert!(!middle(12, 34 + 13) && !middle(211, 34 + 25));
         let lit = |size, rows| {
             let mut rgb = vec![200; FRAME_WIDTH * FRAME_HEIGHT * 3];
-            blank_chat(&mut rgb, (size, rows));
+            let all = ChatBlank {
+                size,
+                typing: true,
+                rows: vec![true; rows],
+            };
+            blank_chat(&mut rgb, &all);
             // Whether the pixel so far from the left and up from the bottom is still lit.
             move |x: usize, up: usize| {
                 rgb.get(((FRAME_HEIGHT - 1 - up) * FRAME_WIDTH + x) * 3) == Some(&200)
