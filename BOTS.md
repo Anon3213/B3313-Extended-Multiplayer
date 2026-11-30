@@ -150,8 +150,23 @@ hears: set to hear Luigi and Peach, it sees their lines and a black bar where an
 are. The server's lines are blanked too, and so is the line being typed in the game unless
 the model hears the game's own player. For a second after a line arrives or the chat is
 scrolled, all of the chat is blanked, as the picture may be of the moment before, with its
-rows a place lower. Players' names are still told to it, and drawn over their Marios: a name is at
-most 16 characters, which is little to ask anything with, but it is not nothing.
+rows a place lower.
+
+So are the players' names, which each player chooses and which are so words from them. The
+model is told a player it does not hear by number, as "player 3", wherever one is named: in
+who is here, in who went where, and in what Mario is doing. It asks for them by that number,
+which `go_to_player` and `follow_player` take. In a screenshot the game draws that number
+over their Mario, as "Player 3". To do that the bridge has the game draw numbers for a few
+frames, takes the picture and puts the names back: a screenshot comes about a tenth of a
+second later for it, and whoever watches that game sees the names of the others blink to
+numbers as it is taken. With nobody in the session the model does not hear, nothing changes.
+If the game draws no frame for two seconds, as when it is paused in the emulator, no picture
+is taken and the tool says so.
+
+**The others are told a bot is playing.** When a bot says hello to a player's game, that
+player's bridge says so in the chat, as the player's own line: "A bot is playing my game
+now." It says it again for a later hello only after five minutes, so a bot that connects
+over and over does not fill the chat. This holds for every bot, and cannot be turned off.
 
 A bot is never the one to remove a player or end a session. Whoever's game it plays, the
 host's too, the bridge refuses a bot the commands that take the host's or a moderator's role:
@@ -170,9 +185,10 @@ Whatever it hears, run a model that plays with others with care:
 
 - **What the model is shown leaves your PC.** A model runs at its maker's, for Claude at
   Anthropic: every tool's result goes there as part of the conversation, which is how the
-  model reads it. That is where Mario and the players are, the players' names, each picture
-  of the game it takes, and the chat it hears. With `--hear everyone` that is what the other
-  players say, who may not expect it: tell them a model is in the session. This project sends
+  model reads it. That is where Mario and the players are, the names of the players it
+  hears, each picture of the game it takes, and the chat it hears. With `--hear everyone`
+  that is what the other players say and what they are called, who may not expect it: the
+  chat tells them a bot is playing, and not that it is a model, so tell them. This project sends
   nothing anywhere itself, and what the maker does with what it is sent is in its own terms.
 - **It is paid for by use.** Each tool the model calls, and all it reads and writes, counts
   against your plan with its maker or is charged by the amount. A picture costs more than a
@@ -216,13 +232,13 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 
 | Request | Answer | What it does |
 |---|---|---|
-| `{"type":"hello"}` | `welcome` | Starts the conversation: which version of B3313 the game is, the bot's player number and name, the names of the buttons, the levels a warp may name, and the requests there are |
+| `{"type":"hello"}` | `welcome` | Starts the conversation: which version of B3313 the game is, the bot's player number and name, the names of the buttons, the levels a warp may name, and the requests there are. The bridge then says in the chat, as the bot's player, that a bot is playing their game, at most once in five minutes |
 | `{"type":"help"}` | `help` | Every request, with what it does in a line |
 | `{"type":"look"}` | `state` | Where everything is now (below) |
 | `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest; `0` stops it |
 | `{"type":"map"}` | `map` | The areas of the level the game is in, where each one's exits lead, and what and where those of Mario's area are (below) |
 | `{"type":"objects","kinds":["door","warp"],"within":3000,"limit":20}` | `objects` | The objects of the area Mario is in, the nearest first (below). All three values may be left out |
-| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"chat":false` blanks the chat's rows in it while the game draws them, and a list of players' names, as `"chat":["Luigi","Peach"]`, all of them but those players' lines |
+| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"chat":false` blanks the chat's rows in it while the game draws them, and a list of players' names, as `"chat":["Luigi","Peach"]`, all of them but those players' lines; `"names":false`, or a list of names in the same way, has the game draw a number, as "Player 3", over every other player or over those not listed, for which the answer waits a few frames, and is refused after two seconds if the game draws none |
 | `{"type":"pad","buttons":["A"],"stick":[0,1],"frames":30}` | `ok` | Holds those buttons and that stick for so many of the game's frames, at most 900, in place of the controller; `"frames":0` lets go at once. The stick is `[right, up]`, each from -1 to 1. Left out, `frames` is 1, `buttons` none and `stick` `[0,0]` |
 | `{"type":"press","steps":[{"stick":[0,1],"frames":20},{"buttons":["A"],"stick":[0,1],"frames":8}]}` | `ok`, then `done` | Holds each step in turn, each as a `pad` of at least one frame, up to 32 of them and 900 frames together, and says `done` when the last is over |
 | `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed. `/warp`, `/goto`, `/follow`, `/stop` and `/map` do not: a player's own bridge carries those out from the game's chat, and from a bot they reach the server, which knows none of them. Send the `warp`, `goto`, `follow` and `stop` requests instead. A command that takes the host's or a moderator's role, as `/kick` or `/end`, is refused: a bot gives none of those |

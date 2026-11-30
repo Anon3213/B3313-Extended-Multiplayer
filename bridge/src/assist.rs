@@ -3,13 +3,13 @@
 //! game through the bot API (`bots`). The session's loop gives it a turn each time round
 //! (`Assist::turn`).
 
-use crate::bots::{self, Arrivals, Asked, Bots, Request, Target, Ticking};
+use crate::bots::{self, Arrivals, Asked, Bots, Request, Shot, Target, Ticking};
 use crate::client::Connection;
 use crate::game;
 use crate::interpolation::Interpolator;
 use crate::json::Value;
 use crate::mailbox::{HeldPad, Mailbox};
-use crate::people::People;
+use crate::people::{ChatDrawn, People};
 use crate::ram::{N64Ram, ProcessMemory};
 use crate::travel::{self, GameMoves, Moves, Order, Origin, Other, Report, Seen, Travel};
 use b3313_protocol::{Message, PlayerId, PlayerState, Whereabouts};
@@ -23,6 +23,30 @@ const NOT_IN_A_LEVEL: &str = "Mario is not in a level now.";
 /// How often the game is looked at for a bot that asks nothing, and Mario is sent nowhere: for
 /// the news of who moved where, and the state it watches, which it is sent no oftener.
 const WATCH_EVERY: Duration = bots::WATCH_FASTEST;
+
+/// Answers a bot's `picture` with the one the game's memory holds now, the chat as `drawn`
+/// blanked in it as `shot` asks, or refuses it if there is none.
+fn take_picture<M: ProcessMemory>(
+    bots: &mut Bots,
+    ticket: u32,
+    shot: &Shot,
+    ram: &N64Ram<'_, M>,
+    drawn: Option<ChatDrawn>,
+) -> io::Result<()> {
+    let Some(pixels) = game::frame(ram)? else {
+        bots.refuse(
+            ticket,
+            "The game's memory holds no picture now. If it never does, this emulator draws \
+             only on the graphics card: BOTS.md says which settings keep one.",
+        );
+        return Ok(());
+    };
+    // Blanked only while the game draws rows there, or just did.
+    let without = drawn.and_then(|drawn| shot.chat.blanks(&drawn));
+    let picture = bots::picture(&pixels, shot.scale, shot.bits, without.as_ref());
+    bots.reply(ticket, picture);
+    Ok(())
+}
 
 /// What a session reports of its bot API, for the player to know.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +88,35 @@ pub(crate) struct Assist {
     held: Held,
     /// The bot's `press` under way, if one is.
     pressing: Option<Pressing>,
+    /// The bot's picture that waits for the game to draw the names it may have, if one does.
+    shooting: Option<Shooting>,
+    /// When the others in the session were last told that a bot plays this game.
+    announced: Option<Instant>,
 }
+
+/// A picture a bot asked for with names kept back. The game draws each player's name over
+/// them, where no picture can be blanked as the chat's fixed rows are: so the game is told
+/// their numbers for names, the picture is taken once it has drawn those, and the names are
+/// put back.
+#[derive(Debug)]
+struct Shooting {
+    ticket: u32,
+    shot: Shot,
+    asked: Instant,
+    /// The game's frame count when it was first seen to have the numbers.
+    numbered_at: Option<u32>,
+}
+
+/// How many frames after the game was given the numbers its picture in memory is one drawn
+/// with them: the frame it was building may have had the names, the next has the numbers, and
+/// the emulator may copy a finished picture into the game's memory a frame late.
+const FRAMES_TO_DRAW: u32 = 4;
+/// How long a picture waits for those frames before it is refused, as when the game is paused
+/// in the emulator.
+const SHOT_WITHIN: Duration = Duration::from_secs(2);
+/// How long after the others were told of a bot they are told again when one says hello: a
+/// bot that connects over and over is not to fill the chat.
+const ANNOUNCE_AGAIN_AFTER: Duration = Duration::from_secs(300);
 
 /// A bot's `press` under way: the holds still to come after the one the game has, and the
 /// ticket the bot is told the end under.
@@ -136,7 +188,9 @@ impl Assist {
         let (asked, left_before) = (held.asked, held.bot_left);
         let watching = self.bots.as_ref().is_some_and(Bots::has_bot);
         let asked_nothing = !people.has_orders() && asked.is_empty() && !bot_left && !left_before;
-        let is_idle = asked_nothing && self.travel.doing().is_none() && self.pressing.is_none();
+        let is_busy =
+            self.travel.doing().is_some() || self.pressing.is_some() || self.shooting.is_some();
+        let is_idle = asked_nothing && !is_busy;
         // A bot that only watches is told of moves soon enough at a tenth of a second.
         let is_look_due = watching
             && self
@@ -224,6 +278,7 @@ impl Assist {
             self.bot_gone(&seen, mailbox, people, notices)?;
         }
         self.press_on(mailbox)?;
+        self.shoot_on(mailbox, people, now)?;
         let reports = self.travel.step(&seen, &mut moves)?;
         self.report(people, &reports);
         if self.tell(&seen, heard, people.name_of(me), ticking(mailbox)?) {
@@ -267,8 +322,11 @@ impl Assist {
         notices: &mut impl FnMut(BotNotice),
     ) -> io::Result<()> {
         notices(BotNotice::Left);
-        // Its press is for nobody now, and the bot it would be told to is gone.
+        // Its press is for nobody now, and the bot it would be told to is gone; so is a
+        // picture it waited for, and the game has everyone's names again.
         self.pressing = None;
+        self.shooting = None;
+        people.show_names_of(None);
         release(&mut self.bot_holds, mailbox)?;
         if matches!(self.travel.origin(), Some(Origin::Bot(_))) {
             let mut moves = GameMoves { mailbox };
@@ -313,6 +371,15 @@ impl Assist {
         match request {
             Request::Hello => {
                 notices(BotNotice::Connected);
+                // The others cannot tell a bot from a person, so they are told, as this
+                // player's own line.
+                let is_news = self.announced.is_none_or(|told| {
+                    seen.now.saturating_duration_since(told) >= ANNOUNCE_AGAIN_AFTER
+                });
+                if is_news && let Some(line) = Message::new(bots::ANNOUNCEMENT) {
+                    connection.queue_say(line);
+                    self.announced = Some(seen.now);
+                }
                 let welcome = bots::welcome(mailbox.game()?, me, people.name_of(me));
                 bots.reply(ticket, welcome);
             }
@@ -330,22 +397,24 @@ impl Assist {
                 let objects = bots::objects(seen, &game::areas(ram)?, &game::things(ram)?, &which);
                 bots.reply(ticket, objects);
             }
-            Request::Picture { scale, bits, chat } => match game::frame(ram)? {
-                Some(pixels) => {
-                    // Blanked only while the game draws rows there, or just did.
-                    let drawn = people.chat_on_screen(seen.now);
-                    let without = drawn.and_then(|drawn| chat.blanks(&drawn));
-                    bots.reply(
-                        ticket,
-                        bots::picture(&pixels, scale, bits, without.as_ref()),
-                    );
-                }
-                None => bots.refuse(
+            // With no name to keep back, the picture the game has now; else one it has yet
+            // to draw.
+            Request::Picture(shot) if !people.has_names_beyond(&shot.names, me) => {
+                take_picture(bots, ticket, &shot, ram, people.chat_on_screen(seen.now))?;
+            }
+            Request::Picture(_) if self.shooting.is_some() => bots.refuse(
+                ticket,
+                "A picture is being taken: ask for the next once that one has come.",
+            ),
+            Request::Picture(shot) => {
+                people.show_names_of(Some(shot.names.clone()));
+                self.shooting = Some(Shooting {
                     ticket,
-                    "The game's memory holds no picture now. If it never does, this emulator \
-                     draws only on the graphics card: BOTS.md says which settings keep one.",
-                ),
-            },
+                    shot,
+                    asked: seen.now,
+                    numbered_at: None,
+                });
+            }
             Request::Say(words) if is_for_a_role(&words) => bots.refuse(
                 ticket,
                 "A bot may not give a command that takes the host's or a moderator's role: \
@@ -433,8 +502,49 @@ impl Assist {
             | Request::Look
             | Request::Map
             | Request::Objects(_)
-            | Request::Picture { .. }
+            | Request::Picture(_)
             | Request::Say(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Goes on with a picture that waits for the game to draw numbers for names: takes it
+    /// once the game has, refuses it if that takes too long, and has the names put back.
+    fn shoot_on<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        people: &mut People,
+        now: Instant,
+    ) -> io::Result<()> {
+        let Some(shooting) = &mut self.shooting else {
+            return Ok(());
+        };
+        let frames = mailbox.frames_run()?;
+        if shooting.numbered_at.is_none() && people.has_told_names() {
+            shooting.numbered_at = Some(frames);
+        }
+        let numbered = shooting.numbered_at;
+        let is_drawn = numbered.is_some_and(|at| frames.wrapping_sub(at) >= FRAMES_TO_DRAW);
+        let is_late = now.saturating_duration_since(shooting.asked) >= SHOT_WITHIN;
+        if !is_drawn && !is_late {
+            return Ok(());
+        }
+        let Some(Shooting { ticket, shot, .. }) = self.shooting.take() else {
+            return Ok(());
+        };
+        people.show_names_of(None);
+        let Some(bots) = &mut self.bots else {
+            return Ok(());
+        };
+        if is_drawn {
+            let drawn = people.chat_on_screen(now);
+            take_picture(bots, ticket, &shot, mailbox.ram(), drawn)?;
+        } else {
+            bots.refuse(
+                ticket,
+                "The game drew no frame with the other players' names kept back, so no picture \
+                 was taken: it may be paused in the emulator, or not yet in the session.",
+            );
         }
         Ok(())
     }

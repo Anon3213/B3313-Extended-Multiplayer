@@ -6,6 +6,7 @@
 //! A line the player sends that is a command for their own game (`travel::command`) is kept
 //! for the session to carry out, and never reaches the server.
 
+use crate::bots::Shown;
 use crate::client::{Connection, Received, slot_for};
 use crate::mailbox::{CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
 use crate::ram::ProcessMemory;
@@ -53,6 +54,9 @@ pub(crate) struct People {
     roster: Vec<RosterEntry>,
     /// When the game was last told who is here; None once that has changed.
     told_game: Option<Instant>,
+    /// Whose names the game is told for now, while a picture of it is taken for a bot that
+    /// is not to read the others': those have their numbers there.
+    names_shown: Option<Shown>,
     /// Chat rows the game has yet to be given, and how many it has been given in all.
     rows: Vec<Row>,
     chat_count: Option<u32>,
@@ -199,6 +203,12 @@ fn keys_hint(chat_key: Option<char>, map_key: Option<char>) -> Option<String> {
     }
 }
 
+/// What a player is called where their name is kept back: by the number a bot is told for
+/// them.
+pub(crate) fn player_label(player: PlayerId) -> String {
+    format!("Player {}", player.get())
+}
+
 /// A player in the roster, as the game is told of them.
 fn person(entry: &RosterEntry) -> Person<'_> {
     Person {
@@ -219,6 +229,7 @@ impl People {
             listed: false,
             roster: Vec::new(),
             told_game: None,
+            names_shown: None,
             rows: Vec::new(),
             chat_count: None,
             shown: 0,
@@ -252,6 +263,27 @@ impl People {
     /// How large the game draws the chat.
     pub(crate) const fn chat_size(&self) -> ChatSize {
         self.size
+    }
+
+    /// Whether the roster lists a player other than `me` whose name `shown` leaves out, and
+    /// the game may so be drawing a name a picture is not to have.
+    pub(crate) fn has_names_beyond(&self, shown: &Shown, me: PlayerId) -> bool {
+        let mut others = self.roster.iter().filter(|entry| entry.player != me);
+        others.any(|entry| !shown.shows(entry.name.as_str()))
+    }
+
+    /// Has the game told the names of the players `shown` has and the others' numbers, for a
+    /// picture of it; with none, everyone's names again.
+    pub(crate) fn show_names_of(&mut self, shown: Option<Shown>) {
+        if self.names_shown != shown {
+            self.names_shown = shown;
+            self.told_game = None;
+        }
+    }
+
+    /// Whether the game has been told the names as `show_names_of` last asked.
+    pub(crate) const fn has_told_names(&self) -> bool {
+        self.told_game.is_some()
     }
 
     /// The name the roster gives `player`, if it lists them.
@@ -564,10 +596,23 @@ impl People {
             .told_game
             .is_none_or(|told| now.saturating_duration_since(told) >= PEOPLE_REFRESH_INTERVAL);
         if is_due && let Some(mine) = self.roster.iter().find(|entry| entry.player == me) {
-            let others: Vec<(RemoteSlot, Person<'_>)> = self
-                .roster
-                .iter()
-                .filter_map(|entry| Some((slot_for(me, entry.player)?, person(entry))))
+            // A player whose name is kept from a picture has their number in the game.
+            let shown = self.names_shown.as_ref();
+            let numbers: Vec<Option<String>> = (self.roster.iter())
+                .map(|entry| {
+                    let hidden = shown.is_some_and(|shown| !shown.shows(entry.name.as_str()));
+                    hidden.then(|| player_label(entry.player))
+                })
+                .collect();
+            let others: Vec<(RemoteSlot, Person<'_>)> = (self.roster.iter().zip(&numbers))
+                .filter_map(|(entry, number)| {
+                    let name = number.as_deref().unwrap_or(entry.name.as_str());
+                    let shown = Person {
+                        name,
+                        ..person(entry)
+                    };
+                    Some((slot_for(me, entry.player)?, shown))
+                })
                 .collect();
             mailbox.write_people(&person(mine), &others)?;
             self.told_game = Some(now);

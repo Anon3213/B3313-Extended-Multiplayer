@@ -105,8 +105,42 @@ fn ask(
     Ok((id, answer))
 }
 
+/// The game's state, as the model is told it: with the players it does not hear by number.
 fn look(game: &mut Game, cancelled: Cancel<'_>) -> Result<Value, Failed> {
-    Ok(ask(game, "look", &Value::Null, cancelled)?.1)
+    let state = ask(game, "look", &Value::Null, cancelled)?.1;
+    Ok(game.told_state(&state))
+}
+
+/// Carries out a tool that takes a player. One the model knows by number, as it does those
+/// it does not hear, is asked of the bridge by name, and what the bridge says of them has
+/// the number again.
+fn with_player(
+    game: &mut Game,
+    arguments: &Value,
+    cancelled: Cancel<'_>,
+    tool: impl FnOnce(&mut Game, &Value, Cancel<'_>) -> Result<Told, Failed>,
+) -> Result<Told, Failed> {
+    // Who is here now, and by which numbers.
+    look(game, cancelled)?;
+    let asked = arguments.get("player").unwrap_or(&Value::Null);
+    let Some((name, told_as)) = game.player_asked(asked) else {
+        return tool(game, arguments, cancelled);
+    };
+    let Value::Object(members) = arguments else {
+        return tool(game, arguments, cancelled);
+    };
+    let named = members.iter().map(|(key, value)| match key.as_str() {
+        "player" => (key.clone(), name.as_str().into()),
+        _ => (key.clone(), value.clone()),
+    });
+    match tool(game, &Value::Object(named.collect()), cancelled) {
+        Ok(told) => Ok(Told {
+            words: told.words.replace(&name, &told_as),
+            ..told
+        }),
+        Err(Failed::Because(why)) => Err(Failed::Because(why.replace(&name, &told_as))),
+        Err(Failed::Cancelled) => Err(Failed::Cancelled),
+    }
 }
 
 /// Sends Mario somewhere with `kind` and waits until he is there: what the bridge said of how
@@ -245,12 +279,13 @@ fn screenshot(game: &mut Game, arguments: &Value, cancelled: Cancel<'_>) -> Resu
     let state = look(game, cancelled)?;
     let mut picture = None;
     for (scale, bits) in tries {
-        // The chat is in the picture as the game draws it: a model is not to read there
-        // what it is not told.
+        // The chat and the players' names are in the picture as the game draws them: a
+        // model is not to read there what it is not told.
         let request = Value::object([
             ("scale", scale.into()),
             ("bits", bits.into()),
             ("chat", game.chat_seen()),
+            ("names", game.chat_seen()),
         ]);
         let taken = ask(game, "picture", &request, cancelled)?.1;
         let data = taken.get("data").and_then(Value::as_str);
@@ -309,7 +344,9 @@ fn run(
         "screenshot" => screenshot(game, arguments, cancelled),
         "take_exit" => arrive(game, "exit", arguments, cancelled),
         "warp" => arrive(game, "warp", arguments, cancelled),
-        "go_to_player" => arrive(game, "goto", arguments, cancelled),
+        "go_to_player" => with_player(game, arguments, cancelled, |game, arguments, cancelled| {
+            arrive(game, "goto", arguments, cancelled)
+        }),
         "walk_to" => steer(game, "go", arguments, cancelled),
         "press" => steer(game, "press", arguments, cancelled),
         "teleport" => act(
@@ -319,7 +356,9 @@ fn run(
             "Mario is put there.",
             cancelled,
         ),
-        "follow_player" => act(game, "follow", arguments, "Following.", cancelled),
+        "follow_player" => with_player(game, arguments, cancelled, |game, arguments, cancelled| {
+            act(game, "follow", arguments, "Following.", cancelled)
+        }),
         "stop" => act(game, "stop", arguments, "Stopped.", cancelled),
         "heal" => act(
             game,

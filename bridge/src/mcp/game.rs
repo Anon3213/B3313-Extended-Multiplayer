@@ -5,6 +5,7 @@
 //! tool result.
 
 use super::words;
+use crate::bots::ANNOUNCEMENT;
 use crate::json::{self, Value};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -98,6 +99,22 @@ pub(super) struct Game {
     unheard: u32,
     /// The lines the model said that the chat has yet to bring back, which are not news.
     said: VecDeque<String>,
+    /// The other players as the bridge last listed them, each by name and number: one the
+    /// model does not hear is told to it by number, as a name is its player's to choose and
+    /// would be words from them.
+    roster: Vec<(String, u32)>,
+}
+
+/// The value of an object with its member `key` made by `change` from the text it was.
+fn with_text(object: &Value, key: &str, change: impl Fn(&str) -> String) -> Value {
+    let Value::Object(members) = object else {
+        return object.clone();
+    };
+    let changed = members.iter().map(|(name, value)| match value {
+        Value::String(text) if name == key => (name.clone(), change(text).into()),
+        _ => (name.clone(), value.clone()),
+    });
+    Value::Object(changed.collect())
 }
 
 impl Game {
@@ -111,7 +128,83 @@ impl Game {
             hear,
             unheard: 0,
             said: VecDeque::new(),
+            roster: Vec::new(),
         }
+    }
+
+    /// The name of the game's own player, as the bridge gave it at its welcome.
+    fn owner(&self) -> Option<&str> {
+        self.welcome.as_ref()?.get("name")?.as_str()
+    }
+
+    /// What the model is told for the player of this `name`: the name of one it hears, and
+    /// of the others the number the bridge lists them by.
+    fn called(&self, name: &str) -> String {
+        if self.hear.allows(Some(name), self.owner()) {
+            return name.to_owned();
+        }
+        let listed = self.roster.iter().find(|(listed, _)| listed == name);
+        listed.map_or_else(
+            || "another player".to_owned(),
+            |(_, number)| format!("player {number}"),
+        )
+    }
+
+    /// `words` of the bridge's with the name of every player the model does not hear put as
+    /// their number, the longest names first, as one may be the beginning of another.
+    fn unnamed(&self, words: &str) -> String {
+        let mut names: Vec<&str> = self.roster.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        names.iter().fold(words.to_owned(), |words, name| {
+            words.replace(name, &self.called(name))
+        })
+    }
+
+    /// The state the bridge gave, as the model is told it: it notes who is here, and has the
+    /// players the model does not hear by their numbers, in the list and in what Mario does.
+    pub(super) fn told_state(&mut self, state: &Value) -> Value {
+        let players = state.get("players").and_then(Value::as_array);
+        let players = players.unwrap_or_default();
+        self.roster = (players.iter())
+            .filter_map(|player| {
+                let number = player.get("player")?.as_f64()?;
+                // A player's number is a small whole one.
+                let number = format!("{number:.0}").parse().ok()?;
+                Some((player.get("name")?.as_str()?.to_owned(), number))
+            })
+            .collect();
+        let Value::Object(members) = state else {
+            return state.clone();
+        };
+        let told = members.iter().map(|(key, value)| {
+            let value = match (key.as_str(), value) {
+                ("players", Value::Array(players)) => Value::Array(
+                    (players.iter())
+                        .map(|player| with_text(player, "name", |name| self.called(name)))
+                        .collect(),
+                ),
+                ("doing", Value::String(doing)) => self.unnamed(doing).into(),
+                _ => value.clone(),
+            };
+            (key.clone(), value)
+        });
+        Value::Object(told.collect())
+    }
+
+    /// The player the model means by `asked`, a name or the number it was told in place of
+    /// one, as "player 3" or 3: the name the bridge knows them by, and what the model was
+    /// told for them. None if `asked` is no number, or nobody's.
+    pub(super) fn player_asked(&self, asked: &Value) -> Option<(String, String)> {
+        let number: u32 = match asked {
+            Value::Number(number) => format!("{number:.0}").parse().ok()?,
+            Value::String(text) => {
+                let text = text.trim().to_lowercase();
+                text.strip_prefix("player")?.trim().parse().ok()?
+            }
+            _ => return None,
+        };
+        let (name, _) = self.roster.iter().find(|(_, listed)| *listed == number)?;
+        Some((name.clone(), self.called(name)))
     }
 
     /// Notes a line the model is saying, so that the chat bringing it back is not told to
@@ -127,11 +220,9 @@ impl Game {
     /// of it, or the names of those it is told the lines of. A model is not to read in a
     /// picture what it is not told.
     pub(super) fn chat_seen(&self) -> Value {
-        let owner = self.welcome.as_ref();
-        let owner = owner.and_then(|welcome| welcome.get("name")?.as_str());
         let names: Vec<Value> = match &self.hear {
             Hear::Everyone => return true.into(),
-            Hear::Owner => owner.into_iter().map(Value::from).collect(),
+            Hear::Owner => self.owner().into_iter().map(Value::from).collect(),
             Hear::Named(names) => names.iter().map(|name| name.as_str().into()).collect(),
         };
         Value::Array(names)
@@ -146,16 +237,18 @@ impl Game {
     /// by someone it is set to hear. One that is neither is counted, and that is all.
     fn is_heard(&mut self, message: &Value) -> bool {
         let from = message.get("from").and_then(Value::as_str);
-        let owner = self
-            .welcome
-            .as_ref()
-            .and_then(|welcome| welcome.get("name"));
-        let owner = owner.and_then(Value::as_str);
+        let owner = self.owner().map(str::to_owned);
+        let owner = owner.as_deref();
         let line = message
             .get("text")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let is_own = from.is_some() && from == owner;
+        // The bridge's own word to the others that a bot plays here is no word of the
+        // player's to the model.
+        if is_own && line == ANNOUNCEMENT {
+            return false;
+        }
         if let Some(at) = self
             .said
             .iter()
@@ -289,7 +382,10 @@ impl Game {
         if is_chat && !self.is_heard(message) {
             return;
         }
-        if let Some(line) = words::news(message) {
+        // Who moved, and whom Mario was following or going to, by number if not heard.
+        let message = with_text(message, "name", |name| self.called(name));
+        let message = with_text(&message, "words", |words| self.unnamed(words));
+        if let Some(line) = words::news(&message) {
             if self.news.len() >= NEWS_MOST {
                 self.news.pop_front();
             }

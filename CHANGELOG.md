@@ -5,6 +5,23 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
+## Not yet released
+
+It plays with 0.4.1 to 0.4.9: what the programs tell each other did not change, and nor did
+the game.
+
+- **A model is not told the names of players it does not hear.** A name is its player's to
+  choose, so it was 16 characters anyone could put before a model. `b3313-bridge mcp` now
+  tells it those players by number, as "player 3", and takes the number where it asks for
+  one. In its screenshots the game draws the number over their Mario: the bridge has the game
+  draw numbers for a few frames while the picture is taken, so whoever watches that game sees
+  the others' names blink to numbers, and the screenshot comes a tenth of a second later.
+  With `--hear everyone`, or with nobody in the session it does not hear, nothing changes.
+  A bot of your own asks for the same with `"names":false`, or a list of names, in `picture`.
+- **The others are told when a bot plays.** When a bot connects to a player's game, the chat
+  says so for everyone, as that player's line: "A bot is playing my game now." At most once
+  in five minutes.
+
 ## 0.4.9
 
 It plays with 0.4.1 to 0.4.8: what the programs tell each other did not change, and nor did

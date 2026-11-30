@@ -232,6 +232,9 @@ game's warps. Everything for bots is on the panel's **Bots** page:
   the game and follow yours by themselves until a bot takes over. They close when you stop
   them or leave.
 
+When a bot connects to a game, that game's player says so in the chat by itself, "A bot is
+playing my game now.", so that everyone in the session knows.
+
 A language model such as Claude can be the bot with no program written: `b3313-bridge mcp`,
 beside the panel, is an MCP server that gives it the game as tools, to look around, see the
 game's picture, take an area's exits and talk in the chat. The Bots page has the command that

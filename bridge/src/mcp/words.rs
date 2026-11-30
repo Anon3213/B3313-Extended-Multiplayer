@@ -131,6 +131,9 @@ pub(super) fn state(state: &Value, welcome: Option<&Value>) -> String {
     let players = list(state, "players");
     if players.is_empty() {
         let _ = writeln!(words, "No other player is in a level.");
+    } else {
+        // Each by name, or by number if the model is not told their name.
+        let _ = writeln!(words, "The other players:");
     }
     for player in players {
         let whereabouts = if number(player, "distance").is_some() {
@@ -138,7 +141,7 @@ pub(super) fn state(state: &Value, welcome: Option<&Value>) -> String {
         } else {
             format!("in {}", place(player))
         };
-        let _ = writeln!(words, "Player {}: {whereabouts}.", text(player, "name"));
+        let _ = writeln!(words, "  {}: {whereabouts}.", text(player, "name"));
     }
     words
 }
@@ -372,8 +375,9 @@ mod tests {
                  health 6 of 8. Mario is following Luigi.",
                 "Mario: 3 coins, 12 stars, 4 lives; speed 0; action 0x0c400201 (stationary).",
                 "Floor under him: lava, at height -31.",
-                "Player Luigi: here at [0, 0, 0], 727 away, 60° to his right, 250 below him.",
-                "Player Wario: in level 9 area 2.",
+                "The other players:",
+                "  Luigi: here at [0, 0, 0], 727 away, 60° to his right, 250 below him.",
+                "  Wario: in level 9 area 2.",
             ]
         );
         Ok(())
