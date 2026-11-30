@@ -1,0 +1,818 @@
+//! The bot API as an MCP server, for a model to play a game through: `b3313-bridge mcp`. A
+//! client such as Claude Code or Claude Desktop starts the program and speaks the Model
+//! Context Protocol with it over its input and output, one JSON-RPC message a line; the
+//! program is a bot of the bot API (`crate::bots`), connected to the port a game's bridge
+//! opened, and offers the model that API as tools (`tools`), each carried out to its end
+//! (`calls`) and answered in words (`words`).
+//!
+//! It answers both of the protocol's ways of opening: the `initialize` handshake of the
+//! revisions up to 2025-11-25, and the requests of 2026-07-28, which each say their revision
+//! and need no handshake, with `server/discover` for a client that asks first. It offers
+//! tools and nothing else. Nothing but the protocol is ever written to its output, which a
+//! client reads as the protocol.
+//!
+//! One request is carried out at a time, in the order they come: the game is one, and so is
+//! the link to it. While a tool waits on the game, the client's lines are still read: a ping
+//! is answered at once, a notice that the client no longer wants the result ends the wait,
+//! and other requests wait their turn.
+
+mod calls;
+mod game;
+mod tools;
+mod words;
+
+use crate::json::{self, Value};
+use calls::Called;
+use game::Game;
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+
+/// The revision whose requests carry their own revision, and those that open with a
+/// handshake, the latest first.
+const MODERN: &str = "2026-07-28";
+const LEGACY_LATEST: &str = "2025-11-25";
+const LEGACY: [&str; 4] = [LEGACY_LATEST, "2025-06-18", "2025-03-26", "2024-11-05"];
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+/// JSON-RPC's error codes, and the protocol's for a revision the server does not speak.
+const PARSE_ERROR: i32 = -32700;
+const INVALID_REQUEST: i32 = -32600;
+const METHOD_NOT_FOUND: i32 = -32601;
+const INVALID_PARAMS: i32 = -32602;
+const UNSUPPORTED_VERSION: i32 = -32022;
+/// How long a client may keep the list of tools, which never changes while the program runs.
+const LIST_KEPT_MS: u32 = 3_600_000;
+/// The tools a client is asked to tell the model of from the start, not only when the model
+/// searches for one: those a mapper begins with.
+const ALWAYS_LOADED: [&str; 5] = ["look", "level_map", "take_exit", "warp", "screenshot"];
+/// The most requests remembered as withdrawn before their turn came.
+const WITHDRAWN_MOST: usize = 64;
+
+/// The server: the client's lines in, the protocol out, and the link to the game.
+#[derive(Debug)]
+pub struct Server<W> {
+    out: W,
+    incoming: Receiver<String>,
+    /// The client's lines that came while a tool was waiting on the game, in their order.
+    backlog: VecDeque<String>,
+    /// The ids of requests the client withdrew before their turn came.
+    withdrawn: Vec<Value>,
+    game: Game,
+    /// The release this program is part of, as a client is told.
+    version: String,
+}
+
+fn write_message(out: &mut impl Write, message: &Value) -> io::Result<()> {
+    writeln!(out, "{message}")?;
+    out.flush()
+}
+
+fn response(id: &Value, result: Value) -> Value {
+    Value::object([
+        ("jsonrpc", "2.0".into()),
+        ("id", id.clone()),
+        ("result", result),
+    ])
+}
+
+fn failure(id: &Value, code: i32, message: &str, data: Option<Value>) -> Value {
+    let mut error = Value::object([("code", code.into()), ("message", message.into())]);
+    if let Some(data) = data {
+        error.insert("data", data);
+    }
+    Value::object([
+        ("jsonrpc", "2.0".into()),
+        ("id", id.clone()),
+        ("error", error),
+    ])
+}
+
+/// Whether the client has withdrawn request `id`, by what it sent while the request was
+/// carried out: a ping is answered at once, a withdrawal of a request still waiting is
+/// remembered for its turn, and every other line waits in `backlog`. A client that has gone
+/// has withdrawn everything.
+fn is_withdrawn(
+    id: &Value,
+    incoming: &Receiver<String>,
+    (backlog, withdrawn): (&mut VecDeque<String>, &mut Vec<Value>),
+    out: &mut impl Write,
+) -> bool {
+    loop {
+        let line = match incoming.try_recv() {
+            Ok(line) => line,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => return true,
+        };
+        let message = json::parse(line.trim()).unwrap_or(Value::Null);
+        match message.get("method").and_then(Value::as_str) {
+            Some("notifications/cancelled") => {
+                let which = message
+                    .get("params")
+                    .and_then(|params| params.get("requestId"));
+                if which == Some(id) {
+                    return true;
+                }
+                if let Some(which) = which {
+                    withdrawn.truncate(WITHDRAWN_MOST - 1);
+                    withdrawn.insert(0, which.clone());
+                }
+            }
+            Some("ping") => {
+                if let Some(ping) = message.get("id") {
+                    // A client that cannot be written to is found out by the next write.
+                    let _ = write_message(out, &response(ping, Value::Object(Vec::new())));
+                }
+            }
+            _ => backlog.push_back(line),
+        }
+    }
+}
+
+impl<W: Write> Server<W> {
+    /// A server that reads the client's lines from `incoming`, writes to `out` and plays the
+    /// game whose bridge listens for a bot at `port` of this PC.
+    pub fn new(out: W, incoming: Receiver<String>, port: u16, version: &str) -> Self {
+        Self {
+            out,
+            incoming,
+            backlog: VecDeque::new(),
+            withdrawn: Vec::new(),
+            game: Game::new(port),
+            version: version.to_owned(),
+        }
+    }
+
+    /// Serves the client until it closes its end.
+    ///
+    /// # Errors
+    /// Fails if the client can no longer be written to.
+    pub fn run(&mut self) -> io::Result<()> {
+        loop {
+            let line = match self.backlog.pop_front() {
+                Some(line) => line,
+                None => match self.incoming.recv() {
+                    Ok(line) => line,
+                    Err(_) => return Ok(()),
+                },
+            };
+            self.take(&line)?;
+        }
+    }
+
+    fn server_info(&self) -> Value {
+        Value::object([
+            ("name", "b3313-bridge".into()),
+            ("title", "B3313 Extended Multiplayer bot".into()),
+            ("version", self.version.as_str().into()),
+        ])
+    }
+
+    /// Sends the result of request `id`. A request of the revision without a handshake gets
+    /// what that revision has every result carry.
+    fn send_result(&mut self, id: &Value, mut result: Value, is_modern: bool) -> io::Result<()> {
+        if is_modern {
+            result.insert("resultType", "complete".into());
+            let info = Value::object([(SERVER_INFO_KEY, self.server_info())]);
+            result.insert("_meta", info);
+        }
+        write_message(&mut self.out, &response(id, result))
+    }
+
+    /// One line from the client: a request is answered, and anything else needs no answer.
+    fn take(&mut self, line: &str) -> io::Result<()> {
+        if line.trim().is_empty() {
+            return Ok(());
+        }
+        let message = match json::parse(line.trim()) {
+            Ok(message @ Value::Object(_)) => message,
+            Ok(_) => {
+                let refused = failure(
+                    &Value::Null,
+                    INVALID_REQUEST,
+                    "Invalid request: one JSON object a line, and no batches.",
+                    None,
+                );
+                return write_message(&mut self.out, &refused);
+            }
+            Err(why) => {
+                let refused = failure(
+                    &Value::Null,
+                    PARSE_ERROR,
+                    &format!("Parse error: {why}"),
+                    None,
+                );
+                return write_message(&mut self.out, &refused);
+            }
+        };
+        // A notification has no id and is never answered; nor is what is no request at all.
+        let (Some(method), Some(id)) = (
+            message.get("method").and_then(Value::as_str),
+            message.get("id").filter(|id| **id != Value::Null),
+        ) else {
+            return Ok(());
+        };
+        if let Some(at) = self.withdrawn.iter().position(|withdrawn| withdrawn == id) {
+            self.withdrawn.remove(at);
+            return Ok(());
+        }
+        let no_params = Value::Null;
+        let params = message.get("params").unwrap_or(&no_params);
+        let revision = params
+            .get("_meta")
+            .and_then(|meta| meta.get(VERSION_KEY))
+            .and_then(Value::as_str);
+        if let Some(asked) = revision.filter(|asked| *asked != MODERN) {
+            let data = Value::object([
+                ("supported", vec![MODERN].into()),
+                ("requested", asked.into()),
+            ]);
+            let refused = failure(
+                id,
+                UNSUPPORTED_VERSION,
+                "Unsupported protocol version",
+                Some(data),
+            );
+            return write_message(&mut self.out, &refused);
+        }
+        let is_modern = revision.is_some();
+        let result = match method {
+            "initialize" => self.initialized(params),
+            "server/discover" => {
+                return self.send_result(id, discovered(), true);
+            }
+            "ping" => Value::Object(Vec::new()),
+            "tools/list" => listed(is_modern),
+            "tools/call" => return self.call(id, params, is_modern),
+            _ => {
+                let unknown = format!("Method not found: {method}");
+                let refused = failure(id, METHOD_NOT_FOUND, &unknown, None);
+                return write_message(&mut self.out, &refused);
+            }
+        };
+        self.send_result(id, result, is_modern)
+    }
+
+    /// The answer to the handshake: the revision the client asked for if it is one of the
+    /// handshake's, and the latest of those otherwise, for the client to take or leave.
+    fn initialized(&self, params: &Value) -> Value {
+        let asked = params.get("protocolVersion").and_then(Value::as_str);
+        let revision = asked
+            .filter(|asked| LEGACY.contains(asked))
+            .unwrap_or(LEGACY_LATEST);
+        Value::object([
+            ("protocolVersion", revision.into()),
+            (
+                "capabilities",
+                Value::object([("tools", Value::object([("listChanged", false.into())]))]),
+            ),
+            ("serverInfo", self.server_info()),
+            ("instructions", tools::INSTRUCTIONS.into()),
+        ])
+    }
+
+    /// Carries out a tool for request `id`, and answers with its result, unless the client
+    /// withdrew the request meanwhile.
+    fn call(&mut self, id: &Value, params: &Value, is_modern: bool) -> io::Result<()> {
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let no_arguments = Value::Object(Vec::new());
+        let arguments = match params.get("arguments") {
+            Some(arguments @ Value::Object(_)) => arguments,
+            _ => &no_arguments,
+        };
+        let Self {
+            out,
+            incoming,
+            backlog,
+            withdrawn,
+            game,
+            ..
+        } = self;
+        let mut cancelled = || is_withdrawn(id, incoming, (&mut *backlog, &mut *withdrawn), out);
+        match calls::call(game, name, arguments, &mut cancelled) {
+            Called::Cancelled => Ok(()),
+            Called::Unknown => {
+                let known: Vec<&str> = tools::TOOLS.iter().map(|tool| tool.name).collect();
+                let unknown = format!("Unknown tool: {name}. The tools are {}.", known.join(", "));
+                write_message(&mut self.out, &failure(id, INVALID_PARAMS, &unknown, None))
+            }
+            Called::Result(content, failed) => {
+                let result = Value::object([
+                    ("content", Value::Array(content)),
+                    ("isError", failed.into()),
+                ]);
+                self.send_result(id, result, is_modern)
+            }
+        }
+    }
+}
+
+/// What a client that asks first is told: the revision spoken without a handshake, that the
+/// server has tools, and how a model is to use them.
+fn discovered() -> Value {
+    Value::object([
+        ("supportedVersions", vec![MODERN].into()),
+        (
+            "capabilities",
+            Value::object([("tools", Value::Object(Vec::new()))]),
+        ),
+        ("instructions", tools::INSTRUCTIONS.into()),
+        ("ttlMs", LIST_KEPT_MS.into()),
+        ("cacheScope", "public".into()),
+    ])
+}
+
+/// The tools, each marked to be told to the model from the start if it is one a mapper
+/// begins with.
+fn listed(is_modern: bool) -> Value {
+    let mut tools = tools::list();
+    if let Value::Array(tools) = &mut tools {
+        for tool in tools {
+            let name = tool.get("name").and_then(Value::as_str);
+            if name.is_some_and(|name| ALWAYS_LOADED.contains(&name)) {
+                let always = Value::object([("anthropic/alwaysLoad", true.into())]);
+                tool.insert("_meta", always);
+            }
+        }
+    }
+    let mut result = Value::object([("tools", tools)]);
+    if is_modern {
+        result.insert("ttlMs", LIST_KEPT_MS.into());
+        result.insert("cacheScope", "public".into());
+    }
+    result
+}
+
+/// Serves an MCP client over this program's input and output, playing the game whose bridge
+/// listens for a bot at `port`, until the client closes the input.
+///
+/// # Errors
+/// Fails if the output can no longer be written to.
+pub fn serve(port: u16, version: &str) -> io::Result<()> {
+    let (lines, incoming) = mpsc::channel();
+    // The input is read apart from the serving, so that a client's ping or withdrawal is
+    // seen while a tool waits on the game. The thread ends with the input, or the program.
+    thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Server::new(io::stdout(), incoming, port, version).run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MODERN, Server, VERSION_KEY};
+    use crate::json::{self, Value};
+    use std::io::{self, BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::thread;
+    use std::time::Duration;
+
+    /// The server's output, a line at a time, for the test to read as a client would.
+    struct Lines {
+        sent: Sender<String>,
+        line: Vec<u8>,
+    }
+
+    impl Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            for &byte in bytes {
+                if byte == b'\n' {
+                    let line = String::from_utf8_lossy(&self.line).into_owned();
+                    self.line.clear();
+                    let _ = self.sent.send(line);
+                } else {
+                    self.line.push(byte);
+                }
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A client's end of a server that plays the game at `port`.
+    struct Client {
+        to_server: Sender<String>,
+        from_server: Receiver<String>,
+    }
+
+    impl Client {
+        fn of(port: u16) -> Self {
+            let (to_server, incoming) = mpsc::channel();
+            let (sent, from_server) = mpsc::channel();
+            thread::spawn(move || {
+                let out = Lines {
+                    sent,
+                    line: Vec::new(),
+                };
+                let _ = Server::new(out, incoming, port, "1.2.3").run();
+            });
+            Self {
+                to_server,
+                from_server,
+            }
+        }
+
+        fn send(&self, line: &str) {
+            let _ = self.to_server.send(line.to_owned());
+        }
+
+        /// The server's next message, if one comes in a while.
+        fn next(&self, within: Duration) -> Option<Value> {
+            let line = self.from_server.recv_timeout(within).ok()?;
+            json::parse(&line).ok()
+        }
+
+        /// Asks, and returns the answer, which must come.
+        fn ask(&self, line: &str) -> Result<Value, String> {
+            self.send(line);
+            self.next(Duration::from_secs(20))
+                .ok_or_else(|| format!("no answer to {line}"))
+        }
+    }
+
+    fn at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+        path.iter().try_fold(value, |value, key| value.get(key))
+    }
+
+    fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
+        at(value, path).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    /// The text of a tool's result.
+    fn said(answer: &Value) -> &str {
+        let content = at(answer, &["result", "content"]).and_then(Value::as_array);
+        content
+            .unwrap_or_default()
+            .iter()
+            .find(|part| text(part, &["type"]) == "text")
+            .map_or("", |part| text(part, &["text"]))
+    }
+
+    /// A port nothing listens at: one that was open a moment ago.
+    fn closed_port() -> io::Result<u16> {
+        Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port())
+    }
+
+    const STATE: &str = r#"{"type":"state","playing":true,"not_playing":null,"level":6,"area":1,
+        "mario":{"pos":[0,0,0],"yaw":0,"action":"0x0c400201","group":"stationary",
+        "floor":null,"health":8,"health_most":8,"coins":0,"stars":0,"lives":4,"speed":0},
+        "players":[],"doing":null,"pad_frames_left":0,"frame":1}"#;
+    const MAP: &str = r#"{"type":"map","level":6,"area":1,"areas":[{"area":1,"exits":[
+        {"node":25,"to":{"level":9,"area":1,"node":10},"kind":"warp","pos":[0,300,1000],
+         "arrives":false,"distance":1000,"left":0,"above":300}],"instant":[]}]}"#;
+
+    /// A game's bridge, played by the test: it takes one bot at a time and answers each
+    /// request with the lines `answers` gives for it, those marked as its answer under the
+    /// request's id. What it was asked is sent on for the test to see.
+    fn bridge(
+        answers: impl Fn(&Value) -> Vec<(bool, String)> + Send + 'static,
+    ) -> io::Result<(u16, Receiver<Value>)> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let (asked, seen) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let Ok(mut writer) = stream.try_clone() else {
+                    continue;
+                };
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    let Ok(request) = json::parse(&line) else {
+                        continue;
+                    };
+                    for (is_answer, told) in answers(&request) {
+                        let mut told = json::parse(&told).unwrap_or(Value::Null);
+                        if let (true, Some(id)) = (is_answer, request.get("id")) {
+                            told.insert("re", id.clone());
+                        }
+                        let _ = writeln!(writer, "{told}");
+                    }
+                    let _ = asked.send(request);
+                }
+            }
+        });
+        Ok((port, seen))
+    }
+
+    /// The answers of a bridge whose game stands in level 6 area 1, to what every tool asks.
+    fn usual(request: &Value) -> Option<Vec<(bool, String)>> {
+        let answer = |told: &str| Some(vec![(true, told.to_owned())]);
+        match text(request, &["type"]) {
+            "hello" => {
+                answer(r#"{"type":"welcome","api":2,"name":"Bot 1","player":3,"game":"B3313"}"#)
+            }
+            "look" => answer(STATE),
+            "map" => answer(MAP),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_client_of_the_handshake_is_told_the_tools_and_how_to_use_them() -> Result<(), String> {
+        let client = Client::of(closed_port().map_err(|error| error.to_string())?);
+        let hello = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
+        let welcome = client.ask(hello)?;
+        assert_eq!(welcome.get("id"), Some(&Value::Number(1.0)));
+        // The revision asked for, as it is one the server speaks.
+        assert_eq!(text(&welcome, &["result", "protocolVersion"]), "2025-06-18");
+        assert!(at(&welcome, &["result", "capabilities", "tools"]).is_some());
+        assert_eq!(
+            text(&welcome, &["result", "serverInfo", "version"]),
+            "1.2.3"
+        );
+        assert!(text(&welcome, &["result", "instructions"]).contains("take_exit"));
+        // A revision it does not speak is answered with its latest, not refused.
+        let newer = client.ask(&hello.replace("2025-06-18", "2031-01-01"))?;
+        assert_eq!(text(&newer, &["result", "protocolVersion"]), "2025-11-25");
+
+        // A notification is never answered: the next answer is the ping's, under its id.
+        client.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        let pong = client.ask(r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#)?;
+        assert_eq!(pong.get("id").and_then(Value::as_str), Some("p"));
+        assert_eq!(pong.get("result"), Some(&Value::Object(Vec::new())));
+
+        let listed = client.ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?;
+        let tools = at(&listed, &["result", "tools"]).and_then(Value::as_array);
+        let names: Vec<&str> = tools
+            .unwrap_or_default()
+            .iter()
+            .map(|tool| text(tool, &["name"]))
+            .collect();
+        assert!(
+            names.contains(&"look") && names.contains(&"take_exit"),
+            "{names:?}"
+        );
+        // A result of the handshake's revisions has none of the later one's own members.
+        assert_eq!(at(&listed, &["result", "resultType"]), None);
+
+        let unknown = client.ask(r#"{"jsonrpc":"2.0","id":3,"method":"resources/list"}"#)?;
+        assert_eq!(
+            at(&unknown, &["error", "code"]),
+            Some(&Value::Number(-32601.0))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_client_of_the_newer_revision_is_served_with_no_handshake() -> Result<(), String> {
+        let client = Client::of(closed_port().map_err(|error| error.to_string())?);
+        let meta = format!(
+            r#""_meta":{{"{VERSION_KEY}":"{MODERN}","io.modelcontextprotocol/clientCapabilities":{{}}}}"#
+        );
+        let found = client.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{{{meta}}}}}"#
+        ))?;
+        assert_eq!(text(&found, &["result", "resultType"]), "complete");
+        assert_eq!(
+            at(&found, &["result", "supportedVersions"]).map(Value::to_string),
+            Some(format!(r#"["{MODERN}"]"#))
+        );
+        assert!(at(&found, &["result", "capabilities", "tools"]).is_some());
+        let info = "io.modelcontextprotocol/serverInfo";
+        assert_eq!(
+            text(&found, &["result", "_meta", info, "name"]),
+            "b3313-bridge"
+        );
+
+        let listed = client.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{meta}}}}}"#
+        ))?;
+        assert_eq!(text(&listed, &["result", "resultType"]), "complete");
+        assert_eq!(text(&listed, &["result", "cacheScope"]), "public");
+        assert!(at(&listed, &["result", "ttlMs"]).is_some());
+
+        // A revision the server does not speak is refused with the one it does.
+        let other = meta.replace(MODERN, "2027-01-01");
+        let refused = client.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{{other}}}}}"#
+        ))?;
+        assert_eq!(
+            at(&refused, &["error", "code"]),
+            Some(&Value::Number(-32022.0))
+        );
+        assert_eq!(
+            at(&refused, &["error", "data", "supported"]).map(Value::to_string),
+            Some(format!(r#"["{MODERN}"]"#))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_no_request_is_refused_without_ending_the_server() -> Result<(), String> {
+        let client = Client::of(closed_port().map_err(|error| error.to_string())?);
+        let broken = client.ask("{not json")?;
+        assert_eq!(
+            at(&broken, &["error", "code"]),
+            Some(&Value::Number(-32700.0))
+        );
+        assert_eq!(broken.get("id"), Some(&Value::Null));
+        let batch = client.ask(r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#)?;
+        assert_eq!(
+            at(&batch, &["error", "code"]),
+            Some(&Value::Number(-32600.0))
+        );
+        let call = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fly"}}"#;
+        let unknown = client.ask(call)?;
+        assert_eq!(
+            at(&unknown, &["error", "code"]),
+            Some(&Value::Number(-32602.0))
+        );
+        assert!(text(&unknown, &["error", "message"]).contains("look"));
+        // With no game to play, a tool says so as its result, for the model to act on.
+        let look = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"look"}}"#;
+        let nobody = client.ask(look)?;
+        assert_eq!(
+            at(&nobody, &["result", "isError"]),
+            Some(&Value::Bool(true))
+        );
+        assert!(
+            said(&nobody).contains("No game is listening"),
+            "{}",
+            said(&nobody)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_asks_the_game_and_answers_in_words_with_the_news() -> Result<(), String> {
+        let (port, _asked) = bridge(|request| {
+            let mut told = usual(request).unwrap_or_default();
+            if text(request, &["type"]) == "look" {
+                // Someone speaks while the model is not asking: told with the next result.
+                let line = r#"{"type":"chat","from":"Luigi","text":"over here"}"#;
+                told.insert(0, (false, line.to_owned()));
+            }
+            told
+        })
+        .map_err(|error| error.to_string())?;
+        let client = Client::of(port);
+        let look = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"look","arguments":{}}}"#;
+        let answer = client.ask(look)?;
+        assert_eq!(
+            at(&answer, &["result", "isError"]),
+            Some(&Value::Bool(false))
+        );
+        let words = said(&answer);
+        assert!(
+            words.starts_with("You play Bot 1 (player 3) in B3313."),
+            "{words}"
+        );
+        assert!(
+            words.contains("Now: level 6 area 1, Mario at [0, 0, 0]"),
+            "{words}"
+        );
+        assert!(
+            words.contains("25 (warp) -> level 9 area 1, at [0, 300, 1000]"),
+            "{words}"
+        );
+        assert!(
+            words.contains("Since your last call:\n  Luigi said: over here"),
+            "{words}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_that_sends_mario_waits_for_him_and_says_what_the_bridge_refuses() -> Result<(), String>
+    {
+        let (port, _asked) = bridge(|request| match text(request, &["type"]) {
+            "exit" if at(request, &["node"]) == Some(&Value::Number(25.0)) => vec![
+                (
+                    true,
+                    r#"{"type":"ok","doing":"Leaving by an exit to 9-1."}"#.to_owned(),
+                ),
+                (
+                    true,
+                    r#"{"type":"done","ok":true,"words":"At 9-1."}"#.to_owned(),
+                ),
+            ],
+            "exit" => vec![(
+                true,
+                r#"{"type":"error","error":"Area 1 of level 6 has no exit 7; it has 25."}"#
+                    .to_owned(),
+            )],
+            _ => usual(request).unwrap_or_default(),
+        })
+        .map_err(|error| error.to_string())?;
+        let client = Client::of(port);
+        let take = |node: u8| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{node},"method":"tools/call","params":{{"name":"take_exit","arguments":{{"node":{node}}}}}}}"#
+            )
+        };
+        let arrived = client.ask(&take(25))?;
+        assert_eq!(
+            at(&arrived, &["result", "isError"]),
+            Some(&Value::Bool(false))
+        );
+        // How it went, where Mario is now, and the exits of where he came out.
+        assert!(
+            said(&arrived).starts_with("At 9-1.\nNow: level 6 area 1"),
+            "{}",
+            said(&arrived)
+        );
+        assert!(said(&arrived).contains("Exits of this area"));
+
+        let refused = client.ask(&take(7))?;
+        assert_eq!(
+            at(&refused, &["result", "isError"]),
+            Some(&Value::Bool(true))
+        );
+        assert!(said(&refused).starts_with("Area 1 of level 6 has no exit 7; it has 25."));
+        Ok(())
+    }
+
+    #[test]
+    fn a_picture_too_large_for_a_client_is_asked_for_again_with_fewer_colors() -> Result<(), String>
+    {
+        // A busy picture, large at the game's five bits of each color and small at fewer.
+        let (port, asked) = bridge(|request| match text(request, &["type"]) {
+            "picture" => {
+                let is_full = at(request, &["bits"]) == Some(&Value::Number(5.0));
+                let data = if is_full {
+                    "A".repeat(70_000)
+                } else {
+                    "small".to_owned()
+                };
+                let told = format!(r#"{{"type":"picture","format":"png","data":"{data}"}}"#);
+                vec![(true, told)]
+            }
+            _ => usual(request).unwrap_or_default(),
+        })
+        .map_err(|error| error.to_string())?;
+        let client = Client::of(port);
+        let shot =
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"screenshot"}}"#;
+        let answer = client.ask(shot)?;
+        let content = at(&answer, &["result", "content"]).and_then(Value::as_array);
+        let image = content
+            .unwrap_or_default()
+            .iter()
+            .find(|part| text(part, &["type"]) == "image")
+            .ok_or("no picture in the result")?;
+        assert_eq!(text(image, &["data"]), "small");
+        assert_eq!(text(image, &["mimeType"]), "image/png");
+        assert!(said(&answer).contains("Now: level 6 area 1"));
+        let bits: Vec<Option<f64>> = asked
+            .try_iter()
+            .filter(|request| text(request, &["type"]) == "picture")
+            .map(|request| at(&request, &["bits"]).and_then(Value::as_f64))
+            .collect();
+        assert_eq!(
+            bits,
+            [Some(5.0), Some(4.0)],
+            "and no coarser than it had to be"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_call_the_client_withdraws_is_not_answered_and_mario_is_stopped() -> Result<(), String> {
+        // A warp the game never finishes.
+        let (port, asked) = bridge(|request| match text(request, &["type"]) {
+            "warp" => vec![(
+                true,
+                r#"{"type":"ok","doing":"Warping to level 9."}"#.to_owned(),
+            )],
+            "stop" => vec![(true, r#"{"type":"ok"}"#.to_owned())],
+            _ => usual(request).unwrap_or_default(),
+        })
+        .map_err(|error| error.to_string())?;
+        let client = Client::of(port);
+        client.send(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"warp","arguments":{"level":9}}}"#);
+        // Until the bridge has the warp, the call is under way.
+        let within = Duration::from_secs(10);
+        let warp = std::iter::from_fn(|| asked.recv_timeout(within).ok())
+            .find(|request| text(request, &["type"]) == "warp");
+        assert!(warp.is_some());
+        // Meanwhile a ping is answered, and a request waits its turn.
+        let pong = client.ask(r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#)?;
+        assert_eq!(pong.get("id").and_then(Value::as_str), Some("p"));
+        client.send(r#"{"jsonrpc":"2.0","id":8,"method":"tools/list"}"#);
+        client.send(
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#,
+        );
+        // The next answer is the list's: the withdrawn call has none.
+        let next = client
+            .next(within)
+            .ok_or("no answer after the withdrawal")?;
+        assert_eq!(next.get("id"), Some(&Value::Number(8.0)));
+        let stop = std::iter::from_fn(|| asked.recv_timeout(within).ok())
+            .find(|request| text(request, &["type"]) == "stop");
+        assert!(stop.is_some(), "Mario is not left on his way for nobody");
+        Ok(())
+    }
+}

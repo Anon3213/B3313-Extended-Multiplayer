@@ -1,6 +1,7 @@
 //! The game's own state, outside the mailbox: Mario, the camera, the level and its areas with
-//! their warps, and the variables a warp is started with. For bots (`bots`) and the bridge's
-//! travel (`travel`), which see and move the local Mario.
+//! their warps, the objects it runs, its floors, its picture, and the variables a warp is
+//! started with. For bots (`bots`) and the bridge's travel (`travel`), which see and move the
+//! local Mario, and the minimap, which draws the floors.
 //!
 //! Every place here is the game's own, kept where vanilla Super Mario 64 keeps it, and the same
 //! in every version of B3313 this program plays: the test scripts read and write them in all
@@ -19,11 +20,20 @@ const MARIO_POS: usize = 0x3C;
 const MARIO_POS_ADDRESS: u32 = MARIO_STATE + 0x3C;
 const MARIO_VEL: usize = 0x48;
 const MARIO_FORWARD_VEL: usize = 0x54;
+/// The surface he stands on or is over, a pointer, and its height where he is.
+const MARIO_FLOOR: usize = 0x68;
+const MARIO_FLOOR_HEIGHT: usize = 0x70;
 const MARIO_AREA: usize = 0x90;
 const MARIO_COINS: usize = 0xA8;
 const MARIO_STARS: usize = 0xAA;
+/// The word that holds his keys, his lives and his health, in that order.
+const MARIO_KEYS_WORD: u32 = MARIO_STATE + 0xAC;
 const MARIO_LIVES: usize = 0xAD;
 const MARIO_HEALTH: usize = 0xAE;
+/// A full power meter: eight wedges of 0x100, and the part of one the game starts him with.
+pub const FULL_HEALTH: i16 = 0x880;
+/// `gMarioObject`, a pointer to the object that is the local Mario.
+const MARIO_OBJECT_POINTER: u32 = 0x8036_1158;
 /// `struct Camera`: its `yaw` is the half-word after two bytes of modes. It is the angle from
 /// what the camera looks at to the camera, which the game turns the stick by.
 const AREA_CAMERA: u32 = 0x24;
@@ -41,6 +51,12 @@ const AREA_SIZE: u32 = 0x3C;
 /// In `struct Area`: the scene, which only an area the level has has, and the warp nodes.
 const AREA_SCENE: u32 = 0x04;
 const AREA_WARP_NODES: u32 = 0x14;
+/// In `struct Area`: its instant warps, four of `{u8 id, area; s16 displacement[3]}`, one for
+/// each of the surface types from `SURFACE_INSTANT_WARP_1B` on, or no address.
+const AREA_INSTANT_WARPS: u32 = 0x1C;
+const INSTANT_WARP_SIZE: usize = 8;
+const INSTANT_WARPS: usize = 4;
+const FIRST_INSTANT_WARP_SURFACE: i16 = 0x1B;
 /// In `struct Area`: the objects the level places in it (`objectSpawnInfos`), a list.
 const AREA_PLACED_OBJECTS: u32 = 0x20;
 /// `struct SpawnInfo`, one placed object: its behavior parameters, whose second byte names
@@ -66,10 +82,60 @@ const WARP_NODES_MOST: usize = 64;
 /// An object's `oPosX`, `oPosY` and `oPosZ`, and its `activeFlags`, of which bit 0 is in use.
 const OBJECT_POS: u32 = 0xA0;
 const OBJECT_ACTIVE_FLAGS_WORD: u32 = 0x74;
+/// An object's `oFaceAngleYaw`, an angle kept in a word; its `oInteractType`, what Mario can
+/// do with it; its `oBehParams`; and its behavior, the script's address in RAM.
+const OBJECT_FACE_YAW: u32 = 0xD4;
+const OBJECT_INTERACTION: u32 = 0x130;
+const OBJECT_PARAMETERS: u32 = 0x188;
+const OBJECT_BEHAVIOR: u32 = 0x20C;
 /// The object pool, where every object the game runs lives.
 const OBJECT_POOL: u32 = 0x8033_D488;
 const OBJECT_SIZE: u32 = 0x260;
 const OBJECT_POOL_SLOTS: u32 = 240;
+/// `sSegmentTable`, where each segment is loaded, as an address without its top bit; the
+/// segment of the game's behavior scripts; and more than the scripts in it take.
+const SEGMENT_TABLE: u32 = 0x8033_B400;
+const BEHAVIOR_SEGMENT: u32 = 0x13;
+const BEHAVIOR_SEGMENT_SIZE: u32 = 0x0001_0000;
+/// `oInteractType`'s bits (`interaction.h`): what touching an object does.
+const INTERACT_GRABBABLE: u32 = 1 << 1;
+const INTERACT_DOOR: u32 = 1 << 2;
+const INTERACT_COIN: u32 = 1 << 4;
+const INTERACT_CAP: u32 = 1 << 5;
+const INTERACT_POLE: u32 = 1 << 6;
+const INTERACT_BREAKABLE: u32 = 1 << 9;
+const INTERACT_WARP_DOOR: u32 = 1 << 11;
+const INTERACT_STAR_OR_KEY: u32 = 1 << 12;
+const INTERACT_WARP: u32 = 1 << 13;
+const INTERACT_CANNON_BASE: u32 = 1 << 14;
+const INTERACT_TEXT: u32 = 1 << 23;
+const INTERACT_BBH_ENTRANCE: u32 = 1 << 27;
+/// Those that hurt Mario, push him or are fought: damage, a Koopa, strong wind, an enemy
+/// bounced on, a bully, a flame, Mr. Blizzard, one hit from below, a tornado, a whirlpool, a
+/// clam or Bubba, a Snufit's bullet and a shock.
+const INTERACT_HAZARDS: u32 = 1 << 3
+    | 1 << 7
+    | 1 << 10
+    | 1 << 15
+    | 1 << 17
+    | 1 << 18
+    | 1 << 20
+    | 1 << 21
+    | 1 << 22
+    | 1 << 24
+    | 1 << 25
+    | 1 << 26
+    | 1 << 28
+    | 1 << 29;
+/// `sRenderedFramebuffer`, which of the game's three framebuffers it last finished drawing, a
+/// u16 in the upper half of its word; and `gPhysicalFramebuffers`, where each is, as an
+/// address without its top bit.
+const RENDERED_FRAMEBUFFER_WORD: u32 = 0x8032_D5D8;
+const FRAMEBUFFER_POINTERS: u32 = 0x8033_B050;
+const FRAMEBUFFERS: u32 = 3;
+/// The game's picture: 320 by 240 pixels of 16 bits, five each of red, green and blue.
+pub const FRAME_WIDTH: usize = 320;
+pub const FRAME_HEIGHT: usize = 240;
 /// `sWarpDest`: `{u8 type, levelNum, areaIdx, nodeId; u32 arg}`.
 const WARP_DEST: u32 = 0x8033_B248;
 const WARP_TYPE_NOT_WARPING: u8 = 0;
@@ -85,9 +151,11 @@ const PLAY_MODE_CHANGE_LEVEL: u16 = 4;
 const PLAY_MODE_PAUSED: u16 = 2;
 /// The node a painting enters a course by, which most of B3313's areas have.
 pub const PAINTING_ENTRY_NODE: u8 = 0x0A;
-/// Mario's action flags: in the air, and in water.
+/// Mario's action flags: in the air, and in water; and the bits that say which group of
+/// actions his is in.
 const ACTION_AIR: u32 = 0x0000_0800;
 const ACTION_SWIMMING: u32 = 0x0000_2000;
+const ACTION_GROUP_MASK: u32 = 0x0000_01C0;
 /// `sSurfacePool`, a pointer to the surfaces the game collides with, and `gNumStaticSurfaces`,
 /// how many of them, from the first, are the loaded area's own: the rest are objects', made
 /// again each frame. B3313 keeps the pool in the expansion pak's half of RAM.
@@ -137,6 +205,8 @@ impl SurfaceOrder {
         Surface {
             corners: [corner(0), corner(1), corner(2)],
             normal_y: float(surface, self.normal_at() + 4),
+            // The type is the half-word a surface begins with, in either order.
+            kind: half(surface, 0),
         }
     }
 
@@ -177,6 +247,41 @@ pub struct Mario {
     /// The camera's angle, as the game turns the stick by: from what it looks at to itself.
     /// None while the game has no camera to tell of.
     pub camera_yaw: Option<i16>,
+    /// The floor he stands on or is over; None while the game has found none.
+    pub floor: Option<Floor>,
+}
+
+/// The floor under Mario.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Floor {
+    /// Its height where he is.
+    pub height: f32,
+    /// Its surface type, as `surface_terrains.h` numbers them: 0 is plain ground.
+    pub surface: i16,
+}
+
+impl Floor {
+    /// What the floor does to Mario, in a word or two, for the kinds a bot must know of.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self.surface {
+            0x01 => "lava",
+            0x0A => "death plane",
+            0x1B..=0x1E => "instant warp",
+            0x21..=0x27 | 0x2D => "quicksand",
+            0x2F | 0x32 | 0xFD => "warp",
+            0x38 => "wind over a pit",
+            0x13 | 0x14 | 0x2A | 0x2E | 0x35 | 0x36 => "slippery",
+            _ => "ground",
+        }
+    }
+
+    /// Whether Mario dies for being over it: a death plane kills him well above it, and
+    /// lethal quicksand as he lands.
+    #[must_use]
+    pub const fn is_deadly(&self) -> bool {
+        matches!(self.surface, 0x0A | 0x23 | 0x2D | 0x38)
+    }
 }
 
 impl Mario {
@@ -188,6 +293,22 @@ impl Mario {
     #[must_use]
     pub const fn is_swimming(&self) -> bool {
         self.action & ACTION_SWIMMING != 0
+    }
+
+    /// Which of the game's groups of actions his is in, by the name `sm64.h` gives the group:
+    /// what he is doing, roughly, without the few hundred actions' own names. A cutscene is
+    /// any action the game plays out by itself: reading a sign, a door opening, dying.
+    #[must_use]
+    pub const fn group(&self) -> &'static str {
+        match self.action & ACTION_GROUP_MASK {
+            0x000 => "stationary",
+            0x040 => "moving",
+            0x080 => "airborne",
+            0x0C0 => "submerged",
+            0x100 => "cutscene",
+            0x140 => "automatic",
+            _ => "object",
+        }
     }
 }
 
@@ -217,13 +338,209 @@ pub struct Surface {
     pub corners: [[f32; 3]; 3],
     /// How much it faces up: 1 for a level floor, about 0 for a wall, below 0 for a ceiling.
     pub normal_y: f32,
+    /// Its surface type, as `surface_terrains.h` numbers them: 0 is plain ground.
+    pub kind: i16,
 }
 
-/// One area of the level loaded now, and its warp nodes.
+/// A surface that faces up more than this is a floor, as the game itself sorts them.
+const FLOOR_NORMAL: f32 = 0.01;
+/// How far above a point a floor may be and still be the floor under it, as in the game's own
+/// search for one.
+const FLOOR_REACH_ABOVE: f32 = 78.0;
+
+/// The floor under `point` among `surfaces`, an area's own: the highest that is not above
+/// it. None over nothing at all, where the game would have Mario die. The floors that objects
+/// carry, as a lift does, are not among an area's own.
+#[must_use]
+pub fn floor_under(surfaces: &[Surface], point: [f32; 3]) -> Option<Floor> {
+    let [x, y, z] = point;
+    surfaces
+        .iter()
+        .filter(|surface| surface.normal_y > FLOOR_NORMAL)
+        .filter_map(|surface| {
+            Some(Floor {
+                height: height_at(surface, x, z)?,
+                surface: surface.kind,
+            })
+        })
+        .filter(|floor| floor.height <= y + FLOOR_REACH_ABOVE)
+        .max_by(|one, other| one.height.total_cmp(&other.height))
+}
+
+/// The floor under `point` that Mario can be put over and live: none over nothing, and none
+/// over a floor that kills.
+#[must_use]
+pub fn safe_floor_under(surfaces: &[Surface], point: [f32; 3]) -> Option<Floor> {
+    floor_under(surfaces, point).filter(|floor| !floor.is_deadly())
+}
+
+/// How far in front of something Mario is put to be beside it, and how far above its own
+/// place a floor may be and still be the one it is on.
+const BESIDE: f32 = 200.0;
+const BESIDE_REACH: f32 = 100.0;
+
+/// Where Mario can stand beside something at `at` that faces `facing`: on the floor in front
+/// of it, or else behind it, or else on its very spot, the first of those that has a floor
+/// he can live on. Something that faces no way, as the place he arrives by a warp, has only
+/// its spot. None if there is no such floor at all.
+#[must_use]
+pub fn standing_place(surfaces: &[Surface], at: [f32; 3], facing: Option<i16>) -> Option<[f32; 3]> {
+    let beside = |sign: f32| {
+        let angle = f32::from(facing?) * std::f32::consts::TAU / 65536.0;
+        let ahead = sign * BESIDE;
+        Some([
+            at[0] + ahead * angle.sin(),
+            at[1],
+            at[2] + ahead * angle.cos(),
+        ])
+    };
+    [beside(1.0), beside(-1.0), Some(at)]
+        .into_iter()
+        .flatten()
+        .find_map(|[x, y, z]| {
+            let floor = safe_floor_under(surfaces, [x, y + BESIDE_REACH, z])?;
+            Some([x, floor.height, z])
+        })
+}
+
+/// The height of `surface` at `x` and `z`, if they are over it, seen from above: its corners'
+/// heights, weighed by how near each is.
+fn height_at(surface: &Surface, x: f32, z: f32) -> Option<f32> {
+    let [[x1, y1, z1], [x2, y2, z2], [x3, y3, z3]] = surface.corners;
+    let whole = (z2 - z3) * (x1 - x3) + (x3 - x2) * (z1 - z3);
+    if whole == 0.0 {
+        return None;
+    }
+    let first = ((z2 - z3) * (x - x3) + (x3 - x2) * (z - z3)) / whole;
+    let second = ((z3 - z1) * (x - x3) + (x1 - x3) * (z - z3)) / whole;
+    let third = 1.0 - first - second;
+    (first >= 0.0 && second >= 0.0 && third >= 0.0).then_some(first * y1 + second * y2 + third * y3)
+}
+
+/// A floor that takes Mario to another area of the level the moment he stands on it, with no
+/// warp node: the game moves him by `shift` and changes the area around him.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InstantWarp {
+    pub to_area: u8,
+    pub shift: [i16; 3],
+    /// The middle of its floor, for the area loaded now; None for the other areas, whose
+    /// floors are not loaded, and for a warp the area has no floor for.
+    pub position: Option<[f32; 3]>,
+}
+
+/// One area of the level loaded now, with its warp nodes and its instant warps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Area {
     pub index: u8,
     pub nodes: Vec<WarpNode>,
+    pub instant: Vec<InstantWarp>,
+}
+
+/// What Mario can do with an object, as far as a bot need tell them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThingKind {
+    Door,
+    Warp,
+    Star,
+    Sign,
+    Coin,
+    Pole,
+    Cannon,
+    Cap,
+    Grabbable,
+    Breakable,
+    Hazard,
+    Other,
+}
+
+impl ThingKind {
+    pub const ALL: [Self; 12] = [
+        Self::Door,
+        Self::Warp,
+        Self::Star,
+        Self::Sign,
+        Self::Coin,
+        Self::Pole,
+        Self::Cannon,
+        Self::Cap,
+        Self::Grabbable,
+        Self::Breakable,
+        Self::Hazard,
+        Self::Other,
+    ];
+
+    /// The kind's name, as a bot is told it and asks by it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Door => "door",
+            Self::Warp => "warp",
+            Self::Star => "star",
+            Self::Sign => "sign",
+            Self::Coin => "coin",
+            Self::Pole => "pole",
+            Self::Cannon => "cannon",
+            Self::Cap => "cap",
+            Self::Grabbable => "grabbable",
+            Self::Breakable => "breakable",
+            Self::Hazard => "hazard",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// One object the game runs now, in the area loaded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thing {
+    /// Its place in the object pool, which names it for as long as it lives.
+    pub slot: u8,
+    /// Its behavior, the same for every object of its kind: the script's address in the
+    /// behaviors' segment, as `0x13000AFC`, or in RAM for one B3313 keeps outside it.
+    pub behavior: u32,
+    /// What Mario can do with it (`oInteractType`).
+    pub interaction: u32,
+    pub position: [f32; 3],
+    /// The way it faces, in the game's angle units.
+    pub yaw: i16,
+    /// Its behavior parameters, whose second byte names the warp node a door or a warp
+    /// leaves by.
+    pub parameters: u32,
+}
+
+impl Thing {
+    /// What it is to Mario. An object may be more than one thing; the first of these it is
+    /// counts, the ways out before the rest.
+    #[must_use]
+    pub fn kind(&self) -> ThingKind {
+        const KINDS: [(u32, ThingKind); 11] = [
+            (INTERACT_WARP_DOOR | INTERACT_DOOR, ThingKind::Door),
+            (INTERACT_WARP | INTERACT_BBH_ENTRANCE, ThingKind::Warp),
+            (INTERACT_STAR_OR_KEY, ThingKind::Star),
+            (INTERACT_TEXT, ThingKind::Sign),
+            (INTERACT_COIN, ThingKind::Coin),
+            (INTERACT_POLE, ThingKind::Pole),
+            (INTERACT_CANNON_BASE, ThingKind::Cannon),
+            (INTERACT_CAP, ThingKind::Cap),
+            (INTERACT_GRABBABLE, ThingKind::Grabbable),
+            (INTERACT_BREAKABLE, ThingKind::Breakable),
+            (INTERACT_HAZARDS, ThingKind::Hazard),
+        ];
+        KINDS
+            .iter()
+            .find(|(bits, _)| self.interaction & bits != 0)
+            .map_or(ThingKind::Other, |(_, kind)| *kind)
+    }
+
+    /// The warp node Mario leaves by when he goes through it or into it, if it takes him
+    /// anywhere: the game reads it from the object as he does (`level_trigger_warp`).
+    #[must_use]
+    pub const fn exit_node(&self) -> Option<u8> {
+        if self.interaction & (INTERACT_WARP_DOOR | INTERACT_WARP | INTERACT_BBH_ENTRANCE) == 0 {
+            return None;
+        }
+        let [_, node, ..] = self.parameters.to_be_bytes();
+        Some(node)
+    }
 }
 
 /// `value` as an address into RAM that a word may be read at, or None.
@@ -298,6 +615,17 @@ pub fn mario<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Mario> {
         Some(area) => camera_yaw(ram, area)?,
         None => None,
     };
+    let floor = match ram_pointer(word(&state, MARIO_FLOOR)) {
+        // A surface's type is the half-word it begins with, in either order a version keeps.
+        Some(surface) => {
+            let [high, low, ..] = ram.read_u32(surface)?.to_be_bytes();
+            Some(Floor {
+                height: float(&state, MARIO_FLOOR_HEIGHT),
+                surface: i16::from_be_bytes([high, low]),
+            })
+        }
+        None => None,
+    };
     Ok(Mario {
         position: vector(MARIO_POS),
         velocity: vector(MARIO_VEL),
@@ -311,7 +639,20 @@ pub fn mario<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Mario> {
             .get(MARIO_LIVES)
             .map_or(0, |&lives| i8::from_be_bytes([lives])),
         camera_yaw,
+        floor,
     })
+}
+
+/// Fills the local Mario's power meter, and gives him `lives` lives if a number is given. One
+/// already dying goes on dying: the game has left his health behind by then.
+///
+/// # Errors
+/// Fails if the game's memory cannot be read or written.
+pub fn heal<M: ProcessMemory>(ram: &N64Ram<'_, M>, lives: Option<i8>) -> io::Result<()> {
+    let [keys, had, ..] = ram.read_u32(MARIO_KEYS_WORD)?.to_be_bytes();
+    let [lives] = lives.map_or([had], i8::to_be_bytes);
+    let [high, low] = FULL_HEALTH.to_be_bytes();
+    ram.write(MARIO_KEYS_WORD, &[keys, lives, high, low])
 }
 
 fn camera_yaw<M: ProcessMemory>(ram: &N64Ram<'_, M>, area: u32) -> io::Result<Option<i16>> {
@@ -329,6 +670,41 @@ fn camera_yaw<M: ProcessMemory>(ram: &N64Ram<'_, M>, area: u32) -> io::Result<Op
 /// # Errors
 /// Fails if the game's memory cannot be read.
 pub fn static_surfaces<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Option<Vec<Surface>>> {
+    Ok(surface_records(ram)?.map(|(order, pool)| {
+        let records = pool.as_chunks::<SURFACE_SIZE>().0;
+        records.iter().map(|surface| order.read(surface)).collect()
+    }))
+}
+
+/// The middle of the loaded area's floors of each instant warp's surface type, for those it
+/// has floors of.
+fn instant_warp_floors<M: ProcessMemory>(
+    ram: &N64Ram<'_, M>,
+) -> io::Result<[Option<[f32; 3]>; INSTANT_WARPS]> {
+    let mut sums = [([0.0_f32; 3], 0.0_f32); INSTANT_WARPS];
+    if let Some((order, pool)) = surface_records(ram)? {
+        for record in pool.as_chunks::<SURFACE_SIZE>().0 {
+            let past_first = i32::from(half(record, 0)) - i32::from(FIRST_INSTANT_WARP_SURFACE);
+            let index = usize::try_from(past_first).ok();
+            let Some((sum, corners)) = index.and_then(|index| sums.get_mut(index)) else {
+                continue;
+            };
+            for corner in order.read(record).corners {
+                for (total, value) in sum.iter_mut().zip(corner) {
+                    *total += value;
+                }
+                *corners += 1.0;
+            }
+        }
+    }
+    Ok(sums.map(|(sum, corners)| (corners > 0.0).then(|| sum.map(|total| total / corners))))
+}
+
+/// The loaded area's own surfaces as the game keeps them, and the order they are in. None as
+/// `static_surfaces` says.
+fn surface_records<M: ProcessMemory>(
+    ram: &N64Ram<'_, M>,
+) -> io::Result<Option<(SurfaceOrder, Vec<u8>)>> {
     let count = ram.read_u32(STATIC_SURFACES)?;
     let Some(pool) = ram_pointer(ram.read_u32(SURFACE_POOL_POINTER)?) else {
         return Ok(None);
@@ -345,9 +721,8 @@ pub fn static_surfaces<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Opti
     };
     let mut pool_bytes = vec![0; bytes];
     ram.read(pool, &mut pool_bytes)?;
-    let records = pool_bytes.as_chunks::<SURFACE_SIZE>().0;
-    Ok(SurfaceOrder::of(records)
-        .map(|order| records.iter().map(|surface| order.read(surface)).collect()))
+    let order = SurfaceOrder::of(pool_bytes.as_chunks::<SURFACE_SIZE>().0);
+    Ok(order.map(|order| (order, pool_bytes)))
 }
 
 /// Whether `object` is an object of the pool that is in use.
@@ -387,9 +762,136 @@ pub fn areas<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Vec<Area>> {
         let placed = placed_arrivals(ram, ram.read_u32(area + AREA_PLACED_OBJECTS)?, &behaviors)?;
         let first = ram.read_u32(area + AREA_WARP_NODES)?;
         let nodes = warp_nodes(ram, first, area == current, &placed)?;
-        areas.push(Area { index, nodes });
+        let instant = instant_warps(
+            ram,
+            ram.read_u32(area + AREA_INSTANT_WARPS)?,
+            area == current,
+        )?;
+        areas.push(Area {
+            index,
+            nodes,
+            instant,
+        });
     }
     Ok(areas)
+}
+
+/// An area's instant warps, from the four at `first`: those the level set, which have an id.
+/// The loaded area's are placed at their floors, which are read only if it has any.
+fn instant_warps<M: ProcessMemory>(
+    ram: &N64Ram<'_, M>,
+    first: u32,
+    is_loaded: bool,
+) -> io::Result<Vec<InstantWarp>> {
+    let Some(first) = ram_pointer(first) else {
+        return Ok(Vec::new());
+    };
+    let mut records = [0; INSTANT_WARP_SIZE * INSTANT_WARPS];
+    ram.read(first, &mut records)?;
+    let records = records.as_chunks::<INSTANT_WARP_SIZE>().0;
+    let is_set = |record: &[u8; INSTANT_WARP_SIZE]| record.first().is_some_and(|&id| id != 0);
+    let floors = if is_loaded && records.iter().any(is_set) {
+        instant_warp_floors(ram)?
+    } else {
+        [None; INSTANT_WARPS]
+    };
+    Ok(records
+        .iter()
+        .zip(floors)
+        .filter(|(record, _)| is_set(record))
+        .map(|(record, position)| InstantWarp {
+            to_area: record.get(1).copied().unwrap_or_default(),
+            shift: [half(record, 2), half(record, 4), half(record, 6)],
+            position,
+        })
+        .collect())
+}
+
+/// Every object the game runs now but the players themselves: the local Mario and the other
+/// players' Marios, which the multiplayer code draws, are left out.
+///
+/// # Errors
+/// Fails if the game's memory cannot be read.
+pub fn things<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Vec<Thing>> {
+    let mario = ram.read_u32(MARIO_OBJECT_POINTER)?;
+    // The behaviors' segment is where the table says, as an address without its top bit.
+    let segment = ram.read_u32(SEGMENT_TABLE + 4 * BEHAVIOR_SEGMENT)? | 0x8000_0000;
+    let mut pool = vec![0; usize::try_from(OBJECT_POOL_SLOTS * OBJECT_SIZE).unwrap_or_default()];
+    ram.read(OBJECT_POOL, &mut pool)?;
+    let mut things = Vec::new();
+    for slot in 0..OBJECT_POOL_SLOTS {
+        let address = OBJECT_POOL + slot * OBJECT_SIZE;
+        let field =
+            |offset: u32| usize::try_from(slot * OBJECT_SIZE + offset).unwrap_or(usize::MAX);
+        let behavior = word(&pool, field(OBJECT_BEHAVIOR));
+        let is_in_use = word(&pool, field(OBJECT_ACTIVE_FLAGS_WORD)) & 0x0001_0000 != 0;
+        let is_player = address == mario
+            || (crate::layout::CODE_ADDR..crate::layout::CODE_END).contains(&behavior);
+        if !is_in_use || is_player {
+            continue;
+        }
+        let position = field(OBJECT_POS);
+        // The angle is an s16 kept in a word: its lower half.
+        let [.., yaw_high, yaw_low] = word(&pool, field(OBJECT_FACE_YAW)).to_be_bytes();
+        things.push(Thing {
+            slot: u8::try_from(slot).unwrap_or(u8::MAX),
+            behavior: match behavior.checked_sub(segment) {
+                Some(offset) if offset < BEHAVIOR_SEGMENT_SIZE => BEHAVIOR_SEGMENT << 24 | offset,
+                _ => behavior,
+            },
+            interaction: word(&pool, field(OBJECT_INTERACTION)),
+            position: [
+                float(&pool, position),
+                float(&pool, position + 4),
+                float(&pool, position + 8),
+            ],
+            yaw: i16::from_be_bytes([yaw_high, yaw_low]),
+            parameters: word(&pool, field(OBJECT_PARAMETERS)),
+        });
+    }
+    Ok(things)
+}
+
+/// The picture the game last finished drawing, as its pixels' red, green and blue from the
+/// top left, `FRAME_WIDTH` by `FRAME_HEIGHT`. None if the game names no framebuffer, or the
+/// one it names is all black: an emulator whose renderer draws only on the graphics card
+/// leaves the game's own framebuffers empty.
+///
+/// # Errors
+/// Fails if the game's memory cannot be read.
+pub fn frame<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Option<Vec<u8>>> {
+    let [high, low, ..] = ram.read_u32(RENDERED_FRAMEBUFFER_WORD)?.to_be_bytes();
+    let index = u32::from(u16::from_be_bytes([high, low]));
+    if index >= FRAMEBUFFERS {
+        return Ok(None);
+    }
+    let mut pixels = vec![0; FRAME_WIDTH * FRAME_HEIGHT * 2];
+    let buffer = ram.read_u32(FRAMEBUFFER_POINTERS + 4 * index)? | 0x8000_0000;
+    let size = u64::try_from(pixels.len()).unwrap_or(u64::MAX);
+    let ram_end = u64::from(0x8000_0000_u32) + u64::from(crate::ram::RAM_SIZE);
+    if ram_pointer(buffer).is_none() || u64::from(buffer) + size > ram_end {
+        return Ok(None);
+    }
+    ram.read(buffer, &mut pixels)?;
+    if pixels.iter().all(|&byte| byte == 0) {
+        return Ok(None);
+    }
+    // Five bits of each color, spread over eight by repeating their top three below them.
+    let full = |five: u16| {
+        let five = u8::try_from(five & 0x1F).unwrap_or_default();
+        five << 3 | five >> 2
+    };
+    Ok(Some(
+        pixels
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|pixel| {
+                let pixel = u16::from_be_bytes(*pixel);
+                [full(pixel >> 11), full(pixel >> 6), full(pixel >> 1)]
+            })
+            .collect(),
+    ))
 }
 
 /// The warp nodes an area's placed objects, from `first`, are for: the second byte of the
@@ -511,12 +1013,14 @@ pub fn teleport<M: ProcessMemory>(ram: &N64Ram<'_, M>, position: [f32; 3]) -> io
 #[cfg(test)]
 mod tests {
     use super::{
-        AREA_PLACED_OBJECTS, AREA_SCENE, AREA_SIZE, AREA_WARP_NODES, AREA_WORD, AREAS_POINTER,
-        ARRIVAL_BEHAVIORS, CURRENT_AREA_POINTER, LEVEL_TO_START_WORD, LEVEL_WORD, MARIO_STATE,
-        OBJECT_ACTIVE_FLAGS_WORD, OBJECT_POOL, OBJECT_POS, OBJECT_SIZE, PLACED_BEHAVIOR,
-        PLACED_NEXT, PLACED_PARAMETERS, PLAY_MODE_WORD, STATIC_SURFACES, SURFACE_POOL_POINTER,
-        Surface, SurfaceOrder, WARP_DEST, areas, mario, place, start_level, static_surfaces,
-        teleport, warp,
+        AREA_INSTANT_WARPS, AREA_PLACED_OBJECTS, AREA_SCENE, AREA_SIZE, AREA_WARP_NODES, AREA_WORD,
+        AREAS_POINTER, ARRIVAL_BEHAVIORS, CURRENT_AREA_POINTER, FRAME_HEIGHT, FRAME_WIDTH,
+        FRAMEBUFFER_POINTERS, Floor, InstantWarp, LEVEL_TO_START_WORD, LEVEL_WORD,
+        MARIO_OBJECT_POINTER, MARIO_STATE, OBJECT_ACTIVE_FLAGS_WORD, OBJECT_POOL, OBJECT_POS,
+        OBJECT_SIZE, PLACED_BEHAVIOR, PLACED_NEXT, PLACED_PARAMETERS, PLAY_MODE_WORD,
+        RENDERED_FRAMEBUFFER_WORD, SEGMENT_TABLE, STATIC_SURFACES, SURFACE_POOL_POINTER, Surface,
+        SurfaceOrder, ThingKind, WARP_DEST, areas, floor_under, frame, heal, mario, place,
+        safe_floor_under, standing_place, start_level, static_surfaces, teleport, things, warp,
     };
     use crate::ram::N64Ram;
     use crate::ram::testing::FakeProcess;
@@ -690,7 +1194,10 @@ mod tests {
         let floor = [[-951, -79, 677], [-1023, -79, 595], [-1023, -79, 761]];
         for order in [SurfaceOrder::Vanilla, SurfaceOrder::Regrouped] {
             let mut records = surface_record(order, wall, [0.0, 0.0, 1.0]);
-            records.extend(surface_record(order, floor, [0.0, 1.0, 0.0]));
+            let mut death_plane = surface_record(order, floor, [0.0, 1.0, 0.0]);
+            // Its type, which a surface begins with in either order.
+            death_plane.splice(..2, [0x00, 0x0A]);
+            records.extend(death_plane);
             ram.write(pool, &records)?;
             let surfaces = static_surfaces(&ram)?.unwrap_or_default();
             assert_eq!(surfaces.len(), 2, "{order:?}");
@@ -703,6 +1210,7 @@ mod tests {
                         [-1023.0, -79.0, 761.0]
                     ],
                     normal_y: 1.0,
+                    kind: 0x0A,
                 }),
                 "{order:?}"
             );
@@ -736,6 +1244,253 @@ mod tests {
 
         teleport(&ram, [1.0, 2.0, 3.0])?;
         assert_eq!(super::mario(&ram)?.position, [1.0, 2.0, 3.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn mario_is_told_the_floor_he_is_over_and_healing_fills_his_meter() -> io::Result<()> {
+        let process = FakeProcess::new(BASE, RAM_BYTES);
+        let ram = N64Ram::new(&process, BASE);
+        assert_eq!(mario(&ram)?.floor, None, "no floor found yet");
+        let lava = 0x8066_0030;
+        write(&ram, lava, 0x0001_0000)?;
+        write(&ram, MARIO_STATE + 0x68, lava)?;
+        ram.write(MARIO_STATE + 0x70, &(-31.5_f32).to_be_bytes())?;
+        let floor = mario(&ram)?.floor;
+        assert_eq!(
+            floor,
+            Some(Floor {
+                height: -31.5,
+                surface: 1
+            })
+        );
+        assert_eq!(floor.map(|floor| floor.kind()), Some("lava"));
+
+        // Two keys, three lives and a wedge and a half of health.
+        write(&ram, MARIO_STATE + 0xAC, 0x0203_0180)?;
+        heal(&ram, None)?;
+        assert_eq!(ram.read_u32(MARIO_STATE + 0xAC)?, 0x0203_0880);
+        heal(&ram, Some(9))?;
+        assert_eq!(ram.read_u32(MARIO_STATE + 0xAC)?, 0x0209_0880);
+        Ok(())
+    }
+
+    #[test]
+    fn things_are_the_objects_in_use_but_the_players() -> io::Result<()> {
+        let process = FakeProcess::new(BASE, RAM_BYTES);
+        let ram = N64Ram::new(&process, BASE);
+        // The behaviors' segment is loaded at 0x80400000.
+        write(&ram, SEGMENT_TABLE + 4 * 0x13, 0x0040_0000)?;
+        let object = |slot: u32| OBJECT_POOL + slot * OBJECT_SIZE;
+        let place = |slot: u32, behavior: u32, interaction: u32, parameters: u32| {
+            write(&ram, object(slot) + OBJECT_ACTIVE_FLAGS_WORD, 0x0001_0000)?;
+            write(&ram, object(slot) + 0x20C, behavior)?;
+            write(&ram, object(slot) + 0x130, interaction)?;
+            write(&ram, object(slot) + 0x188, parameters)
+        };
+        // A door that warps, by node 0x11, facing +X, and where it is.
+        place(3, 0x8040_0AFC, 1 << 11, 0x0011_0000)?;
+        write(&ram, object(3) + 0xD4, 0x0000_4000)?;
+        ram.write(
+            object(3) + OBJECT_POS,
+            &[0x42, 0xC8, 0, 0, 0, 0, 0, 0, 0x43, 0x48, 0, 0],
+        )?;
+        // One no longer in use, though all else of it is still there.
+        place(4, 0x8040_0AFC, 1 << 11, 0x0012_0000)?;
+        write(&ram, object(4) + OBJECT_ACTIVE_FLAGS_WORD, 0)?;
+        // The local Mario, and another player's, whose behavior is the multiplayer code's.
+        place(5, 0x8040_2EC0, 0, 0)?;
+        write(&ram, MARIO_OBJECT_POINTER, object(5))?;
+        place(6, crate::layout::CODE_ADDR + 0x100, 0, 0)?;
+        // A painting of B3313's own, whose behavior is outside the segment: a warp by node
+        // 0x19. And a coin whose parameters happen to name a node.
+        place(7, 0x8056_F800, 1 << 13, 0x4219_0100)?;
+        place(8, 0x8040_091C, 1 << 4, 0x0011_0000)?;
+
+        let found = things(&ram)?;
+        let slots: Vec<u8> = found.iter().map(|thing| thing.slot).collect();
+        assert_eq!(slots, [3, 7, 8]);
+        let told: Vec<(u32, ThingKind, Option<u8>)> = found
+            .iter()
+            .map(|thing| (thing.behavior, thing.kind(), thing.exit_node()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (0x1300_0AFC, ThingKind::Door, Some(0x11)),
+                (0x8056_F800, ThingKind::Warp, Some(0x19)),
+                (0x1300_091C, ThingKind::Coin, None),
+            ]
+        );
+        let door = found.first().map(|thing| (thing.position, thing.yaw));
+        assert_eq!(door, Some(([100.0, 0.0, 200.0], 0x4000)));
+        Ok(())
+    }
+
+    #[test]
+    fn the_picture_is_the_framebuffer_the_game_last_finished() -> io::Result<()> {
+        let process = FakeProcess::new(BASE, RAM_BYTES);
+        let ram = N64Ram::new(&process, BASE);
+        let buffers = [0x0038_F800, 0x003B_5000, 0x003D_A800];
+        for (address, buffer) in (FRAMEBUFFER_POINTERS..).step_by(4).zip(buffers) {
+            write(&ram, address, buffer)?;
+        }
+        // Nothing drawn anywhere: an emulator that keeps no picture in the game's memory.
+        assert_eq!(frame(&ram)?, None);
+        // The second was finished last: red, green, blue and a middle gray, five bits each.
+        write(&ram, RENDERED_FRAMEBUFFER_WORD, 0x0001_0000)?;
+        ram.write(
+            0x803B_5000,
+            &[0xF8, 0x01, 0x07, 0xC1, 0x00, 0x3F, 0x84, 0x21],
+        )?;
+        // And another picture in the first, which is not the one to show.
+        ram.write(0x8038_F800, &[0xFF; 8])?;
+        let pixels = frame(&ram)?.unwrap_or_default();
+        assert_eq!(pixels.len(), FRAME_WIDTH * FRAME_HEIGHT * 3);
+        assert_eq!(
+            pixels.get(..12),
+            Some(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 132, 132, 132][..])
+        );
+        // A number that is none of the three is no framebuffer.
+        write(&ram, RENDERED_FRAMEBUFFER_WORD, 0x0003_0000)?;
+        assert_eq!(frame(&ram)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_floor_under_a_point_is_the_highest_not_above_it() {
+        let flat = |y: f32, kind: i16, reach: f32| Surface {
+            corners: [[0.0, y, 0.0], [reach, y, 0.0], [0.0, y, reach]],
+            normal_y: 1.0,
+            kind,
+        };
+        let slope = Surface {
+            corners: [
+                [-100.0, 0.0, 0.0],
+                [-200.0, 100.0, 0.0],
+                [-100.0, 0.0, -100.0],
+            ],
+            normal_y: 0.7,
+            kind: 0x13,
+        };
+        let wall = Surface {
+            corners: [[0.0, 0.0, 0.0], [500.0, 0.0, 0.0], [500.0, 400.0, 0.0]],
+            normal_y: 0.0,
+            kind: 0,
+        };
+        // A room's floor with a storey above it, and a death plane far under a wider place.
+        let surfaces = [
+            flat(0.0, 0, 100.0),
+            flat(500.0, 0, 100.0),
+            flat(-1000.0, 0x0A, 5000.0),
+            slope,
+            wall,
+        ];
+        let under = |point| floor_under(&surfaces, point).map(|floor| floor.height);
+        assert_eq!(under([10.0, 100.0, 10.0]), Some(0.0));
+        // A floor a little above the point is still the one under it, as in the game.
+        assert_eq!(under([10.0, 450.0, 10.0]), Some(500.0));
+        assert_eq!(under([10.0, -50.0, 10.0]), Some(0.0));
+        // Halfway up the slope, it is half as high.
+        assert_eq!(under([-150.0, 300.0, -1.0]), Some(50.0));
+        // Beside the room there is only the death plane, and beyond that nothing.
+        let outside = floor_under(&surfaces, [1000.0, 0.0, 1000.0]);
+        assert!(outside.is_some_and(|floor| floor.is_deadly()));
+        assert_eq!(under([9000.0, 0.0, 9000.0]), None);
+        assert_eq!(under([10.0, -2000.0, 10.0]), None, "under every floor");
+    }
+
+    #[test]
+    fn beside_a_thing_is_in_front_of_it_or_else_behind_it_where_mario_can_live() {
+        // A floor that narrows toward +Z and ends at 2000, and a death plane far under a
+        // much wider place.
+        let floor = Surface {
+            corners: [[-2000.0, 0.0, 0.0], [2000.0, 0.0, 0.0], [0.0, 0.0, 2000.0]],
+            normal_y: 1.0,
+            kind: 0,
+        };
+        let pit = Surface {
+            corners: [
+                [-9000.0, -3000.0, -9000.0],
+                [9000.0, -3000.0, -9000.0],
+                [0.0, -3000.0, 9000.0],
+            ],
+            normal_y: 1.0,
+            kind: 0x0A,
+        };
+        let surfaces = [floor, pit];
+        let beside = |at, facing| standing_place(&surfaces, at, facing);
+        // A painting 120 up a wall, facing +Z: in front of it, down on the floor.
+        assert_eq!(
+            beside([0.0, 120.0, 1000.0], Some(0)),
+            Some([0.0, 0.0, 1200.0])
+        );
+        // One whose front is over the pit: behind it.
+        assert_eq!(
+            beside([0.0, 50.0, 1900.0], Some(0)),
+            Some([0.0, 0.0, 1700.0])
+        );
+        // What faces no way has only its own spot.
+        assert_eq!(
+            beside([100.0, 30.0, 500.0], None),
+            Some([100.0, 0.0, 500.0])
+        );
+        // Over the pit on every side, there is nowhere; nor is a point there safe.
+        assert_eq!(beside([0.0, 0.0, 5000.0], Some(0)), None);
+        assert_eq!(safe_floor_under(&surfaces, [0.0, 0.0, 5000.0]), None);
+        assert!(safe_floor_under(&surfaces, [0.0, 0.0, 500.0]).is_some());
+    }
+
+    #[test]
+    fn an_areas_instant_warps_are_those_set_and_the_loaded_areas_are_placed() -> io::Result<()> {
+        let process = FakeProcess::new(BASE, RAM_BYTES);
+        let ram = N64Ram::new(&process, BASE);
+        let table = 0x8030_0000;
+        write(&ram, AREAS_POINTER, table)?;
+        let area = |index: u32| table + index * AREA_SIZE;
+        // Areas 3 and 4 each have the second of the four warps set, to the other, and the
+        // fourth is not set though it names an area.
+        for (index, warps, to) in [(3, 0x8031_0000, 4), (4, 0x8031_0100, 3)] {
+            write(&ram, area(index) + AREA_SCENE, 0x8040_0000)?;
+            write(&ram, area(index) + AREA_INSTANT_WARPS, warps)?;
+            ram.write(warps + 8, &[1, to, 0, 0, 0xFF, 0x38, 0, 0])?;
+            ram.write(warps + 24, &[0, 9, 0, 0, 0, 0, 0, 0])?;
+        }
+        write(&ram, CURRENT_AREA_POINTER, area(3))?;
+        // The loaded area's floors: one of the second warp's type, and plain ground.
+        let pool = 0x8066_0000;
+        write(&ram, SURFACE_POOL_POINTER, pool)?;
+        write(&ram, STATIC_SURFACES, 2)?;
+        let strip = [[300, 0, 0], [600, 0, 0], [300, 0, 300]];
+        let mut records = surface_record(SurfaceOrder::Vanilla, strip, [0.0, 1.0, 0.0]);
+        records.splice(..2, [0x00, 0x1C]);
+        let ground = [[0, 0, 0], [100, 0, 0], [0, 0, 100]];
+        records.extend(surface_record(
+            SurfaceOrder::Vanilla,
+            ground,
+            [0.0, 1.0, 0.0],
+        ));
+        ram.write(pool, &records)?;
+
+        let found = areas(&ram)?;
+        let instant: Vec<Vec<InstantWarp>> =
+            found.iter().map(|area| area.instant.clone()).collect();
+        assert_eq!(
+            instant,
+            [
+                vec![InstantWarp {
+                    to_area: 4,
+                    shift: [0, -200, 0],
+                    position: Some([400.0, 0.0, 100.0]),
+                }],
+                // Not loaded: its floors are not there to place it by.
+                vec![InstantWarp {
+                    to_area: 3,
+                    shift: [0, -200, 0],
+                    position: None,
+                }],
+            ]
+        );
         Ok(())
     }
 }

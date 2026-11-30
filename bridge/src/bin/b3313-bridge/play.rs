@@ -42,6 +42,22 @@ fn chosen(flag: Option<&String>, variable: &str) -> Option<String> {
     })
 }
 
+/// The bot port `mcp` plays a game through: the one named, else the one the player chose in
+/// the panel, else the one the panel opens for a player who chose none.
+pub fn mcp_port(flags: &Flags) -> Result<u16, String> {
+    match chosen(flags.bot_port.as_ref(), "B3313_BOT_PORT") {
+        Some(named) => named
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&port| port != 0)
+            .ok_or_else(|| format!("{named} is no port for a bot")),
+        None => Ok(saved_settings(flags)
+            .bot_port
+            .unwrap_or(b3313_bridge::bots::DEFAULT_PORT)),
+    }
+}
+
 /// Builds the multiplayer game into the panel's folder, where `play` and the panel find it.
 pub fn setup(vanilla: &Path, patch: &Path) -> Result<(), String> {
     let built = game_setup::set_up(vanilla, patch)?;

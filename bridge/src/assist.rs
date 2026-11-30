@@ -3,18 +3,22 @@
 //! game through the bot API (`bots`). The session's loop gives it a turn each time round
 //! (`Assist::turn`).
 
-use crate::bots::{self, Arrivals, Asked, Bots, Request};
+use crate::bots::{self, Arrivals, Asked, Bots, Request, Target, Ticking};
 use crate::client::Connection;
 use crate::game;
 use crate::interpolation::Interpolator;
+use crate::json::Value;
 use crate::mailbox::{HeldPad, Mailbox};
 use crate::people::People;
-use crate::ram::ProcessMemory;
-use crate::travel::{self, GameMoves, Order, Origin, Other, Report, Seen, Travel};
+use crate::ram::{N64Ram, ProcessMemory};
+use crate::travel::{self, GameMoves, Moves, Order, Origin, Other, Report, Seen, Travel};
 use b3313_protocol::{Message, PlayerId, PlayerState, Whereabouts};
+use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
+
+const NOT_IN_A_LEVEL: &str = "Mario is not in a level now.";
 
 /// How often the game is looked at for a bot that asks nothing, and Mario is sent nowhere: for
 /// the news of who moved where, and the state it watches, which it is sent no oftener.
@@ -58,6 +62,16 @@ pub(crate) struct Assist {
     looked: Option<Instant>,
     /// What the bot asked while the game was not ready.
     held: Held,
+    /// The bot's `press` under way, if one is.
+    pressing: Option<Pressing>,
+}
+
+/// A bot's `press` under way: the holds still to come after the one the game has, and the
+/// ticket the bot is told the end under.
+#[derive(Debug)]
+struct Pressing {
+    ticket: u32,
+    steps: VecDeque<HeldPad>,
 }
 
 /// What the bot asked, and whether it left, while the game was not ready to be asked.
@@ -122,7 +136,7 @@ impl Assist {
         let (asked, left_before) = (held.asked, held.bot_left);
         let watching = self.bots.as_ref().is_some_and(Bots::has_bot);
         let asked_nothing = !people.has_orders() && asked.is_empty() && !bot_left && !left_before;
-        let is_idle = asked_nothing && self.travel.doing().is_none();
+        let is_idle = asked_nothing && self.travel.doing().is_none() && self.pressing.is_none();
         // A bot that only watches is told of moves soon enough at a tenth of a second.
         let is_look_due = watching
             && self
@@ -209,24 +223,38 @@ impl Assist {
         if bot_left {
             self.bot_gone(&seen, mailbox, people, notices)?;
         }
+        self.press_on(mailbox)?;
         let reports = self.travel.step(&seen, &mut moves)?;
         self.report(people, &reports);
-        let dropped = self.bots.as_mut().is_some_and(|bots| {
-            for (from, words) in heard {
-                bots.tell(&bots::chat(from.as_deref(), &words));
-            }
-            for news in self.arrivals.moved(&seen, people.name_of(me)) {
-                bots.tell(&news);
-            }
-            if bots.is_watch_due(now) {
-                bots.tell(&bots::state(&seen, self.travel.doing()));
-            }
-            bots.flush()
-        });
-        if dropped {
+        if self.tell(&seen, heard, people.name_of(me), ticking(mailbox)?) {
             self.bot_gone(&seen, mailbox, people, notices)?;
         }
         Ok(())
+    }
+
+    /// Tells the bot what this turn brought: what was said, who came to another area, and
+    /// the state, if it watches and is due it. Whether the bot was let go, for not reading
+    /// what it is sent.
+    fn tell(
+        &mut self,
+        seen: &Seen<'_>,
+        heard: Vec<(Option<String>, String)>,
+        my_name: Option<&str>,
+        ticking: Ticking,
+    ) -> bool {
+        let Some(bots) = &mut self.bots else {
+            return false;
+        };
+        for (from, words) in heard {
+            bots.tell(&bots::chat(from.as_deref(), &words));
+        }
+        for news in self.arrivals.moved(seen, my_name) {
+            bots.tell(&news);
+        }
+        if bots.is_watch_due(seen.now) {
+            bots.tell(&bots::state(seen, self.travel.doing(), ticking));
+        }
+        bots.flush()
     }
 
     /// The bot is gone: the player is told, the controller it held is let go, and what it sent
@@ -239,6 +267,8 @@ impl Assist {
         notices: &mut impl FnMut(BotNotice),
     ) -> io::Result<()> {
         notices(BotNotice::Left);
+        // Its press is for nobody now, and the bot it would be told to is gone.
+        self.pressing = None;
         release(&mut self.bot_holds, mailbox)?;
         if matches!(self.travel.origin(), Some(Origin::Bot(_))) {
             let mut moves = GameMoves { mailbox };
@@ -276,7 +306,7 @@ impl Assist {
     ) -> io::Result<()> {
         let Asked { request, ticket } = asked;
         let me = connection.player();
-        let mut moves = GameMoves { mailbox };
+        let ram = mailbox.ram();
         let Some(bots) = &mut self.bots else {
             return Ok(());
         };
@@ -286,26 +316,28 @@ impl Assist {
                 let welcome = bots::welcome(mailbox.game()?, me, people.name_of(me));
                 bots.reply(ticket, welcome);
             }
-            Request::Look => bots.reply(ticket, bots::state(seen, self.travel.doing())),
-            Request::Map => bots.reply(ticket, bots::map(seen.place, &game::areas(mailbox.ram())?)),
-            Request::Pad(pad) => {
-                // The bot takes the controller back from whatever it sent Mario to do.
-                if self.travel.doing().is_some() {
-                    let (_, reports) =
-                        self.travel
-                            .order(Order::Stop, Origin::Chat, seen, &mut moves)?;
-                    for report in &reports {
-                        if let Origin::Bot(ticket) = report.origin {
-                            bots.report(ticket, report);
-                        } else {
-                            people.say_here(&report.words);
-                        }
-                    }
-                }
-                mailbox.hold_pad(&pad)?;
-                self.bot_holds = pad.frames > 0;
-                bots.reply(ticket, ok());
+            Request::Help => bots.reply(ticket, bots::help()),
+            Request::Look => {
+                let state = bots::state(seen, self.travel.doing(), ticking(mailbox)?);
+                bots.reply(ticket, state);
             }
+            Request::Map => {
+                let map = bots::map(seen, &game::areas(ram)?, &game::things(ram)?);
+                bots.reply(ticket, map);
+            }
+            Request::Objects(_) if !seen.in_level => bots.refuse(ticket, NOT_IN_A_LEVEL),
+            Request::Objects(which) => {
+                let objects = bots::objects(seen, &game::areas(ram)?, &game::things(ram)?, &which);
+                bots.reply(ticket, objects);
+            }
+            Request::Picture { scale, bits } => match game::frame(ram)? {
+                Some(pixels) => bots.reply(ticket, bots::picture(&pixels, scale, bits)),
+                None => bots.refuse(
+                    ticket,
+                    "The game's memory holds no picture now. If it never does, this emulator \
+                     draws only on the graphics card: BOTS.md says which settings keep one.",
+                ),
+            },
             Request::Say(words) => match Message::new(&words) {
                 Some(line) => {
                     connection.queue_say(line);
@@ -313,6 +345,44 @@ impl Assist {
                 }
                 None => bots.refuse(ticket, "nothing to say: a line needs a letter or digit"),
             },
+            acting => self.act(acting, ticket, seen, mailbox, people)?,
+        }
+        Ok(())
+    }
+
+    /// Carries out a request of the bot's that takes the controller, moves Mario or changes
+    /// him.
+    fn act<M: ProcessMemory>(
+        &mut self,
+        request: Request,
+        ticket: u32,
+        seen: &Seen<'_>,
+        mailbox: &Mailbox<M>,
+        people: &mut People,
+    ) -> io::Result<()> {
+        let mut moves = GameMoves { mailbox };
+        let Some(bots) = &mut self.bots else {
+            return Ok(());
+        };
+        match request {
+            Request::Pad(pad) => {
+                let (travel, pressing) = (&mut self.travel, &mut self.pressing);
+                take_controller((travel, pressing), bots, people, seen, &mut moves)?;
+                mailbox.hold_pad(&pad)?;
+                self.bot_holds = pad.frames > 0;
+                bots.reply(ticket, ok());
+            }
+            Request::Press(steps) => {
+                let (travel, pressing) = (&mut self.travel, &mut self.pressing);
+                take_controller((travel, pressing), bots, people, seen, &mut moves)?;
+                let mut steps = VecDeque::from(steps);
+                if let Some(first) = steps.pop_front() {
+                    mailbox.hold_pad(&first)?;
+                }
+                self.bot_holds = true;
+                self.pressing = Some(Pressing { ticket, steps });
+                bots.started(ticket, "Pressing.");
+            }
             Request::Travel(order) => {
                 let stopping = order == Order::Stop;
                 let (result, reports) =
@@ -322,6 +392,7 @@ impl Assist {
                 // leaves what Mario was doing as it was.
                 if result.is_ok() {
                     release(&mut self.bot_holds, mailbox)?;
+                    end_press(&mut self.pressing, bots, false);
                 }
                 match result {
                     Ok(_) if stopping => bots.reply(ticket, ok()),
@@ -330,6 +401,49 @@ impl Assist {
                 }
                 self.report(people, &reports);
             }
+            Request::Teleport(target) => match landing(target, seen, mailbox.ram())? {
+                Ok(position) => {
+                    game::teleport(mailbox.ram(), position)?;
+                    let landed = Value::object([("type", "ok".into()), ("pos", position.into())]);
+                    bots.reply(ticket, landed);
+                }
+                Err(why) => bots.refuse(ticket, &why),
+            },
+            Request::Heal(_) if !seen.in_level => bots.refuse(ticket, NOT_IN_A_LEVEL),
+            Request::Heal(lives) => {
+                game::heal(mailbox.ram(), lives)?;
+                bots.reply(ticket, ok());
+            }
+            // The requests that only ask, which `answer` has taken.
+            Request::Hello
+            | Request::Help
+            | Request::Look
+            | Request::Map
+            | Request::Objects(_)
+            | Request::Picture { .. }
+            | Request::Say(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Goes on with the bot's `press`: gives the game the next hold once it has counted the
+    /// last one down, and tells the bot when the last is over. The game reads the controller
+    /// once a frame and the bridge looks oftener, so the next hold is there before the game
+    /// reads again, and no frame between two holds is the player's own controller's.
+    fn press_on<M: ProcessMemory>(&mut self, mailbox: &Mailbox<M>) -> io::Result<()> {
+        let Some(pressing) = &mut self.pressing else {
+            return Ok(());
+        };
+        if mailbox.pad_frames_left()? > 0 {
+            return Ok(());
+        }
+        if let Some(next) = pressing.steps.pop_front() {
+            return mailbox.hold_pad(&next);
+        }
+        self.bot_holds = false;
+        match &mut self.bots {
+            Some(bots) => end_press(&mut self.pressing, bots, true),
+            None => self.pressing = None,
         }
         Ok(())
     }
@@ -354,8 +468,126 @@ fn release<M: ProcessMemory>(bot_holds: &mut bool, mailbox: &Mailbox<M>) -> io::
     Ok(())
 }
 
-fn ok() -> crate::json::Value {
-    crate::json::Value::object([("type", "ok".into())])
+fn ok() -> Value {
+    Value::object([("type", "ok".into())])
+}
+
+/// The game's frame count and what is left of the hold it has, as the state tells a bot.
+fn ticking<M: ProcessMemory>(mailbox: &Mailbox<M>) -> io::Result<Ticking> {
+    Ok(Ticking {
+        frames_run: mailbox.frames_run()?,
+        pad_frames_left: mailbox.pad_frames_left()?,
+    })
+}
+
+/// Ends the bot's press, if one is under way, and tells the bot so: `done` if every hold of
+/// it was held.
+fn end_press(pressing: &mut Option<Pressing>, bots: &mut Bots, done: bool) {
+    if let Some(ended) = pressing.take() {
+        let report = Report {
+            origin: Origin::Bot(ended.ticket),
+            done,
+            words: if done { "Pressed." } else { "Stopped." }.to_owned(),
+        };
+        bots.report(ended.ticket, &report);
+    }
+}
+
+/// The bot takes the controller back from whatever Mario was sent to do, and from a press of
+/// its own still under way: whoever sent each is told it ended.
+fn take_controller(
+    (travel, pressing): (&mut Travel, &mut Option<Pressing>),
+    bots: &mut Bots,
+    people: &mut People,
+    seen: &Seen<'_>,
+    moves: &mut impl Moves,
+) -> io::Result<()> {
+    if travel.doing().is_some() {
+        let (_, reports) = travel.order(Order::Stop, Origin::Chat, seen, moves)?;
+        for report in &reports {
+            match report.origin {
+                Origin::Bot(ticket) => bots.report(ticket, report),
+                Origin::Chat => people.say_here(&report.words),
+            }
+        }
+    }
+    end_press(pressing, bots, false);
+    Ok(())
+}
+
+/// Where Mario is put for a bot's `teleport`, or why he cannot be. He is only ever put over a
+/// floor of the area's own that does not kill him: the game takes a Mario over nothing at all
+/// for one fallen out of the level. Beside an object or an exit is where
+/// `game::standing_place` finds such a floor.
+fn landing<M: ProcessMemory>(
+    target: Target,
+    seen: &Seen<'_>,
+    ram: &N64Ram<'_, M>,
+) -> io::Result<Result<[f32; 3], String>> {
+    if !seen.playing {
+        return Ok(Err(NOT_IN_A_LEVEL.to_owned()));
+    }
+    let Some(surfaces) = game::static_surfaces(ram)? else {
+        return Ok(Err(
+            "The area's floors cannot be read now: ask again.".to_owned()
+        ));
+    };
+    let (at, facing) = match target {
+        Target::Point(point) => {
+            let is_safe = point.iter().all(|along| along.is_finite())
+                && game::safe_floor_under(&surfaces, point).is_some();
+            return Ok(if is_safe {
+                Ok(point)
+            } else {
+                Err(
+                    "No floor of the area is under that point, or only one that kills: Mario \
+                     would die there. A floor an object carries, as a lift, does not count."
+                        .to_owned(),
+                )
+            });
+        }
+        Target::Object(slot) => {
+            let things = game::things(ram)?;
+            match things.iter().find(|thing| thing.slot == slot) {
+                Some(thing) => (thing.position, Some(thing.yaw)),
+                None => {
+                    return Ok(Err(format!(
+                        "There is no object {slot} now: ask for objects again."
+                    )));
+                }
+            }
+        }
+        Target::Exit(node) => match exit_place(ram, seen.place.1, node)? {
+            Some(place) => place,
+            None => {
+                return Ok(Err(format!(
+                    "Exit {node} has no place in this area: map gives a pos for those that do."
+                )));
+            }
+        },
+    };
+    Ok(game::standing_place(&surfaces, at, facing)
+        .ok_or_else(|| "There is no floor to stand on beside it.".to_owned()))
+}
+
+/// Where the exit `node` of area `area`, the one loaded, is, and the way it faces: the object
+/// Mario leaves by it through, or else where he arrives by it, which faces no way.
+fn exit_place<M: ProcessMemory>(
+    ram: &N64Ram<'_, M>,
+    area: u8,
+    node: u8,
+) -> io::Result<Option<([f32; 3], Option<i16>)>> {
+    let things = game::things(ram)?;
+    if let Some(thing) = things.iter().find(|thing| thing.exit_node() == Some(node)) {
+        return Ok(Some((thing.position, Some(thing.yaw))));
+    }
+    let areas = game::areas(ram)?;
+    Ok(areas
+        .iter()
+        .find(|found| found.index == area)
+        .and_then(|found| found.nodes.iter().find(|found| found.id == node))
+        .and_then(|found| found.position)
+        .map(|position| (position, None)))
 }
 
 /// The other players in a level, by the names the roster gives them.
@@ -396,6 +628,7 @@ mod tests {
     use super::{Assist, BotNotice, Bots};
     use crate::client::{Connection, Received};
     use crate::interpolation::Interpolator;
+    use crate::json::{self, Value};
     use crate::layout::len;
     use crate::mailbox::Mailbox;
     use crate::mailbox::testing::{game, make_ready, raw};
@@ -407,7 +640,7 @@ mod tests {
     use crate::travel::Origin;
     use b3313_protocol::{ChatLine, Message, PlayerId};
     use b3313_server::{Config, StopOnDrop, serve};
-    use std::io::{self, Write as _};
+    use std::io::{self, BufRead as _, BufReader, Write as _};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc;
@@ -558,6 +791,23 @@ mod tests {
             Ok(frames.map_or(0, u16::from_be_bytes))
         }
 
+        /// The buttons the game is given to read in place of the controller, and for how many
+        /// frames more, from `padIn`.
+        fn pad(&self) -> io::Result<(u16, u16)> {
+            let pad = raw(self.process, len::MAILBOX_PAD_IN_OFFSET, len::PAD_IN_SIZE)?;
+            let buttons = pad.get(..2).and_then(|bytes| bytes.try_into().ok());
+            Ok((buttons.map_or(0, u16::from_be_bytes), self.pad_frames()?))
+        }
+
+        /// Counts the hold the game has down to nothing at once, as the game does a frame at
+        /// a time while it reads the controller.
+        fn count_down(&self) -> io::Result<()> {
+            let frames = crate::layout::MAILBOX_ADDR
+                + crate::layout::MAILBOX_PAD_IN_OFFSET
+                + crate::layout::PAD_IN_FRAMES_OFFSET;
+            N64Ram::new(self.process, 0).write(frames, &[0; 4])
+        }
+
         /// Whether the player was last told that a bot left, and of `times` bots so far.
         fn was_told_left(&self, times: usize) -> bool {
             let left = |notice: &&BotNotice| **notice == BotNotice::Left;
@@ -674,6 +924,56 @@ mod tests {
 
             writeln!(bot, r#"{{"type":"stop"}}"#)?;
             assert!(rig.turn_until(|rig| Ok(rig.pad_frames()? == 0))?);
+            Ok(())
+        })
+    }
+
+    /// The next line of `kind` the bridge sent the bot; those before it are passed over.
+    fn next_of(heard: &mut BufReader<TcpStream>, kind: &str) -> io::Result<Value> {
+        loop {
+            let mut line = String::new();
+            heard.read_line(&mut line)?;
+            let told = json::parse(line.trim()).map_err(io::Error::other)?;
+            if told.get("type").and_then(Value::as_str) == Some(kind) {
+                return Ok(told);
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_holds_its_steps_in_turn_and_says_when_the_last_is_over() -> io::Result<()> {
+        in_a_session(|rig| {
+            let mut bot = TcpStream::connect(rig.port()?)?;
+            bot.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut heard = BufReader::new(bot.try_clone()?);
+            writeln!(bot, r#"{{"type":"hello"}}"#)?;
+            let a_then_b = r#"[{"buttons":["A"],"frames":5},{"buttons":["B"],"frames":3}]"#;
+            writeln!(bot, r#"{{"type":"press","id":1,"steps":{a_then_b}}}"#)?;
+            assert!(rig.turn_until(|rig| Ok(rig.pad()? == (0x8000, 5)))?);
+            // While the game still reads the first hold, the second waits its turn.
+            rig.turn()?;
+            assert_eq!(rig.pad()?, (0x8000, 5));
+            rig.count_down()?;
+            rig.turn()?;
+            assert_eq!(rig.pad()?, (0x4000, 3));
+            rig.count_down()?;
+            rig.turn()?;
+            let done = next_of(&mut heard, "done")?;
+            assert_eq!(done.get("ok"), Some(&Value::Bool(true)));
+            assert_eq!(done.get("re"), Some(&Value::Number(1.0)));
+
+            // One stopped on the way is told so, and the controller is let go.
+            let long = r#"[{"buttons":["A"],"frames":50},{"frames":50}]"#;
+            writeln!(bot, r#"{{"type":"press","id":2,"steps":{long}}}"#)?;
+            assert!(rig.turn_until(|rig| Ok(rig.pad()? == (0x8000, 50)))?);
+            writeln!(bot, r#"{{"type":"stop","id":3}}"#)?;
+            assert!(rig.turn_until(|rig| Ok(rig.pad_frames()? == 0))?);
+            let done = next_of(&mut heard, "done")?;
+            assert_eq!(done.get("ok"), Some(&Value::Bool(false)));
+            assert_eq!(done.get("re"), Some(&Value::Number(2.0)));
+            // And the second hold never comes, though the game has counted the first down.
+            rig.turn()?;
+            assert_eq!(rig.pad_frames()?, 0);
             Ok(())
         })
     }

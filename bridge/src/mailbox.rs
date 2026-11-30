@@ -958,6 +958,21 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         )
     }
 
+    /// How many frames the game will still read the held controller for: what it has yet to
+    /// count down of the hold last given it.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be read.
+    pub fn pad_frames_left(&self) -> io::Result<u16> {
+        const { assert!(layout::PAD_IN_FRAMES_OFFSET == 4) };
+        // The frames are the upper half of the hold's second word.
+        let frames = self
+            .ram
+            .read_u32(PAD_IN_ADDRESS + layout::PAD_IN_FRAMES_OFFSET)?;
+        let [high, low, ..] = frames.to_be_bytes();
+        Ok(u16::from_be_bytes([high, low]))
+    }
+
     /// Gives the game the line being typed, as the row it draws; an empty one for none, which
     /// has the game draw no box, though it may still be keeping the keys from Mario.
     ///

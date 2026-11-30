@@ -555,6 +555,7 @@ mod tests {
                 [to[0], high, to[1]],
             ],
             normal_y: 0.0,
+            kind: 0,
         }
     }
 
@@ -562,6 +563,7 @@ mod tests {
         Surface {
             corners: corners.map(|[x, z]| [x, y, z]),
             normal_y: 1.0,
+            kind: 0,
         }
     }
 
@@ -603,6 +605,7 @@ mod tests {
         let ceiling = Surface {
             corners: [[0.0, 300.0, 0.0], [100.0, 300.0, 0.0], [0.0, 300.0, 100.0]],
             normal_y: -1.0,
+            kind: 0,
         };
         let terrain = Terrain::of(&[
             wall([0.0, 0.0], [500.0, 0.0], 0.0, 400.0),

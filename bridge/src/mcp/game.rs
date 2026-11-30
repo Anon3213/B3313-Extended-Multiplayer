@@ -1,0 +1,272 @@
+//! The MCP server's link to a game: a bot's end of the bot API (`crate::bots`), over TCP to
+//! the port a bridge opened. It connects when a tool first needs the game and again whenever
+//! the link is lost, so the server can start before the session does and outlive it. What the
+//! bridge sends unasked, the chat and who went where, is kept as news for the model's next
+//! tool result.
+
+use super::words;
+use crate::json::{self, Value};
+use std::collections::VecDeque;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+/// How long connecting to the port, and the bridge's welcome, may take.
+const CONNECT_WITHIN: Duration = Duration::from_secs(2);
+const WELCOME_WITHIN: Duration = Duration::from_secs(5);
+/// How long one wait for the bridge lasts before whoever waits is asked whether to go on.
+const POLL: Duration = Duration::from_millis(40);
+/// The most news kept for a model that asks nothing; the oldest goes first.
+const NEWS_MOST: usize = 200;
+
+/// How a wait for the bridge ended without what was waited for.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Stopped {
+    /// The time allowed ran out.
+    TimedOut,
+    /// Whoever asked no longer wants the answer.
+    Cancelled,
+    /// The link failed, for this reason, in words for the model.
+    Lost(String),
+}
+
+#[derive(Debug)]
+struct Link {
+    stream: TcpStream,
+    received: Vec<u8>,
+}
+
+/// The link to one game's bot port.
+#[derive(Debug)]
+pub(super) struct Game {
+    port: u16,
+    link: Option<Link>,
+    /// What the bridge said when the link was made: who the bot plays.
+    pub welcome: Option<Value>,
+    /// What happened that the model has not been told yet, in words.
+    pub news: VecDeque<String>,
+    next_id: u32,
+}
+
+impl Game {
+    pub(super) const fn new(port: u16) -> Self {
+        Self {
+            port,
+            link: None,
+            welcome: None,
+            news: VecDeque::new(),
+            next_id: 1,
+        }
+    }
+
+    /// Why no game answers at the port, for a model to tell its player.
+    fn nobody_listening(&self) -> String {
+        format!(
+            "No game is listening for a bot at 127.0.0.1:{}. The port is open only while a \
+             session is: ask the player to turn on \"Let a bot play your game\" on the panel's \
+             Bots page (or to start a bot game there) and to join a session, then call again.",
+            self.port
+        )
+    }
+
+    /// Connects and says hello, unless the link is up.
+    fn connect(&mut self, cancelled: &mut dyn FnMut() -> bool) -> Result<(), Stopped> {
+        if self.link.is_some() {
+            return Ok(());
+        }
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        let stream = TcpStream::connect_timeout(&address, CONNECT_WITHIN)
+            .and_then(|stream| {
+                stream.set_read_timeout(Some(POLL))?;
+                stream.set_nodelay(true)?;
+                Ok(stream)
+            })
+            .map_err(|_| Stopped::Lost(self.nobody_listening()))?;
+        self.link = Some(Link {
+            stream,
+            received: Vec::new(),
+        });
+        let id = self.send(Value::object([("type", "hello".into())]))?;
+        let deadline = Instant::now() + WELCOME_WITHIN;
+        match self.answer(id, None, deadline, cancelled) {
+            Ok(welcome) if welcome.get("type").and_then(Value::as_str) == Some("welcome") => {
+                self.welcome = Some(welcome);
+                Ok(())
+            }
+            Ok(refused) => {
+                self.link = None;
+                let why = refused.get("error").and_then(Value::as_str);
+                Err(Stopped::Lost(format!(
+                    "The game's bridge refused this bot: {}. One bot plays a game at a time: \
+                     close the other, or use another bot game's port.",
+                    why.unwrap_or("it did not say why")
+                )))
+            }
+            Err(stopped) => {
+                self.link = None;
+                Err(match stopped {
+                    Stopped::TimedOut => Stopped::Lost(
+                        "The game's bridge did not answer: the game may be paused in the \
+                         emulator, or reset. Call again once it runs."
+                            .to_owned(),
+                    ),
+                    other => other,
+                })
+            }
+        }
+    }
+
+    /// Sends `request` under an id of its own, which is returned.
+    fn send(&mut self, mut request: Value) -> Result<u32, Stopped> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        request.insert("id", id.into());
+        let sent = match &mut self.link {
+            Some(link) => writeln!(link.stream, "{request}").is_ok(),
+            None => false,
+        };
+        if sent {
+            Ok(id)
+        } else {
+            self.link = None;
+            Err(Stopped::Lost(self.nobody_listening()))
+        }
+    }
+
+    /// The next line the bridge sent, if one came within a moment. A link the bridge closed
+    /// is lost, with whatever the bridge last said of why: a game that has a bot says so
+    /// before it closes the door on a second.
+    fn next_message(&mut self) -> Result<Option<Value>, Stopped> {
+        let Some(link) = &mut self.link else {
+            return Err(Stopped::Lost(self.nobody_listening()));
+        };
+        loop {
+            if let Some(end) = link.received.iter().position(|&byte| byte == b'\n') {
+                let bytes: Vec<u8> = link.received.drain(..=end).collect();
+                let text = String::from_utf8_lossy(&bytes);
+                if let Ok(message) = json::parse(text.trim()) {
+                    return Ok(Some(message));
+                }
+                continue;
+            }
+            let mut buffer = [0; 16 * 1024];
+            match link.stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => link.received.extend(buffer.get(..read).unwrap_or_default()),
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        self.link = None;
+        self.welcome = None;
+        Err(Stopped::Lost(
+            "The game's bridge closed the link: the session ended, or the game was closed. \
+             Call again once the player is in a session."
+                .to_owned(),
+        ))
+    }
+
+    /// Keeps what the bridge sent unasked as news, in words, if it is news.
+    fn note(&mut self, message: &Value) {
+        if let Some(line) = words::news(message) {
+            if self.news.len() >= NEWS_MOST {
+                self.news.pop_front();
+            }
+            self.news.push_back(line);
+        }
+    }
+
+    /// Waits for the bridge's answer to request `id`: of type `kind`, if one is named, or its
+    /// first of any type. A refusal is an answer of any type. What else comes meanwhile is
+    /// kept as news.
+    fn answer(
+        &mut self,
+        id: u32,
+        kind: Option<&str>,
+        deadline: Instant,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Value, Stopped> {
+        loop {
+            if let Some(message) = self.next_message()? {
+                let is_ours = message.get("re").and_then(Value::as_f64) == Some(f64::from(id));
+                let said = message.get("type").and_then(Value::as_str);
+                // A game that already has a bot refuses the next under no id, and closes.
+                let is_refusal = said == Some("error") && (is_ours || self.welcome.is_none());
+                if is_refusal || (is_ours && kind.is_none_or(|kind| said == Some(kind))) {
+                    return Ok(message);
+                }
+                if !is_ours {
+                    self.note(&message);
+                }
+                continue;
+            }
+            if cancelled() {
+                return Err(Stopped::Cancelled);
+            }
+            if Instant::now() >= deadline {
+                return Err(Stopped::TimedOut);
+            }
+        }
+    }
+
+    /// Asks the bridge `request` and waits for its first answer, until `within` has passed.
+    /// The id it was asked under is returned too, for an answer that has more to come.
+    pub(super) fn ask(
+        &mut self,
+        request: Value,
+        within: Duration,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(u32, Value), Stopped> {
+        self.connect(cancelled)?;
+        let id = self.send(request)?;
+        let answer = self.answer(id, None, Instant::now() + within, cancelled)?;
+        Ok((id, answer))
+    }
+
+    /// Waits for the `done` of request `id`, which the bridge said was under way.
+    pub(super) fn done(
+        &mut self,
+        id: u32,
+        within: Duration,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Value, Stopped> {
+        self.answer(id, Some("done"), Instant::now() + within, cancelled)
+    }
+
+    /// Waits until there is news, or `within` has passed: whether there is any.
+    pub(super) fn wait_for_news(
+        &mut self,
+        within: Duration,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, Stopped> {
+        self.connect(cancelled)?;
+        let deadline = Instant::now() + within;
+        while self.news.is_empty() {
+            if let Some(message) = self.next_message()? {
+                self.note(&message);
+                continue;
+            }
+            if cancelled() {
+                return Err(Stopped::Cancelled);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Takes the news gathered so far, and whatever the bridge has sent since without being
+    /// waited for.
+    pub(super) fn take_news(&mut self) -> Vec<String> {
+        while let Ok(Some(message)) = self.next_message() {
+            self.note(&message);
+        }
+        self.news.drain(..).collect()
+    }
+}

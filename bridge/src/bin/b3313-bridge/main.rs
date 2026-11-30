@@ -143,9 +143,15 @@ fn attach(rom: PathBuf, pid: u32, server: String, flags: Flags) -> Result<(), Bo
 
 fn run() -> Result<(), Box<dyn Error>> {
     let (mode, flags) = args::parse(std::env::args().skip(1))?;
+    if mode == Mode::Mcp {
+        // Its client ends it by closing its input, and Ctrl+C ends it at once, as it is in no
+        // session to leave. Nothing but the protocol may be printed.
+        return Ok(b3313_bridge::mcp::serve(play::mcp_port(&flags)?, VERSION)?);
+    }
     leave_on_ctrl_c();
     match mode {
         Mode::Help => println!("{USAGE}"),
+        Mode::Mcp => {}
         Mode::Version => println!("b3313-bridge {VERSION} (protocol {PROTOCOL_VERSION})"),
         Mode::Setup { vanilla, patch } => play::setup(&vanilla, &patch)?,
         Mode::Play { server } => play::play(server, &flags, &STOP)?,

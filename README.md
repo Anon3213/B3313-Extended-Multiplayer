@@ -232,7 +232,11 @@ game's warps. Everything for bots is on the panel's **Bots** page:
   the game and follow yours by themselves until a bot takes over. They close when you stop
   them or leave.
 
-[BOTS.md](BOTS.md) explains how to write a bot.
+A language model such as Claude can be the bot with no program written: `b3313-bridge mcp`,
+beside the panel, is an MCP server that gives it the game as tools, to look around, see the
+game's picture, take an area's exits and talk in the chat.
+
+[BOTS.md](BOTS.md) explains how to set that up and how to write a bot.
 
 ## What the panel changes in your emulator
 

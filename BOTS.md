@@ -3,12 +3,14 @@
 A bot is a program on your PC that plays a game of B3313 Extended Multiplayer, as a player in
 a session with everyone else. The multiplayer program reads and writes the game's memory
 anyway, so it can let a bot do the same, through a small API: the bot sees where Mario and the
-other players are, holds the game's controller, chats, and sends Mario to a level, to a player,
-after a player, or to a point.
+other players are, the exits and the objects of the area he is in and the game's picture, holds
+the game's controller, chats, and sends Mario to a level, through an exit, to a player, after a
+player, or to a point.
 
 Nothing here needs a bot made in any one way. A script that follows you about, a language
 model that reads the chat and decides what to do, or a program that maps the game's warps all
-use the same few requests.
+use the same few requests. A model such as Claude needs no program written at all: the
+[MCP server](#for-a-language-model-the-mcp-server) gives it the same requests as tools.
 
 ## Setting one up
 
@@ -64,6 +66,69 @@ The port is open to programs on this PC alone, and only while the session is. On
 plays a game; a second one that connects is told so and let go. This has been tried with
 RetroArch's ParallelN64 core, as Parallel Launcher installs it.
 
+## For a language model: the MCP server
+
+`b3313-bridge mcp` is a bot ready made for a model: a
+[Model Context Protocol](https://modelcontextprotocol.io) server that an MCP client, such as
+Claude Code or Claude Desktop, starts by itself and talks to over the program's input and
+output. It connects to a game's bot port and gives the model the requests below as tools,
+shaped for a model that takes turns: a tool that sends Mario somewhere returns once he is
+there, every result ends with the game's own word for where he is, and what was said in the
+chat meanwhile is added to it. Set the game up as above, with the bot switch on or a bot game
+started, and then tell the client of the server once.
+
+- **Claude Code:** from a terminal, with the path of the `b3313-bridge` beside the panel:
+
+  ```powershell
+  claude mcp add b3313 -- "C:\Games\B3313 Extended Multiplayer\b3313-bridge.exe" mcp
+  ```
+
+- **Claude Desktop, and other clients that read a list of servers:** add the server to the
+  client's file of them, for Claude Desktop `claude_desktop_config.json`, and start the client
+  again:
+
+  ```json
+  {
+    "mcpServers": {
+      "b3313": {
+        "command": "C:\\Games\\B3313 Extended Multiplayer\\b3313-bridge.exe",
+        "args": ["mcp"]
+      }
+    }
+  }
+  ```
+
+It plays the game at port 33130, the panel's own, unless told another: `--bot-port 33131`
+after `mcp` (in `args`, `["mcp", "--bot-port", "33131"]`) is the first bot game's, and a server
+for each port, under names of their own, gives a model several games. The server may be
+started before the session is: a tool called while no game listens says so, and what to ask
+the player for.
+
+| Tool | What it does |
+|---|---|
+| `look` | Where Mario is and how he is, the exits of his area and where each lies from him, the other players |
+| `level_map` | Every area of the level and where each one's exits lead |
+| `objects` | The objects of his area, nearest first: doors, warps, stars, signs and more |
+| `screenshot` | The game's picture |
+| `take_exit` | Takes an exit as the game would, and says where Mario came out and what exits are there |
+| `warp` | Takes Mario to a level and area |
+| `teleport` | Puts Mario at a point of his area, or in front of an object or an exit |
+| `walk_to` | Walks Mario to a point, and says whether he got there and how far he moved |
+| `press` | Holds the controller through one or more steps, and says how far Mario moved |
+| `go_to_player`, `follow_player`, `stop` | As `goto`, `follow` and `stop` below |
+| `say` | Says a line in the chat |
+| `heal` | Fills Mario's health |
+| `wait_for_events` | Waits, for up to a minute, for someone to speak or to change area |
+
+A tool waits up to a minute for Mario to arrive; one still under way then says so and goes on,
+and `look` shows how it went. A call the client withdraws stops Mario. The server speaks the
+protocol's revisions that open with a handshake, up to 2025-11-25, and the one of 2026-07-28
+that needs none; it offers tools and nothing else. A client allows a tool's result only so
+much, and may count a picture by its size as a file, so `screenshot` keeps its pictures under
+64 KB of base64: a busy one is sent with fewer colors, and at the game's own size if it must
+be. If a client still refuses one, raise the client's limit, in Claude Code
+`MAX_MCP_OUTPUT_TOKENS`.
+
 ## Talking to the bridge
 
 The bot opens a TCP connection to the port and sends requests, one JSON object a line, each
@@ -80,7 +145,7 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 
 ```text
 → {"type":"hello","id":1}
-← {"type":"welcome","api":1,"game":"Unabandoned A2 Anniversary Edition","player":3,"name":"Bot1","buttons":["A","B",...],"pad_frames_most":900,"levels":[4,5,6,...,36],"re":1}
+← {"type":"welcome","api":2,"game":"Unabandoned A2 Anniversary Edition","player":3,"name":"Bot1","buttons":["A","B",...],"pad_frames_most":900,"levels":[4,5,6,...,36],"requests":["hello","help",...],"re":1}
 → {"type":"follow","player":"Luigi","id":2}
 ← {"type":"ok","doing":"Following Luigi.","re":2}
 ← {"type":"chat","from":"Luigi","text":"over here"}
@@ -91,26 +156,40 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 
 | Request | Answer | What it does |
 |---|---|---|
-| `{"type":"hello"}` | `welcome` | Starts the conversation: which version of B3313 the game is, the bot's player number and name, the names of the buttons, and the levels a warp may name |
+| `{"type":"hello"}` | `welcome` | Starts the conversation: which version of B3313 the game is, the bot's player number and name, the names of the buttons, the levels a warp may name, and the requests there are |
+| `{"type":"help"}` | `help` | Every request, with what it does in a line |
 | `{"type":"look"}` | `state` | Where everything is now (below) |
 | `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest; `0` stops it |
-| `{"type":"map"}` | `map` | The areas of the level the game is in, and where each one's warps lead (below) |
+| `{"type":"map"}` | `map` | The areas of the level the game is in, where each one's exits lead, and what and where those of Mario's area are (below) |
+| `{"type":"objects","kinds":["door","warp"],"within":3000,"limit":20}` | `objects` | The objects of the area Mario is in, the nearest first (below). All three values may be left out |
+| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps |
 | `{"type":"pad","buttons":["A"],"stick":[0,1],"frames":30}` | `ok` | Holds those buttons and that stick for so many of the game's frames, at most 900, in place of the controller; `"frames":0` lets go at once. The stick is `[right, up]`, each from -1 to 1. Left out, `frames` is 1, `buttons` none and `stick` `[0,0]` |
+| `{"type":"press","steps":[{"stick":[0,1],"frames":20},{"buttons":["A"],"stick":[0,1],"frames":8}]}` | `ok`, then `done` | Holds each step in turn, each as a `pad` of at least one frame, up to 32 of them and 900 frames together, and says `done` when the last is over |
 | `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed. `/warp`, `/goto`, `/follow`, `/stop` and `/map` do not: a player's own bridge carries those out from the game's chat, and from a bot they reach the server, which knows none of them. Send the `warp`, `goto`, `follow` and `stop` requests instead |
 | `{"type":"warp","level":9,"area":2}` | `ok`, then `done` | Takes Mario to that area of that level, or to where the level starts if no area is named |
+| `{"type":"exit","node":25}` | `ok`, then `done` | Takes Mario out of the area he is in by its exit of that node, to the level, area and node the exit names: what the game does when he walks through that door or into that painting |
+| `{"type":"teleport","x":100,"y":0,"z":-2500}` | `ok` | Puts Mario at that point of the area he is in, from where he falls to the floor. `{"type":"teleport","object":17}` puts him in front of an object, by its `id` from `objects`, and `{"type":"teleport","node":25}` in front of an exit. The answer's `pos` is where he was put |
 | `{"type":"goto","player":"Luigi"}` | `ok`, then `done` | Takes Mario to the area that player is in, and puts him beside them |
 | `{"type":"follow","player":"Luigi"}` | `ok` | Has Mario follow that player until stopped (below); `done` comes only if it fails |
 | `{"type":"go","x":100,"y":0,"z":-2500}` | `ok`, then `done` | Walks Mario to that point of the area he is in, jumping when he is stuck or the way goes up |
-| `{"type":"stop"}` | `ok` | Ends a `warp`, `goto`, `follow` or `go`, whose sender is told `done` with `"ok":false`, and lets go of the controller a `pad` held |
+| `{"type":"stop"}` | `ok` | Ends a `warp`, `exit`, `goto`, `follow`, `go` or `press`, whose sender is told `done` with `"ok":false`, and lets go of the controller a `pad` held |
+| `{"type":"heal","lives":9}` | `ok` | Fills Mario's power meter, and gives him that many lives, from 1 to 99, if `lives` is given |
 
 A player's name may be given whole, in any case, or by its start, if only one name starts so;
 an empty one is refused. `done` carries `"ok"`, true if Mario got there, and `"words"`, which
 say what happened: `"At 9-2."`, `"Level 9 has no area 15; it has 0, 1, 2, 3."`. A new `warp`,
-`goto`, `follow`, `go` or `pad` replaces whatever Mario was doing, and one of the first four that
-is taken lets go of the controller a `pad` held. When the bot disconnects, the controller it
-held is let go and what it sent Mario to do ends; what the player sent him to do from the chat
-goes on. A `pad`, `warp`, `goto`, `follow`, `go` or `stop` sent in the same moment as the
-bot disconnects is not carried out.
+`exit`, `goto`, `follow`, `go`, `pad` or `press` replaces whatever Mario was doing, and one of
+the first five that is taken lets go of the controller a `pad` or a `press` held. When the bot
+disconnects, the controller it held is let go and what it sent Mario to do ends; what the
+player sent him to do from the chat goes on. A `pad`, `press`, `warp`, `exit`, `teleport`,
+`goto`, `follow`, `go`, `stop` or `heal` sent in the same moment as the bot disconnects is not
+carried out.
+
+A request the bridge cannot read is refused with what is wrong with it, and one of a name it
+does not know with the names it does: a bot can find its way from the refusals alone.
+
+This is version 2 of the API, as `welcome` says in `api`. It added requests and values to
+version 1 and took none away: a bot written for version 1 plays on as it did.
 
 ### What comes unasked
 
@@ -125,38 +204,121 @@ bot disconnects is not carried out.
 ### The state
 
 ```json
-{"type":"state","playing":true,"level":9,"area":1,
+{"type":"state","playing":true,"not_playing":null,"level":9,"area":1,
  "mario":{"pos":[-6558,0,6464],"vel":[0,0,0],"speed":0,"yaw":90,"action":"0x0c400201",
-          "in_air":false,"swimming":false,"health":8,"coins":3,"stars":12,"lives":4},
+          "group":"stationary","in_air":false,"swimming":false,
+          "floor":{"kind":"ground","height":0,"surface":0},
+          "health":8,"health_most":8,"coins":3,"stars":12,"lives":4},
  "camera_yaw":-180,
- "players":[{"name":"Luigi","player":2,"level":9,"area":1,"pos":[-6000,0,6000],"distance":727}],
- "doing":"following Luigi"}
+ "players":[{"name":"Luigi","player":2,"level":9,"area":1,"pos":[-6000,0,6000],
+             "distance":727,"heading":130,"left":-40,"above":0}],
+ "doing":"following Luigi","pad_frames_left":0,"frame":51234}
 ```
 
 - `playing` is false at a menu, between areas and while the game is paused or held up, when
-  nothing can be done. A `warp`, `goto` or `follow` sent while the game is paused is refused:
-  pressing A there would choose in the pause menu. One already pressing through the menus into
-  a level fails when the game is paused.
+  nothing can be done, and `not_playing` then says which: `"at a menu"`, `"paused"`, or
+  `"between areas, or at a text box or an act selector"`. A `warp`, `goto` or `follow` sent
+  while the game is paused is refused: pressing A there would choose in the pause menu. One
+  already pressing through the menus into a level fails when the game is paused.
 - Places are the game's own units: Mario is about 160 tall. Y is up.
 - Angles are degrees: 0 faces +Z, 90 faces +X. `camera_yaw` is the angle from what the camera
   looks at to the camera, or null when the game has no camera.
-- `health` is the wedges of the power meter, 0 to 8. `action` is Mario's action as Super Mario
-  64 numbers them; the decompilation's `sm64.h` names them.
-- `players` lists the other players in a level, as this game draws them, and `distance` is
-  seen from above, for those in the same area only.
+- **Where something lies from Mario** is told the same way everywhere, for another player in
+  his area, an exit or an object: `distance`, seen from above; `heading`, the way to it, as
+  `yaw` is told; `left`, how many degrees to Mario's left of the way he faces it is, below 0
+  for his right; and `above`, how much higher it is than he. In this game +X is to the left
+  of one who faces +Z. A player in another area has a null `distance` and none of the rest.
+- `health` is the wedges of the power meter, 0 to `health_most`. `action` is Mario's action as
+  Super Mario 64 numbers them; the decompilation's `sm64.h` names them, and `group` is which of
+  its groups the action is in: `stationary`, `moving`, `airborne`, `submerged`, `cutscene`
+  (anything the game plays out by itself: reading a sign, a door opening, dying), `automatic`
+  (on a pole, a ledge or a ceiling) or `object` (punching, picking up, throwing).
+- `floor` is what Mario stands on or is over: its `kind`, one of `ground`, `slippery`, `lava`,
+  `quicksand`, `death plane`, `wind over a pit`, `instant warp` and `warp`; its `height`
+  where he is; and its type as the game numbers them. It is null while the game has found
+  none.
+- `players` lists the other players in a level, as this game draws them.
+- `pad_frames_left` is how long the game will still read the controller a `pad` or a `press`
+  holds, and `frame` counts the frames the game has run: 30 a second.
 
 ### The map
 
 ```json
-{"type":"map","level":9,"area":1,"areas":[
-  {"area":1,"exits":[{"node":10,"to":{"level":6,"area":1,"node":11},"pos":[-6558,0,6464]}]},
-  {"area":2,"exits":[...]}]}
+{"type":"map","level":6,"area":1,"areas":[
+  {"area":1,"exits":[
+    {"node":17,"to":{"level":6,"area":2,"node":3},"kind":"door","pos":[4291,737,-5115],
+     "arrives":true,"distance":5330,"heading":140,"left":50,"above":768},
+    {"node":25,"to":{"level":9,"area":1,"node":10},"kind":"warp","pos":[4301,0,-537],
+     "arrives":false,"distance":4334,"heading":97,"left":7,"above":31},
+    {"node":241,"to":{"level":16,"area":1,"node":10},"kind":"after death","pos":null,
+     "arrives":false}],
+   "instant":[]},
+  {"area":2,"exits":[{"node":3,"to":{"level":6,"area":1,"node":17},"kind":null,"pos":null,
+                      "arrives":true}],
+   "instant":[{"to_area":4,"shift":[0,-200,0],"pos":null}]}]}
 ```
 
-Each exit is one of the level's warp nodes, with the level, area and node it leads to. Only the
-area Mario is in has a `pos` for its exits: where Mario comes out when he arrives by that node,
-which for a door or a pipe is also where to go to leave by it. Paintings are not among them; the
-`moved` news finds those.
+Each exit is one of the level's warp nodes, with the level, area and node it leads to; `exit`
+takes one. For the area Mario is in, the game is asked what leaves by each node, and the exit
+has a `kind`:
+
+- `door`: a door that leads elsewhere.
+- `warp`: what Mario walks or jumps into: a pipe, a hole, or one of B3313's paintings.
+- `arrival`: a place Mario comes out at, by which nothing leaves.
+- `after a star`, `after death`, `from a floor that warps`: where the level sends Mario then.
+- `unused`: a node the level names that nothing in the area leaves by or arrives at.
+
+Its `pos` is where to go to leave by it, or for an arrival where Mario comes out, with where
+that lies from Mario; `arrives` is whether Mario can arrive by the node, which the game
+needs an object there for. The other areas' objects are not loaded to be asked: their exits
+have a null `kind` and `pos`, except those the level's script has for a star and a death, and
+are learned by going there. `instant` lists the floors that take Mario to another area of the
+level the moment he steps on them, moved by `shift`, with the middle of the floor for the area
+he is in.
+
+### The objects
+
+```json
+{"type":"objects","level":6,"area":1,
+ "counts":{"door":20,"warp":8,"sign":2,"breakable":1,"other":168},
+ "objects":[
+  {"id":41,"kind":"door","behavior":"0x13000afc","pos":[-1021,-447,977],
+   "distance":873,"heading":0,"left":-90,"above":-416,"exit":{"node":18,"level":6,"area":4}},
+  {"id":87,"kind":"sign","behavior":"0x130031dc","pos":[1559,-3295,1165],
+   "distance":2600,"heading":83,"left":-7,"above":-3264}],
+ "more":0}
+```
+
+`counts` is how many objects of each kind the area has now, and `objects` lists them, the
+nearest first, no more than `limit` (40 unless given, 240 at most), with `more` saying how many
+were left out. A kind is what Mario can do with the object: `door`, `warp`, `star`, `sign`
+(signs, and those who talk), `coin`, `pole`, `cannon`, `cap`, `grabbable`, `breakable`,
+`hazard` (what hurts him, pushes him or is fought) and `other` (what he can do nothing with:
+scenery, and the game's own helpers). `kinds` names the kinds wanted; left out, all are listed
+but `coin` and `other`, which are many. `within` leaves out what is farther from Mario.
+
+An object's `id` names it while it lives, for `teleport`; `behavior` is the same for every
+object of its sort, so a bot that has learned what `0x13000afc` is knows the next one. A door
+or a warp that leads somewhere has the `exit` it is: the node to give `exit`, and the level and
+area it leads to. The other players' Marios are not among the objects.
+
+### The picture
+
+```json
+{"type":"picture","format":"png","width":640,"height":480,"data":"iVBORw0KGgo..."}
+```
+
+The picture is the one the game last drew, as its player sees it, with the HUD, the chat and
+the minimap: the game's own 320 by 240, each pixel `scale` across. It is read from the game's
+memory, not from the emulator's window, so it is the same behind other windows and at any
+window size, and comes in a few hundredths of a second. It is there to be read only where the
+emulator keeps the picture in the game's memory. Parallel Launcher's ParallelN64 does with
+its GLideN64 graphics plugin as Parallel Launcher sets it up, which is what this was tried
+with; where the picture is not kept, as with GLideN64's framebuffer emulation turned off,
+`picture` is refused and says so. A picture of
+640 by 480 is some 30 to 100 KB as a file, a third more in base64: the busier the picture, the
+larger. Fewer `bits` of each color make a busy one much smaller, four about two thirds of the
+size and three under half, and still plain to see.
 
 ## Getting about in B3313
 
@@ -182,14 +344,36 @@ which for a door or a pipe is also where to go to leave by it. Paintings are not
   this version as Mario arrives, as area 7 of level 8 in every version and area 7 of level 15
   in 1.0.2 hotfix 3. `welcome` lists the levels a warp may name in the game's
   version.
+- **Exits** are the game's own connections, and `exit` follows one as the game does: Mario
+  arrives at the very node the door or the painting names, in whatever level that is, with no
+  walking and nothing to jump into. `done` says where he came out, which is what to record:
+  some of B3313's areas send Mario on at once, and the words then name both places. An exit
+  that leads where a warp may not go is refused, as is one to a node of the same level where
+  Mario cannot arrive, which would stop the game; an exit into another level is taken on the
+  game's own word, as it is for a player who walks in. So a bot can map a level without a
+  step on foot: `map` for the areas and their exits, `exit` or `warp` into each, `map` and
+  `objects` again there for what its exits are.
+- **Teleporting** puts Mario anywhere in his area that has a floor of the area's own under
+  it, and a floor that does not kill him: the game takes a Mario over nothing for one fallen
+  out of the level, so a point over nothing, over a death plane or over a pit is refused.
+  Beside an object or an exit, he is put 200 units in front of it, the way it faces, or
+  behind it if only that side has a floor, or on its spot. A floor that an object carries, as
+  a lift does, does not count as one.
+- **Pressing in steps:** `press` gives the game its holds one after another with no frame
+  between them, as long as the game runs no faster than the bridge looks, which it does not
+  at its own speed: a long jump is the stick, then Z with it, then A with both. A step of a
+  frame or two can be late by one.
 - **Act selectors:** a level started afresh may show its act selector first, or a text box,
   where `playing` is false. The warp gives the level three seconds to load and then presses A
   once a second until Mario runs, which takes the act the selector offers; it fails after 30
   seconds if he still does not, and time the game spends paused is not counted. A `pad` sent
   meanwhile, to choose another act, ends the warp, which is told `done` with `"ok":false`, and
   the game goes on from the act selector as the pad presses.
-- **Learning the maze:** the `moved` news, kept from session to session, is a graph of where
-  each way out of an area leads. The B3313 community's maps, such as
+- **Learning the maze:** `map` tells where each exit of the loaded level leads, and the
+  `moved` news where players really came out, which catches what no warp node tells of: a
+  floor that carries Mario to another area, a fall, B3313 sending him on. The bridge keeps
+  none of it from session to session; a bot that maps keeps its own notes. Levels and areas
+  have numbers and no names in the game. The B3313 community's maps, such as
   [b3313-unpacked](https://github.com/b3313-unpacked/b3313-unpacked) and the
   [B3313 wiki's list of areas](https://b3313.fandom.com/wiki/List_of_Areas), name the rooms and
   their exits for people, though not by the game's level and area numbers.
@@ -230,11 +414,14 @@ for line in lines:
 ## Limits
 
 - A bot sees only its own game: other players as that game draws them, and nothing of an area
-  Mario is not in but the level's warps. The bridge takes no pictures; a bot that looks at the
-  screen takes them of the emulator's window itself.
+  Mario is not in but the level's warp nodes. The picture is the game's own, at its 320 by
+  240, however large the emulator's window is.
 - While a bot holds the controller, a gamepad on that emulator does nothing, and while the bot
   is sending Mario somewhere, the bridge holds it.
-- A `warp`, a `goto`, and a `follow` that cannot keep up on foot, move Mario as no player
-  could. The commands `/warp`, `/goto`, `/follow` and `/stop` let anyone do the same in their
-  own game; the session's host cannot turn them off.
+- A `warp`, an `exit`, a `teleport`, a `heal`, a `goto`, and a `follow` that cannot keep up
+  on foot, move or mend Mario as no player could. The commands `/warp`, `/goto`, `/follow` and
+  `/stop` let anyone do some of the same in their own game; the session's host cannot turn
+  any of it off.
+- The game goes on while a bot thinks. Nothing here pauses it: a bot that thinks for long
+  leaves Mario where he is safe, and has `heal` for when he was not.
 - The game runs at 30 frames a second, so `"frames":30` is about a second.

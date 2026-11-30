@@ -5,6 +5,38 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
+## Not yet released
+
+It plays with 0.4.1 to 0.4.5: what the programs tell each other did not change, and nor did
+the game. All of it is for bots, and for a bot that maps B3313 most of all.
+
+- **A model can play with no program written.** `b3313-bridge mcp` is an MCP server: Claude
+  Code, Claude Desktop or another MCP client starts it, and the model gets the game as tools.
+  A tool that sends Mario somewhere returns once he is there, every result ends with where
+  Mario is now, and what was said in the chat meanwhile is added to it. BOTS.md has the setup,
+  a line for Claude Code.
+- **Paintings are on the map.** `map` now says what each exit of Mario's area is, a door, a
+  warp such as a pipe or a painting, or a place he only arrives at, and where it is and lies
+  from him. Until now a painting's exit had no place and had to be found by walking into it.
+  It also lists the floors that carry Mario to another area as he steps on them.
+- **`exit` takes one of an area's exits as the game would**, to the very node the door or the
+  painting names, and says where Mario came out.
+- **`objects` lists what is in the area**, nearest first: doors, warps, stars, signs, poles
+  and more, each with where it lies from Mario and, for a door or a warp, the exit it is.
+- **`picture` is the game's picture**, read from the game's memory: no window is captured, so
+  it is the same behind other windows and at any window size.
+- **`teleport`** puts Mario at a point of his area, or in front of an object or an exit, and
+  only over a floor he can live on; **`heal`** fills his health; **`press`** holds the
+  controller through several steps in turn and says when the last is over; **`help`** lists
+  the requests.
+- **`look` tells more:** the floor under Mario and whether it is lava or a death plane, what
+  group his action is in, why the game is not playing when it is not, and where each other
+  player lies from him.
+- Requests the bridge refuses name what it does take: an unknown request is answered with the
+  requests there are, an unknown kind of object with the kinds.
+- This is version 2 of the bot API. Nothing was taken from version 1: a bot written for it
+  plays on as it did.
+
 ## 0.4.5
 
 It plays with 0.4.1 to 0.4.4: what the programs tell each other did not change. The game did,

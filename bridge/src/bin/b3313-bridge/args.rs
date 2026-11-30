@@ -21,6 +21,10 @@ Usage:
   b3313-bridge <multiplayer ROM> <emulator PID> <server address or join code>
       Joins with an emulator already running the game, as it is: nothing is built, backed up,
       started or read from the panel's settings.
+  b3313-bridge mcp [--bot-port <port>]
+      Gives a model a game to play: an MCP server over this program's input and output, for
+      Claude Code, Claude Desktop or another MCP client to start. It plays the game whose bot
+      port is named, else B3313_BOT_PORT, else the panel's, else 33130. BOTS.md has the setup.
 
 Options for play and host, each also an environment variable, and else the panel's setting:
   --rom <file>            the multiplayer game (B3313_ROM); else the panel's, or the one built
@@ -65,6 +69,8 @@ pub enum Mode {
         pid: u32,
         server: String,
     },
+    /// An MCP server for a model, which plays a game through its bot port.
+    Mcp,
     Help,
     Version,
 }
@@ -157,6 +163,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), St
     let mode = match words.as_slice() {
         [] | ["help"] => Mode::Help,
         ["version"] => Mode::Version,
+        ["mcp"] => Mode::Mcp,
         ["setup", vanilla, patch] => Mode::Setup {
             vanilla: vanilla.into(),
             patch: patch.into(),
@@ -210,6 +217,10 @@ mod tests {
         assert!(matches!(attach, Ok(Mode::Attach { pid: 1234, .. })));
         let setup = parsed(&["setup", "sm64.z64", "b3313.bps"]).map(|(mode, _)| mode);
         assert!(matches!(setup, Ok(Mode::Setup { .. })));
+        let (mode, flags) =
+            parsed(&["mcp", "--bot-port", "33131"]).unwrap_or((Mode::Help, Flags::default()));
+        assert_eq!(mode, Mode::Mcp);
+        assert_eq!(flags.bot_port.as_deref(), Some("33131"));
         assert!(matches!(parsed(&[]), Ok((Mode::Help, _))));
     }
 

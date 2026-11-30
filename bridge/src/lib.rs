@@ -23,6 +23,7 @@ pub mod json;
 pub mod keyboard;
 pub mod layout;
 pub mod mailbox;
+pub mod mcp;
 pub mod minimap;
 #[cfg(any(windows, target_os = "linux"))]
 mod minimap_turn;
@@ -31,6 +32,7 @@ pub mod objects;
 pub mod pacing;
 #[cfg(any(windows, target_os = "linux"))]
 mod people;
+pub mod picture;
 pub mod player;
 pub mod pointer;
 #[cfg(any(windows, target_os = "linux"))]

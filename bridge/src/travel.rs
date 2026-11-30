@@ -109,6 +109,9 @@ pub enum Order {
     Follow(String),
     /// On foot to a point of the area he is in.
     Go([f32; 3]),
+    /// Out of the area he is in by its warp node of this id, to wherever that leads, as the
+    /// game takes him when he walks through the door or into the painting that has it.
+    Exit(u8),
     /// Nowhere: whatever he was sent to do ends, and the controller is the player's again.
     Stop,
 }
@@ -393,6 +396,9 @@ impl Steer {
 struct Warping {
     level: i16,
     area: Option<u8>,
+    /// The node to arrive by, for a warp through one of the game's own exits, which names
+    /// it; None for a warp that is to find a node of the area itself.
+    node: Option<u8>,
     /// Whether the level is reached and the area is being gone to.
     in_level: bool,
     /// When the warp began, when it was last written, and the game's count of areas loaded
@@ -419,12 +425,72 @@ impl Warping {
         Self {
             level,
             area,
+            node: None,
             // Within the level loaded now, its areas can be asked about at once.
             in_level: area.is_some() && place.0 == level,
             began: None,
             written: None,
             next_press: None,
         }
+    }
+
+    /// The warp out of the area Mario is in by its exit `node`, of the loaded level's `areas`:
+    /// to the level, area and node the exit names, as the game would take him. Why not, if
+    /// the area has no such exit, or it leads where a warp may not go.
+    fn through(areas: &[Area], seen: &Seen<'_>, node: u8) -> Result<Self, String> {
+        let (level, area) = seen.place;
+        let exits = areas
+            .iter()
+            .find(|found| found.index == area)
+            .map_or(&[][..], |found| &found.nodes);
+        let Some(exit) = exits.iter().find(|found| found.id == node) else {
+            let have: Vec<String> = exits.iter().map(|found| found.id.to_string()).collect();
+            return Err(format!(
+                "Area {area} of level {level} has no exit {node}; it has {}.",
+                have.join(", ")
+            ));
+        };
+        let (to_level, to_area) = (i16::from(exit.to_level), exit.to_area);
+        check_place(to_level, Some(to_area))?;
+        if let Some(why) = cannot_enter(seen.game, to_level, to_area) {
+            return Err(why);
+        }
+        // Within the level loaded, it is known whether Mario can arrive by the node; in
+        // another level it is the game's own word, as good as for a player who walks in.
+        let arrives = areas
+            .iter()
+            .find(|found| found.index == to_area)
+            .and_then(|found| found.nodes.iter().find(|found| found.id == exit.to_node))
+            .is_some_and(|found| found.arrives);
+        if to_level == level && !arrives {
+            return Err(format!(
+                "Exit {node} leads to node {} of area {to_area}, where Mario cannot arrive: \
+                 taking it would stop the game.",
+                exit.to_node
+            ));
+        }
+        Ok(Self {
+            level: to_level,
+            area: Some(to_area),
+            node: Some(exit.to_node),
+            in_level: true,
+            began: None,
+            written: None,
+            next_press: None,
+        })
+    }
+
+    /// Where the warp came out, in words. An exit is taken to wherever it leads, which may
+    /// not be where it names: some of B3313's areas send Mario on at once.
+    fn arrival(&self, (level, area): (i16, u8)) -> String {
+        if self.node.is_some() && (level, Some(area)) != (self.level, self.area) {
+            return format!(
+                "At {level}-{area}: the exit names {}-{}, and the game took Mario on from there.",
+                self.level,
+                self.area.unwrap_or_default()
+            );
+        }
+        format!("At {level}-{area}.")
     }
 
     /// Presses A, if it is due, while a warp that was written waits in a level where Mario
@@ -463,6 +529,10 @@ impl Warping {
         {
             // The warp landed, here.
             let (level, area) = seen.place;
+            if self.node.is_some() {
+                // By the game's own exit: wherever it came out is where the exit leads.
+                return Ok(WarpStep::Arrived);
+            }
             if level != self.level {
                 return Ok(WarpStep::Failed(format!(
                     "The game went to {level}-{area} and not to level {}.",
@@ -496,10 +566,14 @@ impl Warping {
             if let Some(why) = cannot_enter(seen.game, self.level, area) {
                 return Ok(WarpStep::Failed(why));
             }
-            match node_into(&moves.areas()?, self.level, area) {
-                Ok(node) => moves.warp(u8::try_from(self.level).unwrap_or(0), area, node)?,
-                Err(why) => return Ok(WarpStep::Failed(why)),
-            }
+            let node = match self.node {
+                Some(node) => node,
+                None => match node_into(&moves.areas()?, self.level, area) {
+                    Ok(node) => node,
+                    Err(why) => return Ok(WarpStep::Failed(why)),
+                },
+            };
+            moves.warp(u8::try_from(self.level).unwrap_or(0), area, node)?;
         } else {
             // Here, and not only where a warp is ordered: `/goto` and `/follow` start a level
             // too, after a player who walked into it.
@@ -668,11 +742,12 @@ impl Kind {
                 }
                 Order::Goto(name) => format!("getting into the game to go to {name}"),
                 Order::Follow(name) => format!("getting into the game to follow {name}"),
-                Order::Go(_) | Order::Stop => "getting into the game".to_owned(),
+                Order::Go(_) | Order::Exit(_) | Order::Stop => "getting into the game".to_owned(),
             },
-            Self::Warp(warping) => match warping.area {
-                Some(area) => format!("warping to {}-{area}", warping.level),
-                None => format!("warping to level {}", warping.level),
+            Self::Warp(warping) => match (warping.area, warping.node) {
+                (Some(area), Some(_)) => format!("leaving by an exit to {}-{area}", warping.level),
+                (Some(area), None) => format!("warping to {}-{area}", warping.level),
+                (None, _) => format!("warping to level {}", warping.level),
             },
             Self::Goto { name, .. } => format!("going to {name}"),
             Self::Follow(following) => format!("following {}", following.name),
@@ -736,7 +811,15 @@ impl Travel {
         seen: &Seen<'_>,
         moves: &mut impl Moves,
     ) -> io::Result<(Result<String, String>, Vec<Report>)> {
-        let kind = match Self::kind_for(order, seen) {
+        let kind = match order {
+            // An exit is one of the loaded area's own, which only the game can be asked for.
+            Order::Exit(node) if seen.playing && !seen.paused => {
+                Warping::through(&moves.areas()?, seen, node)
+                    .map(|warping| Some(Kind::Warp(warping)))
+            }
+            order => Self::kind_for(order, seen),
+        };
+        let kind = match kind {
             Ok(Some(kind)) => kind,
             Ok(None) => {
                 let reports = self.end("Stopped.");
@@ -771,7 +854,7 @@ impl Travel {
                 Order::Goto(_) | Order::Follow(_) => {
                     Ok(Some(Kind::Enter(Entering::new(order, seen.now))))
                 }
-                Order::Go(_) => Err("Mario is not in a level now.".to_owned()),
+                Order::Go(_) | Order::Exit(_) => Err("Mario is not in a level now.".to_owned()),
                 Order::Stop => Ok(None),
             };
         }
@@ -815,6 +898,8 @@ impl Travel {
                 progress: Progress::default(),
             },
             Order::Go(_) => return Err("That is no point.".to_owned()),
+            // Taken by `order`, which has the game to ask, before it comes here.
+            Order::Exit(_) => return Err("The game cannot be asked for its exits now.".to_owned()),
         }))
     }
 
@@ -902,7 +987,7 @@ impl Travel {
             }
             Kind::Warp(warping) => Ok(match warping.advance(seen, moves)? {
                 WarpStep::Underway => Turn::Going,
-                WarpStep::Arrived => Turn::Done(format!("At {}-{}.", seen.place.0, seen.place.1)),
+                WarpStep::Arrived => Turn::Done(warping.arrival(seen.place)),
                 WarpStep::Failed(why) => Turn::Failed(why),
             }),
             Kind::Go { to, progress } => {
@@ -1154,6 +1239,7 @@ mod tests {
             stars: 0,
             lives: 4,
             camera_yaw: Some(0),
+            floor: None,
         }
     }
 
@@ -1263,6 +1349,7 @@ mod tests {
                     arrives: id < 0xF0,
                 })
                 .collect(),
+            instant: Vec::new(),
         }
     }
 
@@ -1865,6 +1952,139 @@ mod tests {
         let (_, _) = stuck.order(follow, Origin::Chat, &at_menu(start), &mut record)?;
         let reports = stuck.step(&at_menu(start + ENTER_LIMIT), &mut record)?;
         assert_eq!(reports.first().map(|report| report.done), Some(false));
+        Ok(())
+    }
+
+    /// An area whose exits are these: each node's id, and the level, area and node it names.
+    /// Mario can arrive by every one of them.
+    fn exits(index: u8, to: &[(u8, (u8, u8, u8))]) -> Area {
+        Area {
+            index,
+            nodes: to
+                .iter()
+                .map(|&(id, (to_level, to_area, to_node))| WarpNode {
+                    id,
+                    to_level,
+                    to_area,
+                    to_node,
+                    position: None,
+                    arrives: true,
+                })
+                .collect(),
+            instant: Vec::new(),
+        }
+    }
+
+    /// Level 6: in area 1, a painting to 9-2, a door to area 2 by its node 3, a door to a
+    /// node area 2 lacks, a painting to an area that stops the game, and one to the title
+    /// screen.
+    fn level_six() -> Vec<Area> {
+        vec![
+            exits(
+                1,
+                &[
+                    (25, (9, 2, 10)),
+                    (17, (6, 2, 3)),
+                    (18, (6, 2, 99)),
+                    (19, (8, 7, 10)),
+                    (20, (1, 1, 10)),
+                ],
+            ),
+            exits(2, &[(3, (6, 1, 17))]),
+        ]
+    }
+
+    #[test]
+    fn an_exit_is_taken_to_the_node_it_names_wherever_that_comes_out() -> io::Result<()> {
+        let start = Instant::now();
+        let here = [0.0; 3];
+        let mut record = Record {
+            areas: level_six(),
+            ..Record::default()
+        };
+        let mut travel = Travel::default();
+        let at = seen(start, (6, 1), 5, here, &[]);
+        let (taken, _) = travel.order(Order::Exit(25), Origin::Bot(7), &at, &mut record)?;
+        assert_eq!(taken.as_deref(), Ok("Leaving by an exit to 9-2."));
+        travel.step(&at, &mut record)?;
+        // Straight to the node the exit names, in a level that is not loaded to be asked.
+        assert_eq!(record.done, ["warp 9-2 node 0xa"]);
+        let later = start + Duration::from_secs(2);
+        let reports = travel.step(&seen(later, (9, 2), 6, here, &[]), &mut record)?;
+        assert_eq!(
+            reports,
+            [Report {
+                origin: Origin::Bot(7),
+                done: true,
+                words: "At 9-2.".into()
+            }]
+        );
+
+        // Some of B3313's areas send Mario on at once: where he came out is where the exit
+        // leads, and no failure of the warp.
+        send(
+            &mut travel,
+            Order::Exit(25),
+            Origin::Bot(8),
+            &at,
+            &mut record,
+        )?;
+        travel.step(&at, &mut record)?;
+        let reports = travel.step(&seen(later, (14, 3), 6, here, &[]), &mut record)?;
+        let said = reports
+            .first()
+            .map(|report| (report.done, report.words.as_str()));
+        let sent_on = "At 14-3: the exit names 9-2, and the game took Mario on from there.";
+        assert_eq!(said, Some((true, sent_on)));
+
+        // Within the level: by the node the door names, not one the bridge would pick.
+        send(
+            &mut travel,
+            Order::Exit(17),
+            Origin::Bot(9),
+            &at,
+            &mut record,
+        )?;
+        travel.step(&at, &mut record)?;
+        assert_eq!(
+            record.done.last().map(String::as_str),
+            Some("warp 6-2 node 0x3")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_exit_that_would_stop_the_game_or_is_none_is_refused() -> io::Result<()> {
+        let start = Instant::now();
+        let mut record = Record {
+            areas: level_six(),
+            ..Record::default()
+        };
+        let mut travel = Travel::default();
+        let at = seen(start, (6, 1), 5, [0.0; 3], &[]);
+        for (node, why) in [
+            // Area 2 has no node 99 for Mario to arrive by.
+            (18, "where Mario cannot arrive"),
+            (19, "stops the game"),
+            (20, "the title screen"),
+            (99, "has no exit 99; it has 25, 17, 18, 19, 20."),
+        ] {
+            let (taken, _) = travel.order(Order::Exit(node), Origin::Chat, &at, &mut record)?;
+            assert!(
+                taken.as_ref().is_err_and(|said| said.contains(why)),
+                "{node}: {taken:?}"
+            );
+        }
+        // At a menu there is no area to leave.
+        let menu = Seen {
+            playing: false,
+            in_level: false,
+            ..at
+        };
+        let (taken, _) = travel.order(Order::Exit(25), Origin::Chat, &menu, &mut record)?;
+        assert_eq!(taken, Err("Mario is not in a level now.".to_owned()));
+        assert_eq!(travel.doing(), None);
+        assert!(record.done.is_empty(), "nothing was written to the game");
         Ok(())
     }
 }
