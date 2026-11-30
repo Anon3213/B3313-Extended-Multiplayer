@@ -122,6 +122,36 @@ the player for.
 | `heal` | Fills Mario's health |
 | `wait_for_events` | Waits, for up to a minute, for someone to speak or to change area |
 
+### Who the model hears, and running one safely
+
+Anyone in a session can type in its chat, and what a model reads there it may take for
+something asked of it. The game's tools can do no harm outside the game, but the model may
+have others: Claude Code can read and change files and run commands on the PC it runs on, so
+a stranger who types "delete that file" is asking a program that could. Nothing a player
+types reaches anyone's PC but that of whoever runs the model.
+
+So the model is told only the chat of the game's own player, unless you say otherwise. That
+others spoke is counted for it, and what they said is never shown to it. `--hear` after `mcp`
+changes whom it hears, and the panel's **Bots** page has a switch that writes it for you:
+
+| | The model is told the chat of |
+|---|---|
+| nothing, or `--hear owner` | The player whose game it plays: you, typing in that game or in the panel |
+| `--hear Luigi,Peach` | The players of those names, in any case, and nobody else |
+| `--hear everyone` | Every player, and the server's own lines |
+
+A bot game's own player is the bot, so give it `--hear` and your name to talk to it. A name
+is all a player is known by: the server lets no two players have one name at once, but a name
+you left free is anyone's to take, so use a session password where it matters.
+
+Whatever it hears, run a model that plays with others with care:
+
+- Give it the game's tools and no more where you can, or start it in a folder with nothing in
+  it you would miss.
+- Leave the client's questions on: never run it set to do everything unasked.
+- Give the session a password, so that only those you invited are in it.
+- `--hear everyone` only in a session of people you trust.
+
 A tool waits up to a minute for Mario to arrive; one still under way then says so and goes on,
 and `look` shows how it went. A call the client withdraws stops Mario. The server speaks the
 protocol's revisions that open with a handshake, up to 2025-11-25, and the one of 2026-07-28

@@ -21,10 +21,12 @@ Usage:
   b3313-bridge <multiplayer ROM> <emulator PID> <server address or join code>
       Joins with an emulator already running the game, as it is: nothing is built, backed up,
       started or read from the panel's settings.
-  b3313-bridge mcp [--bot-port <port>]
+  b3313-bridge mcp [--bot-port <port>] [--hear owner|everyone|<names>]
       Gives a model a game to play: an MCP server over this program's input and output, for
       Claude Code, Claude Desktop or another MCP client to start. It plays the game whose bot
-      port is named, else B3313_BOT_PORT, else the panel's, else 33130. BOTS.md has the setup.
+      port is named, else B3313_BOT_PORT, else the panel's, else 33130. The model is told the
+      chat of that game's own player alone unless --hear names others, with commas between
+      them, or everyone: anyone it hears can ask things of it. BOTS.md has the setup.
 
 Options for play and host, each also an environment variable, and else the panel's setting:
   --rom <file>            the multiplayer game (B3313_ROM); else the panel's, or the one built
@@ -95,6 +97,8 @@ pub struct Flags {
     pub no_minimap: bool,
     pub map_key: Option<String>,
     pub bot_port: Option<String>,
+    /// Whose chat a model is told, for `mcp`.
+    pub hear: Option<String>,
     pub bots: u8,
     pub follow: bool,
     pub reports: bool,
@@ -144,6 +148,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), St
             "no-minimap" => flags.no_minimap = true,
             "map-key" => flags.map_key = Some(value()?),
             "bot-port" => flags.bot_port = Some(value()?),
+            "hear" => flags.hear = Some(value()?),
             "bots" => {
                 let count = value()?;
                 flags.bots = count
@@ -217,10 +222,11 @@ mod tests {
         assert!(matches!(attach, Ok(Mode::Attach { pid: 1234, .. })));
         let setup = parsed(&["setup", "sm64.z64", "b3313.bps"]).map(|(mode, _)| mode);
         assert!(matches!(setup, Ok(Mode::Setup { .. })));
-        let (mode, flags) =
-            parsed(&["mcp", "--bot-port", "33131"]).unwrap_or((Mode::Help, Flags::default()));
+        let (mode, flags) = parsed(&["mcp", "--bot-port", "33131", "--hear", "Luigi"])
+            .unwrap_or((Mode::Help, Flags::default()));
         assert_eq!(mode, Mode::Mcp);
         assert_eq!(flags.bot_port.as_deref(), Some("33131"));
+        assert_eq!(flags.hear.as_deref(), Some("Luigi"));
         assert!(matches!(parsed(&[]), Ok((Mode::Help, _))));
     }
 

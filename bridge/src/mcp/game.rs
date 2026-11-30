@@ -18,6 +18,8 @@ const WELCOME_WITHIN: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(40);
 /// The most news kept for a model that asks nothing; the oldest goes first.
 const NEWS_MOST: usize = 200;
+/// The most of the model's own lines remembered until the chat brings them back.
+const SAID_MOST: usize = 16;
 
 /// How a wait for the bridge ended without what was waited for.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +38,51 @@ struct Link {
     received: Vec<u8>,
 }
 
+/// Whose lines of the chat the model is told. Anyone in a session can type to a bot, and a
+/// model that has other tools than the game's, as one in Claude Code has for files and
+/// commands, can be asked by a stranger to use them. So unless its player says otherwise it
+/// is told only what its own player says, and never who else said what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hear {
+    /// Only the player whose game the bot plays, by the name the bridge gave at its welcome:
+    /// the bot's owner, typing in that game or in the panel.
+    Owner,
+    /// Only the players of these names, in any case.
+    Named(Vec<String>),
+    Everyone,
+}
+
+impl Hear {
+    /// Reads the option as typed: `owner`, `everyone`, or names with commas between them.
+    #[must_use]
+    pub fn named(text: &str) -> Self {
+        match text.trim().to_lowercase().as_str() {
+            "owner" | "" => Self::Owner,
+            "everyone" => Self::Everyone,
+            names => Self::Named(
+                names
+                    .split(',')
+                    .map(|name| name.trim().to_owned())
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Whether a line said by `from` is told, in a game whose own player is `owner`. The
+    /// server's own lines, and those of a player the game has no name for, are nobody's the
+    /// model was set to hear.
+    fn allows(&self, from: Option<&str>, owner: Option<&str>) -> bool {
+        let Some(from) = from.map(str::to_lowercase) else {
+            return *self == Self::Everyone;
+        };
+        match self {
+            Self::Everyone => true,
+            Self::Owner => owner.is_some_and(|owner| owner.to_lowercase() == from),
+            Self::Named(names) => names.contains(&from),
+        }
+    }
+}
+
 /// The link to one game's bot port.
 #[derive(Debug)]
 pub(super) struct Game {
@@ -46,17 +93,68 @@ pub(super) struct Game {
     /// What happened that the model has not been told yet, in words.
     pub news: VecDeque<String>,
     next_id: u32,
+    hear: Hear,
+    /// How many lines of the chat were kept from the model since it was last told how many.
+    unheard: u32,
+    /// The lines the model said that the chat has yet to bring back, which are not news.
+    said: VecDeque<String>,
 }
 
 impl Game {
-    pub(super) const fn new(port: u16) -> Self {
+    pub(super) const fn new(port: u16, hear: Hear) -> Self {
         Self {
             port,
             link: None,
             welcome: None,
             news: VecDeque::new(),
             next_id: 1,
+            hear,
+            unheard: 0,
+            said: VecDeque::new(),
         }
+    }
+
+    /// Notes a line the model is saying, so that the chat bringing it back is not told to
+    /// the model as its player's.
+    pub(super) fn saying(&mut self, line: &str) {
+        if self.said.len() >= SAID_MOST {
+            self.said.pop_front();
+        }
+        self.said.push_back(line.trim().to_owned());
+    }
+
+    /// How many lines of the chat were kept from the model since this was last asked.
+    pub(super) fn take_unheard(&mut self) -> u32 {
+        std::mem::take(&mut self.unheard)
+    }
+
+    /// Whether a line of the chat is one to tell the model: not its own come back, and said
+    /// by someone it is set to hear. One that is neither is counted, and that is all.
+    fn is_heard(&mut self, message: &Value) -> bool {
+        let from = message.get("from").and_then(Value::as_str);
+        let owner = self
+            .welcome
+            .as_ref()
+            .and_then(|welcome| welcome.get("name"));
+        let owner = owner.and_then(Value::as_str);
+        let line = message
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let is_own = from.is_some() && from == owner;
+        if let Some(at) = self
+            .said
+            .iter()
+            .position(|said| is_own && said == line.trim())
+        {
+            self.said.remove(at);
+            return false;
+        }
+        let allowed = self.hear.allows(from, owner);
+        if !allowed {
+            self.unheard = self.unheard.saturating_add(1);
+        }
+        allowed
     }
 
     /// Why no game answers at the port, for a model to tell its player.
@@ -173,6 +271,10 @@ impl Game {
 
     /// Keeps what the bridge sent unasked as news, in words, if it is news.
     fn note(&mut self, message: &Value) {
+        let is_chat = message.get("type").and_then(Value::as_str) == Some("chat");
+        if is_chat && !self.is_heard(message) {
+            return;
+        }
         if let Some(line) = words::news(message) {
             if self.news.len() >= NEWS_MOST {
                 self.news.pop_front();

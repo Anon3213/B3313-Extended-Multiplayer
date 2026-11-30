@@ -9,6 +9,7 @@ mod report;
 
 use args::{Flags, Mode, USAGE};
 use b3313_bridge::client::resolve;
+use b3313_bridge::mcp::Hear;
 use b3313_bridge::player::PlayerSettings;
 use b3313_bridge::session::{self, Input, Options};
 use b3313_protocol::PROTOCOL_VERSION;
@@ -146,7 +147,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     if mode == Mode::Mcp {
         // Its client ends it by closing its input, and Ctrl+C ends it at once, as it is in no
         // session to leave. Nothing but the protocol may be printed.
-        return Ok(b3313_bridge::mcp::serve(play::mcp_port(&flags)?, VERSION)?);
+        let hear = Hear::named(flags.hear.as_deref().unwrap_or_default());
+        return Ok(b3313_bridge::mcp::serve(
+            play::mcp_port(&flags)?,
+            hear,
+            VERSION,
+        )?);
     }
     leave_on_ctrl_c();
     match mode {

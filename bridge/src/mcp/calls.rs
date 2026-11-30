@@ -320,7 +320,11 @@ fn run(
             "Mario's health is full.",
             cancelled,
         ),
-        "say" => ask(game, "say", arguments, cancelled).map(|_| words_only("Said.\n".to_owned())),
+        "say" => {
+            let line = arguments.get("text").and_then(Value::as_str);
+            game.saying(line.unwrap_or_default());
+            ask(game, "say", arguments, cancelled).map(|_| words_only("Said.\n".to_owned()))
+        }
         "wait_for_events" => wait_for_events(game, arguments, cancelled),
         _ => return None,
     })
@@ -329,10 +333,18 @@ fn run(
 /// What was said and what happened since the model was last told, as the end of a result.
 fn news(game: &mut Game) -> String {
     let news = game.take_news();
+    // That others spoke is told, and not what they said: it is kept from the model so that
+    // nobody but those its player chose can ask anything of it.
+    let unheard = match game.take_unheard() {
+        0 => String::new(),
+        lines => {
+            format!("({lines} chat lines from players you are not set to hear were left out.)\n")
+        }
+    };
     if news.is_empty() {
-        return String::new();
+        return unheard;
     }
-    let mut told = "Since your last call:\n".to_owned();
+    let mut told = format!("{unheard}Since your last call:\n");
     let skipped = news.len().saturating_sub(NEWS_TOLD_MOST);
     if skipped > 0 {
         let _ = writeln!(told, "  ({skipped} earlier things are left out.)");

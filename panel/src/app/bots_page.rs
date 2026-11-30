@@ -36,6 +36,9 @@ pub(super) struct BotGames {
     /// turned off, which may have been set by hand in the panel's preferences: turned on again,
     /// it is that port again.
     own_port_when_off: Option<u16>,
+    /// Whether the command shown for a model has it hear every player's chat, and not its
+    /// own player's alone.
+    hear_everyone: bool,
 }
 
 /// The longest the focus is held while bot games open; they are usually in the session, their
@@ -51,6 +54,7 @@ impl Default for BotGames {
             joined_with: None,
             focus_held_until: None,
             own_port_when_off: None,
+            hear_everyone: false,
         }
     }
 }
@@ -173,27 +177,32 @@ fn bridge_program() -> Option<PathBuf> {
 
 /// What follows the program's name for a model to play the game at `port`: the port is named
 /// only when it is not the one the bridge takes unasked.
-fn mcp_arguments(port: u16) -> Vec<String> {
+/// The model hears its own player alone unless `everyone` is to be heard, which is said.
+fn mcp_arguments((port, everyone): (u16, bool)) -> Vec<String> {
     let mut arguments = vec!["mcp".to_owned()];
     if port != bots::DEFAULT_PORT {
         arguments.extend(["--bot-port".to_owned(), port.to_string()]);
     }
+    if everyone {
+        arguments.extend(["--hear".to_owned(), "everyone".to_owned()]);
+    }
     arguments
 }
 
-/// The command that tells Claude Code of the game at `port`, played through `bridge`.
-fn claude_code_command(bridge: &Path, port: u16) -> String {
+/// The command that tells Claude Code of the game at a port, played through `bridge`, and
+/// whether the model hears everyone in the chat.
+fn claude_code_command(bridge: &Path, game: (u16, bool)) -> String {
     format!(
         "claude mcp add b3313 -- \"{}\" {}",
         bridge.display(),
-        mcp_arguments(port).join(" ")
+        mcp_arguments(game).join(" ")
     )
 }
 
 /// The same for Claude Desktop: the entry to add under `mcpServers` in its file of servers.
-fn claude_desktop_entry(bridge: &Path, port: u16) -> String {
+fn claude_desktop_entry(bridge: &Path, game: (u16, bool)) -> String {
     let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
-    let arguments: Vec<String> = mcp_arguments(port).iter().map(|one| quoted(one)).collect();
+    let arguments: Vec<String> = mcp_arguments(game).iter().map(|one| quoted(one)).collect();
     format!(
         "\"b3313\": {{\n  \"command\": {},\n  \"args\": [{}]\n}}",
         quoted(&bridge.display().to_string()),
@@ -266,8 +275,9 @@ impl Panel {
                 ))
                 .into_any_element();
         };
-        let command = claude_code_command(&bridge, port);
-        let entry = claude_desktop_entry(&bridge, port);
+        let everyone = self.play.bots.hear_everyone;
+        let command = claude_code_command(&bridge, (port, everyone));
+        let entry = claude_desktop_entry(&bridge, (port, everyone));
         let copy = |id: &'static str, text: &'static str, copied: String, said: &'static str| {
             Button::new(id, text)
                 .small()
@@ -288,6 +298,21 @@ impl Panel {
                     "Claude can be the bot, with no program written. Tell it of your game once, \
                      then turn on Let a bot play your game and join a session.",
                 ),
+            ))
+            .child(switch(
+                theme,
+                "model-hear-everyone",
+                "Claude hears every player",
+                "Off, Claude is told only what you say in the chat, and that others spoke but \
+                 not what they said. On, anyone in the session can ask things of it, and a \
+                 Claude that can reach your files could be asked for those: turn it on only \
+                 in a session of people you trust. It is part of the command below, so give \
+                 Claude the command again after changing it.",
+                everyone,
+                cx.listener(|this, _, _, cx| {
+                    this.play.bots.hear_everyone = !this.play.bots.hear_everyone;
+                    cx.notify();
+                }),
             ))
             .child(label(theme, "Claude Code: run this in a terminal"))
             .child(
@@ -327,8 +352,9 @@ impl Panel {
             )
             .child(hint(
                 theme,
-                "For a bot game, add --bot-port and the port Bot games lists for it. BOTS.md, \
-                 beside this program, has the tools a model gets.",
+                "For a bot game, add --bot-port and the port Bot games lists for it, and --hear \
+                 and your name, as its own player is the bot. BOTS.md, beside this program, \
+                 has the tools a model gets and how to run one safely.",
             ))
             .into_any_element()
     }
@@ -574,16 +600,21 @@ mod tests {
     #[test]
     fn a_model_is_given_the_bridge_and_the_port_only_when_it_is_not_the_usual() {
         let bridge = Path::new(r"C:\Games\B3313 \b3313-bridge.exe");
+        // Unless everyone is to be heard, nothing says so: the model hears its player alone.
         assert_eq!(
-            claude_code_command(bridge, bots::DEFAULT_PORT),
+            claude_code_command(bridge, (bots::DEFAULT_PORT, false)),
             r#"claude mcp add b3313 -- "C:\Games\B3313 \b3313-bridge.exe" mcp"#
         );
-        assert!(claude_code_command(bridge, 33131).ends_with(" mcp --bot-port 33131"));
+        assert!(claude_code_command(bridge, (33131, false)).ends_with(" mcp --bot-port 33131"));
+        assert!(
+            claude_code_command(bridge, (bots::DEFAULT_PORT, true))
+                .ends_with(" mcp --hear everyone")
+        );
         // In Claude Desktop's file the path is JSON, its backslashes doubled.
         assert_eq!(
-            claude_desktop_entry(bridge, 33131),
+            claude_desktop_entry(bridge, (33131, true)),
             "\"b3313\": {\n  \"command\": \"C:\\\\Games\\\\B3313 \\\\b3313-bridge.exe\",\n  \
-             \"args\": [\"mcp\", \"--bot-port\", \"33131\"]\n}"
+             \"args\": [\"mcp\", \"--bot-port\", \"33131\", \"--hear\", \"everyone\"]\n}"
         );
     }
 

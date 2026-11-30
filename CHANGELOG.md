@@ -5,6 +5,19 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
+## Not yet released
+
+It plays with 0.4.1 to 0.4.7: what the programs tell each other did not change, and nor did
+the game.
+
+- **A model hears only its own player's chat, unless you say otherwise.** Anyone in a session
+  can type to a bot, and a model that can reach your files could be asked for them by a
+  stranger. `b3313-bridge mcp` now tells the model what its own player says and nothing of
+  what others say, only that they spoke; `--hear` names other players, or `everyone`. The
+  panel's Bots page has the switch, **Claude hears every player**, off unless you turn it on.
+  Until now it was told every line. BOTS.md says how to run a model safely.
+- A model is no longer told its own lines as they come back in the chat.
+
 ## 0.4.7
 
 There is no 0.4.6 to download: this is it. A crate the programs are built with was withdrawn
