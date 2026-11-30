@@ -1,6 +1,7 @@
 //! The Bots page: whether a bot on this PC may play the player's own game, and games beside it
 //! for bots to play in the player's session (`crate::bot_games`), started and stopped here.
 
+use super::messages::ToastTone;
 use super::overview::{hint, label};
 use super::play_page::PlayState;
 use super::preferences_page::choice;
@@ -11,11 +12,12 @@ use crate::icons::IconName;
 use crate::join::Request;
 use crate::page_layout::ArrangedPage;
 use crate::preferences::server_parts;
-use crate::theme::{Theme, scaled};
+use crate::theme::{MONO, Theme, scaled};
 use crate::widgets::{Button, OneLine as _, Tone, card, card_header, dot, switch};
 use b3313_bridge::bots;
 use b3313_protocol::secure::{PublicKey, join_code};
-use gpui::{AnyElement, Context, SharedString, div, prelude::*};
+use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The bot games: how many to start, those running, and the player's request for the session
@@ -157,6 +159,48 @@ impl BotGames {
     }
 }
 
+/// The `b3313-bridge` beside this program, which a model plays through (`b3313-bridge mcp`),
+/// if it is there.
+fn bridge_program() -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "b3313-bridge.exe"
+    } else {
+        "b3313-bridge"
+    };
+    let bridge = std::env::current_exe().ok()?.parent()?.join(name);
+    bridge.is_file().then_some(bridge)
+}
+
+/// What follows the program's name for a model to play the game at `port`: the port is named
+/// only when it is not the one the bridge takes unasked.
+fn mcp_arguments(port: u16) -> Vec<String> {
+    let mut arguments = vec!["mcp".to_owned()];
+    if port != bots::DEFAULT_PORT {
+        arguments.extend(["--bot-port".to_owned(), port.to_string()]);
+    }
+    arguments
+}
+
+/// The command that tells Claude Code of the game at `port`, played through `bridge`.
+fn claude_code_command(bridge: &Path, port: u16) -> String {
+    format!(
+        "claude mcp add b3313 -- \"{}\" {}",
+        bridge.display(),
+        mcp_arguments(port).join(" ")
+    )
+}
+
+/// The same for Claude Desktop: the entry to add under `mcpServers` in its file of servers.
+fn claude_desktop_entry(bridge: &Path, port: u16) -> String {
+    let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+    let arguments: Vec<String> = mcp_arguments(port).iter().map(|one| quoted(one)).collect();
+    format!(
+        "\"b3313\": {{\n  \"command\": {},\n  \"args\": [{}]\n}}",
+        quoted(&bridge.display().to_string()),
+        arguments.join(", ")
+    )
+}
+
 impl Panel {
     pub(super) fn render_bots_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
@@ -167,6 +211,7 @@ impl Panel {
         let panels = vec![
             ("yours", Some(self.render_own_bot(&theme, cx))),
             ("games", Some(self.render_bot_games(&theme, cx))),
+            ("model", Some(self.render_model_setup(&theme, cx))),
         ];
         let body = self.arranged(&theme, ArrangedPage::Bots, panels, cx);
         let actions = vec![self.arrange_button(ArrangedPage::Bots, cx)];
@@ -178,9 +223,9 @@ impl Panel {
         let port = self.play.bots.own_port(self.preferences.bot_port);
         let detail = format!(
             "While you are in a session, a program on this PC alone can connect to \
-             127.0.0.1:{port} and play your game: see where Mario and everyone else are, hold \
-             its controller, chat, and warp, go to a player or follow one. BOTS.md, beside \
-             this program, says how to write one. Applies the next time you join."
+             127.0.0.1:{port} and play your game: see it, hold its controller, chat, and send \
+             Mario about. BOTS.md, beside this program, says how to write one. Applies the \
+             next time you join."
         );
         card(theme)
             .p_5()
@@ -201,6 +246,89 @@ impl Panel {
                     this.save_preferences();
                     cx.notify();
                 }),
+            ))
+            .into_any_element()
+    }
+
+    /// How to give a model such as Claude the player's game: the command for Claude Code, shown
+    /// and copied, and the entry for Claude Desktop's list of servers, copied.
+    fn render_model_setup(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let port = self.play.bots.own_port(self.preferences.bot_port);
+        let Some(bridge) = bridge_program() else {
+            return card(theme)
+                .p_5()
+                .gap_3()
+                .child(card_header(theme, "For a model", None))
+                .child(hint(
+                    theme,
+                    "b3313-bridge is not beside this program, and it is what a model plays \
+                     through. BOTS.md has the setup.",
+                ))
+                .into_any_element();
+        };
+        let command = claude_code_command(&bridge, port);
+        let entry = claude_desktop_entry(&bridge, port);
+        let copy = |id: &'static str, text: &'static str, copied: String, said: &'static str| {
+            Button::new(id, text)
+                .small()
+                .icon(IconName::Copy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                    this.show_toast(ToastTone::Success, said.to_owned());
+                    cx.notify();
+                }))
+        };
+        card(theme)
+            .p_5()
+            .gap_3()
+            .child(card_header(
+                theme,
+                "For a model",
+                Some(
+                    "Claude can be the bot, with no program written. Tell it of your game once, \
+                     then turn on Let a bot play your game and join a session.",
+                ),
+            ))
+            .child(label(theme, "Claude Code: run this in a terminal"))
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(theme.hover)
+                    .font_family(MONO)
+                    .text_sm()
+                    .child(self.shown_text(&command)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(copy(
+                        "model-copy-code",
+                        "Copy the command",
+                        command.clone(),
+                        "Command copied",
+                    ))
+                    .child(
+                        copy(
+                            "model-copy-desktop",
+                            "Copy for Claude Desktop",
+                            entry,
+                            "Entry copied",
+                        )
+                        .tone(Tone::Quiet)
+                        .tooltip(
+                            "The entry for \"mcpServers\" in claude_desktop_config.json; start \
+                             Claude Desktop again after adding it",
+                        ),
+                    ),
+            )
+            .child(hint(
+                theme,
+                "For a bot game, add --bot-port and the port Bot games lists for it. BOTS.md, \
+                 beside this program, has the tools a model gets.",
             ))
             .into_any_element()
     }
@@ -439,8 +567,25 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::BotGames;
+    use super::{BotGames, claude_code_command, claude_desktop_entry};
     use b3313_bridge::bots;
+    use std::path::Path;
+
+    #[test]
+    fn a_model_is_given_the_bridge_and_the_port_only_when_it_is_not_the_usual() {
+        let bridge = Path::new(r"C:\Games\B3313 \b3313-bridge.exe");
+        assert_eq!(
+            claude_code_command(bridge, bots::DEFAULT_PORT),
+            r#"claude mcp add b3313 -- "C:\Games\B3313 \b3313-bridge.exe" mcp"#
+        );
+        assert!(claude_code_command(bridge, 33131).ends_with(" mcp --bot-port 33131"));
+        // In Claude Desktop's file the path is JSON, its backslashes doubled.
+        assert_eq!(
+            claude_desktop_entry(bridge, 33131),
+            "\"b3313\": {\n  \"command\": \"C:\\\\Games\\\\B3313 \\\\b3313-bridge.exe\",\n  \
+             \"args\": [\"mcp\", \"--bot-port\", \"33131\"]\n}"
+        );
+    }
 
     #[test]
     fn the_switch_turned_on_again_gives_back_the_port_it_had() {

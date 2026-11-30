@@ -113,12 +113,11 @@ impl Panel {
         let page_width = window.viewport_size().width / window.rem_size() * 16.
             - self.shown_sidebar_width()
             - PAGE_MARGINS;
-        let mut actions = if self.running.is_some() {
-            Vec::new()
-        } else {
-            server_buttons(self, cx)
-        };
-        actions.push(self.arrange_button(ArrangedPage::Players, cx));
+        // Arrange first and what the page is for last, at the corner, as on every page.
+        let mut actions = vec![self.arrange_button(ArrangedPage::Players, cx)];
+        if self.running.is_none() {
+            actions.extend(server_buttons(self, cx));
+        }
         let panels = vec![
             ("chat", Some(self.render_server_chat(&theme, cx))),
             (

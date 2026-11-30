@@ -84,7 +84,11 @@ impl ArrangedPage {
             panel("about", "About"),
             panel("reset", "Reset"),
         ];
-        const BOTS: &[PagePanel] = &[panel("yours", "Your game"), panel("games", "Bot games")];
+        const BOTS: &[PagePanel] = &[
+            panel("yours", "Your game"),
+            panel("games", "Bot games"),
+            panel("model", "For a model"),
+        ];
         match self {
             Self::Play => PLAY,
             Self::Bots => BOTS,

@@ -75,7 +75,9 @@ output. It connects to a game's bot port and gives the model the requests below 
 shaped for a model that takes turns: a tool that sends Mario somewhere returns once he is
 there, every result ends with the game's own word for where he is, and what was said in the
 chat meanwhile is added to it. Set the game up as above, with the bot switch on or a bot game
-started, and then tell the client of the server once.
+started, and then tell the client of the server once. The panel's **Bots** page shows the
+command for Claude Code with the program's own path on your PC, and copies it, or the entry for
+Claude Desktop, at a click.
 
 - **Claude Code:** from a terminal, with the path of the `b3313-bridge` beside the panel:
 

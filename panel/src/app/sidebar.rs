@@ -217,7 +217,8 @@ impl Panel {
                 theme.success,
                 theme.success_soft,
             ),
-            None => ("Stopped".to_owned(), theme.text_faint, theme.surface),
+            // Named, as the Play page's own "Not joined" stands beside it.
+            None => ("Server stopped".to_owned(), theme.text_faint, theme.surface),
         };
         let status_box = div()
             .id("server-status")

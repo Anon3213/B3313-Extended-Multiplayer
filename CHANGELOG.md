@@ -13,8 +13,12 @@ the game. All of it is for bots, and for a bot that maps B3313 most of all.
 - **A model can play with no program written.** `b3313-bridge mcp` is an MCP server: Claude
   Code, Claude Desktop or another MCP client starts it, and the model gets the game as tools.
   A tool that sends Mario somewhere returns once he is there, every result ends with where
-  Mario is now, and what was said in the chat meanwhile is added to it. BOTS.md has the setup,
-  a line for Claude Code.
+  Mario is now, and what was said in the chat meanwhile is added to it. The panel's Bots page
+  shows the one command that sets it up in Claude Code, and copies it or the entry for Claude
+  Desktop; BOTS.md has the rest.
+- **The panel:** the sidebar says "Server stopped", not "Stopped", which on the Play page
+  read as the game's; and the Players page has its Start server button at the corner, where
+  the other pages have theirs.
 - **Paintings are on the map.** `map` now says what each exit of Mario's area is, a door, a
   warp such as a pipe or a painting, or a place he only arrives at, and where it is and lies
   from him. Until now a painting's exit had no place and had to be found by walking into it.
