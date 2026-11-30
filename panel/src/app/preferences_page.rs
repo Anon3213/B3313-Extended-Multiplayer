@@ -60,7 +60,13 @@ impl Panel {
             "How this panel looks and behaves for you. Saved apart from the server's settings, \
              in {kept_in}"
         );
-        page_frame(&theme, "Preferences", subtitle, actions, body)
+        page_frame(
+            &theme,
+            "Preferences",
+            subtitle,
+            actions,
+            (body, &self.page_scroll),
+        )
     }
 
     fn render_appearance(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

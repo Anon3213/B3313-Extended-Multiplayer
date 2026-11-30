@@ -126,7 +126,13 @@ impl Panel {
             ),
         ];
         let body = self.arranged(&theme, ArrangedPage::Players, panels, cx);
-        page_frame(&theme, "Players", subtitle, actions, body)
+        page_frame(
+            &theme,
+            "Players",
+            subtitle,
+            actions,
+            (body, &self.page_scroll),
+        )
     }
 
     /// Everyone playing, in a table; or what to do to have someone play.
@@ -183,7 +189,7 @@ impl Panel {
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
-            .track_scroll(&self.players_scroll)
+            .track_scroll(&self.page_scroll.players_table)
             .child(
                 div()
                     .flex()
@@ -197,7 +203,7 @@ impl Panel {
         // then GPUI would have it move the page as well, so it stops here while the rows have
         // somewhere to go.
         data.style().restrict_scroll_to_axis = Some(true);
-        let rows_scroll = self.players_scroll.clone();
+        let rows_scroll = self.page_scroll.players_table.clone();
         card(&theme)
             .flex_row()
             .on_scroll_wheel(move |event, _, cx| {
@@ -371,7 +377,7 @@ impl Panel {
             || format!("Player {number}"),
             |row| self.shown_text(&player_name(row)),
         );
-        page_frame(&theme, &title, subtitle, actions, body)
+        page_frame(&theme, &title, subtitle, actions, (body, &self.page_scroll))
     }
 }
 

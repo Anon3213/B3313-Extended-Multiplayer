@@ -376,7 +376,7 @@ impl Panel {
             "{count} of {} entries shown · Ctrl+F to search",
             self.dashboard.log().len()
         );
-        page_frame(&theme, "Log", subtitle, actions, body)
+        page_frame(&theme, "Log", subtitle, actions, (body, &self.page_scroll))
     }
 
     /// Export, Follow and Clear.

@@ -61,7 +61,13 @@ impl Panel {
             .children(self.render_panels(window, cx))
             .children(self.render_add_panels(&theme, cx));
         let body = accept_panel_drops(body, cx);
-        page_frame(&theme, "Overview", subtitle, actions, body)
+        page_frame(
+            &theme,
+            "Overview",
+            subtitle,
+            actions,
+            (body, &self.page_scroll),
+        )
     }
 
     /// What `panel` shows, for `arrange.rs` to frame.

@@ -215,7 +215,7 @@ impl Panel {
         ];
         let body = self.arranged(&theme, ArrangedPage::Bots, panels, cx);
         let actions = vec![self.arrange_button(ArrangedPage::Bots, cx)];
-        page_frame(&theme, "Bots", subtitle, actions, body)
+        page_frame(&theme, "Bots", subtitle, actions, (body, &self.page_scroll))
     }
 
     /// Whether a bot on this PC may play the player's own game.

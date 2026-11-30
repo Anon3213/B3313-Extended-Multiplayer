@@ -463,6 +463,14 @@ impl ScrollKey {
         }
     }
 
+    /// Whether the key scrolls the page in view from wherever the focus is. Up and Down do
+    /// not: they scroll a list that has the focus, and elsewhere would move a page under
+    /// someone who pressed them in a text field.
+    #[must_use]
+    pub const fn is_for_pages(self) -> bool {
+        !matches!(self, Self::Up | Self::Down)
+    }
+
     /// Where the key leaves a list that was at `offset`, as GPUI counts it: zero at the
     /// list's start, down to `-hidden` at its end, `hidden` being how much of it is out of a
     /// view `view` tall. A page is the view less a `line`, so the eye keeps its place.
@@ -982,6 +990,14 @@ mod tests {
         assert_eq!(pressed("down"), Some(ScrollKey::Down));
         assert_eq!(pressed("pageup"), Some(ScrollKey::PageUp));
         assert_eq!(pressed("pagedown"), Some(ScrollKey::PageDown));
+        // A page takes the keys no text field or button has a use for, and not the arrows.
+        let for_pages = |key: &str| pressed(key).is_some_and(ScrollKey::is_for_pages);
+        assert!(
+            ["pageup", "pagedown", "home", "end"]
+                .into_iter()
+                .all(for_pages)
+        );
+        assert!(!for_pages("up") && !for_pages("down"));
         assert_eq!(pressed("home"), Some(ScrollKey::Home));
         assert_eq!(pressed("end"), Some(ScrollKey::End));
         // Tab moves on, letters are nothing here, and a held Ctrl makes another command.

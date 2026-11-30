@@ -34,15 +34,15 @@ use crate::sort::{Sort, SortOrder};
 use crate::system;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{FONT, Theme, scaled};
-use crate::widgets::{follow_tooltips, track_mouse_navigation};
+use crate::widgets::{SCROLL_LINE, ScrollKey, follow_tooltips, track_mouse_navigation};
 use crate::zoom::Zoom;
 use b3313_protocol::PlayerId;
 use b3313_server::bans::BanList;
 use gpui::{
     AnyElement, App, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
-    FontWeight, KeyBinding, MouseMoveEvent, MouseUpEvent, PromptLevel, ScrollDelta, ScrollHandle,
-    ScrollWheelEvent, SharedString, Subscription, Task, Window, WindowBounds, actions, canvas, div,
-    prelude::*, px,
+    FontWeight, KeyBinding, KeyDownEvent, MouseMoveEvent, MouseUpEvent, PromptLevel, ScrollDelta,
+    ScrollHandle, ScrollWheelEvent, SharedString, Subscription, Task, Window, WindowBounds,
+    actions, canvas, div, prelude::*, px,
 };
 use messages::{Toast, Undo};
 use server::{Pending, Running};
@@ -107,7 +107,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// Every shortcut, as the Preferences page lists them: keys, then what they do.
-pub(crate) const SHORTCUTS: [(&str, &str); 14] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 15] = [
     (
         "Ctrl+1 to Ctrl+8",
         "Play, Overview, Players, Bans, Server settings, Log, Bots, Preferences",
@@ -117,6 +117,10 @@ pub(crate) const SHORTCUTS: [(&str, &str); 14] = [
     ("Ctrl+S", "Save the server settings"),
     ("Ctrl+Shift+S", "Save the server settings as a new file"),
     ("Ctrl+F", "Search the log"),
+    (
+        "Page Up, Page Down, Home, End",
+        "Scroll the page; in the chat or the Log, with the arrow keys too, its lines",
+    ),
     (
         "Ctrl+Shift+H",
         "Streamer mode on or off: hides IP addresses, server names and your user folder",
@@ -271,8 +275,7 @@ pub struct Panel {
     log_kinds: Vec<Kind>,
     follow_log: bool,
     log_list: log_page::LogList,
-    /// How far sideways the Players page's table is scrolled.
-    players_scroll: ScrollHandle,
+    page_scroll: PageScroll,
     toast: Option<Toast>,
     /// The uptime last drawn, in whole seconds, so the clock redraws once a second.
     shown_uptime: u64,
@@ -412,7 +415,7 @@ impl Panel {
             log_kinds: preferences.log_kinds.clone(),
             follow_log: true,
             log_list: log_page::LogList::default(),
-            players_scroll: ScrollHandle::new(),
+            page_scroll: PageScroll::default(),
             toast: None,
             shown_uptime: 0,
             closing: false,
@@ -693,6 +696,10 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
+        self.page_scroll.show((
+            self.page,
+            self.page == Page::Players && self.selected.is_some(),
+        ));
         let page = match self.page {
             Page::Play => self.render_play(cx),
             Page::Overview => self.render_overview(window, cx),
@@ -719,6 +726,15 @@ impl Render for Panel {
             .text_size(scaled(14.))
             .track_focus(&self.focus)
             .key_context("Panel")
+            // Whatever has the focus, unless it took the key itself, as the chat and the Log
+            // do to scroll their own lists, and a text field for Home and End.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if let Some(key) = ScrollKey::pressed(event).filter(|key| key.is_for_pages()) {
+                    let line = scaled(SCROLL_LINE).to_pixels(window.rem_size());
+                    key.scroll_list(&this.page_scroll.handle, line);
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(Self::new_config))
             .on_action(cx.listener(Self::open_config))
             .on_action(cx.listener(Self::save_config))
@@ -903,12 +919,34 @@ fn closing_losses(server_players: Option<usize>, in_session: bool, unsaved: bool
 }
 
 /// A page's title and actions above, its content scrolling beneath.
+/// How far the page in view is scrolled, which Page Up, Page Down, Home and End change from
+/// anywhere on it. A page begins at its top each time it comes into view, as it did when
+/// nothing tracked it.
+#[derive(Debug, Default)]
+struct PageScroll {
+    /// The page the handle is for, and whether it shows one player's details instead.
+    of: Option<(Page, bool)>,
+    handle: ScrollHandle,
+    /// How far sideways the Players page's table is scrolled, which stays as it is.
+    players_table: ScrollHandle,
+}
+
+impl PageScroll {
+    /// Notes which page is drawn: another than last time starts at its top.
+    fn show(&mut self, page: (Page, bool)) {
+        if self.of != Some(page) {
+            self.of = Some(page);
+            self.handle = ScrollHandle::new();
+        }
+    }
+}
+
 fn page_frame(
     theme: &Theme,
     title: &str,
     subtitle: String,
     actions: Vec<AnyElement>,
-    body: impl IntoElement,
+    (body, scroll): (impl IntoElement, &PageScroll),
 ) -> AnyElement {
     div()
         .flex()
@@ -949,6 +987,7 @@ fn page_frame(
                 .id(SharedString::from(format!("{title}-body")))
                 .flex_1()
                 .overflow_y_scroll()
+                .track_scroll(&scroll.handle)
                 .px_8()
                 .pb_8()
                 .child(body),

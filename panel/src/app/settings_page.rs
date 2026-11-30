@@ -105,7 +105,13 @@ impl Panel {
             .children(self.render_restart_banner(&theme, cx))
             .child(self.arranged(&theme, ArrangedPage::Settings, panels, cx));
         let subtitle = format!("{file}{state}");
-        page_frame(&theme, "Server settings", subtitle, actions, body)
+        page_frame(
+            &theme,
+            "Server settings",
+            subtitle,
+            actions,
+            (body, &self.page_scroll),
+        )
     }
 
     /// The other settings files opened or saved lately, each a click from being open again.

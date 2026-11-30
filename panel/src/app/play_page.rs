@@ -999,7 +999,7 @@ impl Panel {
             ("game", Some(self.render_game_card(&theme, cx))),
         ];
         let body = self.arranged(&theme, ArrangedPage::Play, panels, cx);
-        page_frame(&theme, "Play", subtitle, actions, body)
+        page_frame(&theme, "Play", subtitle, actions, (body, &self.page_scroll))
     }
 
     /// Join, or Leave while joined; `small` beside a panel's heading on the Overview.

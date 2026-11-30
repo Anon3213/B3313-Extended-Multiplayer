@@ -88,7 +88,7 @@ impl Panel {
         let panels = vec![("add", Some(add)), ("list", Some(list.into_any_element()))];
         let body = self.arranged(&theme, ArrangedPage::Bans, panels, cx);
         let actions = vec![self.arrange_button(ArrangedPage::Bans, cx)];
-        page_frame(&theme, "Bans", subtitle, actions, body)
+        page_frame(&theme, "Bans", subtitle, actions, (body, &self.page_scroll))
     }
 
     /// The field and button that ban an address, and where bans are kept.
