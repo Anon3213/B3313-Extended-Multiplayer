@@ -5,7 +5,12 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
-## 0.4.6
+## 0.4.7
+
+There is no 0.4.6 to download: this is it. A crate the programs are built with was withdrawn
+by its authors as 0.4.6 was tagged, the checks that run before a release refused it, and
+nothing was built. 0.4.7 is 0.4.6 with the version of that crate that replaced it (sha2
+0.11.3), and a tag once pushed is never moved, so the number went on.
 
 It plays with 0.4.1 to 0.4.5: what the programs tell each other did not change, and nor did
 the game. All of it is for bots, and for a bot that maps B3313 most of all.
