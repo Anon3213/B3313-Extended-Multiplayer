@@ -7,7 +7,7 @@
 
 use crate::clock;
 use b3313_server::config::Standalone;
-use b3313_server::{Event, Kind};
+use b3313_server::{Kind, Report};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -68,13 +68,13 @@ impl Output {
         Ok(())
     }
 
-    /// Logs what the session reported, unless it is a routine report and those are not
-    /// wanted.
-    pub fn event(&mut self, event: &Event) {
-        if event.is_routine() && !self.reports {
+    /// Logs what a session reported, after its game's word, unless it is a routine report and
+    /// those are not wanted.
+    pub fn report(&mut self, report: &Report) {
+        if report.event.is_routine() && !self.reports {
             return;
         }
-        self.line(Kind::of(event), &event.to_string());
+        self.line(Kind::of(&report.event), &report.to_string());
     }
 
     /// Logs something the program itself has to say, a line or several.

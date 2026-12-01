@@ -7,11 +7,11 @@
 use b3313_protocol::secure::{PublicKey, ServerKey};
 use b3313_server::address::listen_error;
 use b3313_server::key_file::load_or_create;
-use b3313_server::{Command, Config, Event, StopOnDrop, Stopped, serve_with_console};
+use b3313_server::{Command, Config, Order, Report, StopOnDrop, Stopped, serve_with_console};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::net::{SocketAddr, UdpSocket};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,12 +24,22 @@ const RESTART_WAIT: Duration = Duration::from_secs(1);
 /// What the server's thread reports.
 #[derive(Debug)]
 pub enum Notice {
-    Event(Event),
+    /// Something one of the server's sessions did, or the server itself.
+    Report(Report),
     /// The server stopped by itself, because its socket failed.
     Failed(String),
-    /// The server stopped because the session was ended, by the host in the chat or by its
-    /// owner's command: its players have been told.
+    /// The server stopped because it was ended, by its owner's command or by the host in the
+    /// chat of the one session that had players: its players have been told.
     Ended,
+}
+
+/// Where a server hosted here keeps each game's shared progress, if its settings say to keep
+/// it: beside its key, in the folder of the key file its settings name, or else in `folder`,
+/// the panel's own. None where there is neither, and nothing is then kept.
+#[must_use]
+pub fn progress_folder(config: &Config, folder: Option<&Path>) -> Option<PathBuf> {
+    let beside_key = config.key_file.as_deref().and_then(Path::parent);
+    beside_key.or(folder).map(Path::to_owned)
 }
 
 /// The key a server hosted here is known by: kept in the file its settings name, or else in
@@ -49,6 +59,28 @@ pub fn server_key(config: &Config, folder: Option<&Path>) -> Result<Option<Serve
     load_or_create(&path).map(Some)
 }
 
+/// Empties the kept progress of a server that is not running: removes each game's save from
+/// where `progress_folder` has them, and says how many there were. A running server is asked
+/// with `Command::Reset` instead, which also ends the sessions that hold the progress.
+///
+/// # Errors
+/// Fails, with a message for the user, if a save is there and cannot be removed.
+pub fn empty_kept_progress(config: &Config, folder: Option<&Path>) -> Result<usize, String> {
+    let Some(folder) = progress_folder(config, folder) else {
+        return Ok(0);
+    };
+    let mut emptied = 0;
+    for (game, _) in b3313_protocol::game::GAMES {
+        let path = folder.join(b3313_server::progress::kept_file_name(*game));
+        match std::fs::remove_file(&path) {
+            Ok(()) => emptied += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot remove {}: {error}", path.display())),
+        }
+    }
+    Ok(emptied)
+}
+
 #[derive(Debug)]
 pub struct Host {
     address: SocketAddr,
@@ -57,7 +89,7 @@ pub struct Host {
     /// The password that makes a player the host of the session.
     password: String,
     stop: Arc<AtomicBool>,
-    commands: Sender<Command>,
+    commands: Sender<Order>,
     notices: Receiver<Notice>,
     thread: Option<JoinHandle<()>>,
 }
@@ -124,10 +156,11 @@ impl Host {
         &self.password
     }
 
-    /// Passes a command to the server, which reports the outcome as an event.
-    pub fn send(&self, command: Command) {
+    /// Passes a command to the server, which reports the outcome: an `Order`, which says the
+    /// session it is for, or a `Command` alone, which leaves that to the command.
+    pub fn send(&self, order: impl Into<Order>) {
         // Fails only once the server has stopped, which `drain` reports.
-        let _ = self.commands.send(command);
+        let _ = self.commands.send(order.into());
     }
 
     /// Everything reported since the last call.
@@ -199,15 +232,15 @@ fn serve(
     socket: &UdpSocket,
     config: Config,
     stop: &AtomicBool,
-    commands: &Receiver<Command>,
+    commands: &Receiver<Order>,
     notify: &Sender<Notice>,
 ) {
     // A panic in the server marks it stopped, so `Host` never waits on a dead thread, and
     // says so, or the panel would show it running for good.
     let _stopping = StopOnDrop(stop);
     let _failed = FailedOnPanic(notify);
-    let log = |event| {
-        let _ = notify.send(Notice::Event(event));
+    let log = |report| {
+        let _ = notify.send(Notice::Report(report));
     };
     match serve_with_console(socket, config, stop, commands, log) {
         Err(error) => {
@@ -224,7 +257,7 @@ fn serve(
 
 #[cfg(test)]
 mod tests {
-    use super::{Host, Notice, server_key};
+    use super::{Host, Notice, empty_kept_progress, progress_folder, server_key};
     use crate::client::Connection;
     use b3313_protocol::{RemoveReason, Role};
     use b3313_server::{Command, Config, Event};
@@ -236,8 +269,8 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             for notice in host.drain() {
-                if let Notice::Event(event) = notice
-                    && let Some(found) = wanted(&event)
+                if let Notice::Report(report) = notice
+                    && let Some(found) = wanted(&report.event)
                 {
                     return Some(found);
                 }
@@ -291,6 +324,53 @@ mod tests {
 
         // With no folder to keep one in, a key for the run, and no file made anywhere.
         assert_eq!(server_key(&Config::default(), None)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn progress_is_kept_beside_the_key_and_emptied_there_while_the_server_is_stopped()
+    -> Result<(), String> {
+        let folder = std::env::temp_dir().join(format!("b3313-host-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let elsewhere = folder.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).map_err(|error| error.to_string())?;
+        let named = Config {
+            key_file: Some(elsewhere.join("my.key")),
+            ..Config::default()
+        };
+        // Beside the key file the settings name, or else in the panel's folder; nowhere
+        // with neither.
+        assert_eq!(
+            progress_folder(&named, Some(&folder)),
+            Some(elsewhere.clone())
+        );
+        let ours = Config::default();
+        assert_eq!(progress_folder(&ours, Some(&folder)), Some(folder.clone()));
+        assert_eq!(progress_folder(&ours, None), None);
+        assert_eq!(empty_kept_progress(&ours, None), Ok(0));
+
+        // Two games' saves in the panel's folder, and another server's that is not ours.
+        let save = |folder: &std::path::Path, game: u8| {
+            let path = folder.join(b3313_server::progress::kept_file_name(game));
+            std::fs::write(path, "kept").map_err(|error| error.to_string())
+        };
+        save(&folder, 1)?;
+        save(&folder, 3)?;
+        save(&elsewhere, 2)?;
+        let emptied = empty_kept_progress(&ours, Some(&folder));
+        let left: Vec<bool> = [(&folder, 1), (&folder, 3), (&elsewhere, 2)]
+            .iter()
+            .map(|(folder, game)| {
+                folder
+                    .join(b3313_server::progress::kept_file_name(*game))
+                    .exists()
+            })
+            .collect();
+        let again = empty_kept_progress(&ours, Some(&folder));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(emptied, Ok(2));
+        assert_eq!(left, [false, false, true]);
+        assert_eq!(again, Ok(0), "nothing was left to empty");
         Ok(())
     }
 
@@ -368,7 +448,7 @@ mod tests {
         assert!(
             notices
                 .iter()
-                .all(|notice| matches!(notice, Notice::Event(_)))
+                .all(|notice| matches!(notice, Notice::Report(_)))
         );
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut removed = None;
@@ -391,8 +471,12 @@ mod tests {
         while moderation.len() < 2 && Instant::now() < deadline {
             for notice in host.drain() {
                 match notice {
-                    Notice::Event(Event::Kicked(_)) => moderation.push("kicked"),
-                    Notice::Event(Event::Banned(..)) => moderation.push("banned"),
+                    Notice::Report(report) if matches!(report.event, Event::Kicked(_)) => {
+                        moderation.push("kicked");
+                    }
+                    Notice::Report(report) if matches!(report.event, Event::Banned(..)) => {
+                        moderation.push("banned");
+                    }
                     _ => {}
                 }
             }
@@ -443,7 +527,7 @@ mod tests {
         assert!(
             notices
                 .iter()
-                .all(|notice| matches!(notice, Notice::Event(_)))
+                .all(|notice| matches!(notice, Notice::Report(_)))
         );
         let again = Host::start(&address, Config::default())?;
         assert_eq!(again.address().to_string(), address);

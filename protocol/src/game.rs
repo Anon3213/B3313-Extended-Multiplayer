@@ -30,9 +30,54 @@ pub fn describe(number: u8) -> String {
     )
 }
 
+/// The word for the games this program does not know, which share one session of a server.
+pub const OTHER_WORD: &str = "other";
+
+/// The short word a game goes by where its long name will not do: at the start of a line of a
+/// server's log, and of a command its owner types for that game's session. The keys of
+/// `scripts/game_versions.py`, which a test there holds these to; `OTHER_WORD` for a game
+/// this program does not know.
+#[must_use]
+pub const fn word(number: u8) -> &'static str {
+    match number {
+        1 => "a2ae",
+        2 => "v102h3",
+        3 => "v102h3ua",
+        _ => OTHER_WORD,
+    }
+}
+
+/// The game a word names, in any case of its letters: 0 for `OTHER_WORD`, the games not known.
+#[must_use]
+pub fn by_word(typed: &str) -> Option<u8> {
+    if typed.eq_ignore_ascii_case(OTHER_WORD) {
+        return Some(0);
+    }
+    GAMES
+        .iter()
+        .map(|(number, _)| *number)
+        .find(|number| word(*number).eq_ignore_ascii_case(typed))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GAMES, describe, name};
+    use super::{GAMES, OTHER_WORD, by_word, describe, name, word};
+
+    #[test]
+    fn every_game_has_a_word_of_its_own_that_names_it_back() {
+        for (index, (number, _)) in GAMES.iter().enumerate() {
+            let its = word(*number);
+            assert_ne!(its, OTHER_WORD, "game {number} has no word");
+            assert_eq!(by_word(its), Some(*number));
+            assert_eq!(by_word(&its.to_ascii_uppercase()), Some(*number));
+            let earlier = GAMES.iter().take(index);
+            assert!(earlier.into_iter().all(|(other, _)| word(*other) != its));
+        }
+        assert_eq!(word(0), OTHER_WORD);
+        assert_eq!(word(200), OTHER_WORD);
+        assert_eq!(by_word(OTHER_WORD), Some(0));
+        assert_eq!(by_word("kick"), None);
+    }
 
     #[test]
     fn every_game_has_its_own_number_and_none_is_zero() {

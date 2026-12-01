@@ -160,9 +160,57 @@ pub enum Event {
         game: u8,
         session: u8,
     },
-    /// The session was ended, by the host in the chat or the server's owner at the console;
-    /// the server stops after this.
+    /// The session was ended, by the host in the chat or the server's owner at the console.
+    /// Of one game's session, its players were told and it begins afresh with whoever joins
+    /// next; of the whole server's, the server stops after this.
     Ended,
+    /// A game's session begins with this much progress, kept from before in its save.
+    ProgressKept(u32),
+    /// A game's session keeps its progress only until the server stops, though it was to be
+    /// kept: its save could not be read or written, for the reason given.
+    ProgressNotKept(String),
+    /// The server's owner emptied a game's shared progress.
+    ProgressReset,
+}
+
+/// Something a server reports, and which of its sessions it is about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    /// The game whose session it is of, as `b3313_protocol::game` numbers them, 0 being the
+    /// session of the games not known; or none for what is the whole server's, such as a ban
+    /// or a command that could not be carried out.
+    pub game: Option<u8>,
+    pub event: Event,
+}
+
+impl Report {
+    /// Something of the whole server's.
+    #[must_use]
+    pub const fn of_server(event: Event) -> Self {
+        Self { game: None, event }
+    }
+
+    /// Something of the session of `game`.
+    #[must_use]
+    pub const fn of_game(game: u8, event: Event) -> Self {
+        Self {
+            game: Some(game),
+            event,
+        }
+    }
+}
+
+/// The event's line, after its game's word when it is of one session: `a2ae: Player 3 left`.
+/// What takes several lines, as `list`'s table, follows the word on lines of its own.
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = self.event.to_string();
+        match self.game.map(game::word) {
+            None => write!(f, "{text}"),
+            Some(word) if text.contains('\n') => write!(f, "{word}:\n{text}"),
+            Some(word) => write!(f, "{word}: {text}"),
+        }
+    }
 }
 
 /// What the server's owner reads: one line, or one line a player for `Players`.
@@ -252,6 +300,20 @@ impl fmt::Display for Event {
             }
             Self::Chat { name, text, .. } => write!(f, "<{name}> {}", text.as_str()),
             Self::Ended => write!(f, "The session was ended"),
+            Self::ProgressKept(count) => write!(
+                f,
+                "The session begins with {count} progress kept from before (stars, keys, \
+                 switches or doors), which whoever joins is given; `reset` empties it"
+            ),
+            Self::ProgressNotKept(why) => write!(
+                f,
+                "The session's progress is kept only until the server stops: {why}"
+            ),
+            Self::ProgressReset => write!(
+                f,
+                "The session's shared progress was emptied; nothing was taken from any \
+                 player's own save"
+            ),
         }
     }
 }

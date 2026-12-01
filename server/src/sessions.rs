@@ -1,0 +1,855 @@
+//! A server's sessions: one for each game, so players of every version of B3313 play on one
+//! server at once, each with those of their own.
+//!
+//! A bridge states its game as it joins, and is admitted to that game's session, which is
+//! made when its first player comes; a packet from a player goes to the session that has
+//! them. The games this program does not know share one more session, which still refuses a
+//! second of them while a first is being played, as a server's one session used to. Each
+//! session is a `Session` as ever, with its own players, numbers, host and chat.
+//!
+//! A session's progress can be kept in a file (`Config::keep_progress`), read when the session
+//! is made and written as it grows.
+
+use crate::console::{Command, Order};
+use crate::event::{Event, Report};
+use crate::gate::Door;
+use crate::progress::{kept_file_name, read_kept, write_kept};
+use crate::{Config, Session};
+use b3313_protocol::{Packet, PlayerId, game};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// A kept save is written at most this often: progress comes a star at a time, and each write
+/// waits for the disk between two ticks.
+const SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The game of the session for games this program does not know.
+const OTHER: u8 = 0;
+
+/// Where a session's progress is kept, and how much of it is there.
+#[derive(Debug)]
+struct Kept {
+    path: PathBuf,
+    /// The session's progress number as the file has it.
+    written: u64,
+    /// When the file was last written, or tried.
+    at: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct Running {
+    /// The game its players play, or `OTHER`.
+    game: u8,
+    session: Session,
+    kept: Option<Kept>,
+}
+
+#[derive(Debug)]
+pub struct Sessions {
+    config: Config,
+    /// The sessions made so far, in the order their first players came.
+    running: Vec<Running>,
+    /// What the sessions' keeper has to say itself: of saves, and of sessions ended.
+    reports: Vec<Report>,
+}
+
+/// The session a player of `game` is admitted to: their game's, if this program knows it.
+fn session_of(game: u8) -> u8 {
+    if game::name(game).is_some() {
+        game
+    } else {
+        OTHER
+    }
+}
+
+impl Sessions {
+    #[must_use]
+    pub const fn new(config: Config) -> Self {
+        Self {
+            config,
+            running: Vec::new(),
+            reports: Vec::new(),
+        }
+    }
+
+    /// Whether anyone is in any session.
+    #[must_use]
+    pub fn has_players(&self) -> bool {
+        self.running.iter().any(|run| run.session.has_players())
+    }
+
+    /// The games whose sessions have players, in the order the sessions were made.
+    #[must_use]
+    pub fn games_with_players(&self) -> Vec<u8> {
+        let playing = self.running.iter().filter(|run| run.session.has_players());
+        playing.map(|run| run.game).collect()
+    }
+
+    /// The session of `game`, if it has been made.
+    pub fn session_mut(&mut self, game: u8) -> Option<&mut Session> {
+        let run = self.running.iter_mut().find(|run| run.game == game)?;
+        Some(&mut run.session)
+    }
+
+    /// Everyone in every session: their game, their number in its session, and their address.
+    #[must_use]
+    pub fn players(&self) -> Vec<(u8, PlayerId, SocketAddr)> {
+        let seats = |run: &Running| {
+            let game = run.game;
+            let players = run.session.players().into_iter();
+            players.map(move |(player, address)| (game, player, address))
+        };
+        self.running.iter().flat_map(seats).collect()
+    }
+
+    fn index_of(&self, address: SocketAddr) -> Option<usize> {
+        self.running
+            .iter()
+            .position(|run| run.session.is_player(address))
+    }
+
+    /// Where the save of `game`'s session is kept, if saves are kept and it has one: the
+    /// games not known are no one game, whose stars would be another's.
+    fn kept_path(&self, game: u8) -> Option<PathBuf> {
+        let folder = self.config.progress_folder.as_ref()?;
+        (self.config.keep_progress && game != OTHER).then(|| folder.join(kept_file_name(game)))
+    }
+
+    /// The place of `game`'s session among those running, made now if it was not there.
+    fn ensure(&mut self, game: u8) -> usize {
+        if let Some(index) = self.running.iter().position(|run| run.game == game) {
+            return index;
+        }
+        let config = self.config.clone();
+        let (session, kept) = match self.kept_path(game).map(|path| (read_kept(&path), path)) {
+            None => (Session::with_config(config), None),
+            Some((Ok(found), path)) => {
+                let progress = found.unwrap_or_default();
+                if !progress.is_empty() {
+                    let kept = Event::ProgressKept(progress.count());
+                    self.reports.push(Report::of_game(game, kept));
+                }
+                let session = Session::with_progress(config, progress);
+                let written = session.progress().1;
+                let kept = Kept {
+                    path,
+                    written,
+                    at: None,
+                };
+                (session, Some(kept))
+            }
+            // Left as it is: nothing is written over a file that could not be read.
+            Some((Err(why), _)) => {
+                let not_kept = Event::ProgressNotKept(why);
+                self.reports.push(Report::of_game(game, not_kept));
+                (Session::with_config(config), None)
+            }
+        };
+        self.running.push(Running {
+            game,
+            session,
+            kept,
+        });
+        self.running.len() - 1
+    }
+
+    /// Writes the save of the session at `index`, if it is kept and has grown. A save that
+    /// cannot be written is said once and kept no longer.
+    fn save(&mut self, index: usize, now: Instant) {
+        let Some(run) = self.running.get_mut(index) else {
+            return;
+        };
+        let (progress, version) = run.session.progress();
+        let Some(kept) = run.kept.as_mut().filter(|kept| kept.written != version) else {
+            return;
+        };
+        kept.at = Some(now);
+        let folder = kept.path.parent().map(std::fs::create_dir_all);
+        let wrote = folder
+            .unwrap_or(Ok(()))
+            .and_then(|()| write_kept(&kept.path, run.game, progress));
+        match wrote {
+            Ok(()) => kept.written = version,
+            Err(error) => {
+                let why = format!("cannot write {}: {error}", kept.path.display());
+                self.reports
+                    .push(Report::of_game(run.game, Event::ProgressNotKept(why)));
+                run.kept = None;
+            }
+        }
+    }
+
+    /// Writes every kept save that has grown, now: as the server stops.
+    pub fn save_all(&mut self, now: Instant) {
+        for index in 0..self.running.len() {
+            self.save(index, now);
+        }
+    }
+
+    /// Runs one tick of every session, and returns each one's packets to send. Kept saves
+    /// that have grown are written, each at most every `SAVE_INTERVAL`.
+    pub fn tick(&mut self, now: Instant) -> Vec<(SocketAddr, Packet)> {
+        let mut packets = Vec::new();
+        for index in 0..self.running.len() {
+            let Some(run) = self.running.get_mut(index) else {
+                continue;
+            };
+            packets.extend(run.session.tick(now));
+            let is_due = run.kept.as_ref().is_some_and(|kept| {
+                kept.at
+                    .is_none_or(|at| now.saturating_duration_since(at) >= SAVE_INTERVAL)
+            });
+            if is_due {
+                self.save(index, now);
+            }
+        }
+        packets
+    }
+
+    /// Counts a datagram sent to `to`, as it went over the wire, for its player's report.
+    pub fn record_sent(&mut self, to: SocketAddr, bytes: usize) {
+        if let Some(run) = self.index_of(to).and_then(|at| self.running.get_mut(at)) {
+            run.session.record_sent(to, bytes);
+        }
+    }
+
+    /// Counts packets the gate dropped by its rate limits, and how long a tick of all the
+    /// sessions took and how late it began. These are the server's, not one session's, so
+    /// every session is told the same, and `take_reports` passes on one tick report of them.
+    pub fn record_tick(&mut self, rate_limited: u64, late: Duration, took: Duration) {
+        for run in &mut self.running {
+            run.session.record_rate_limited(rate_limited);
+            run.session.record_tick_time(late, took);
+        }
+    }
+
+    /// What happened since the last call, each with the game of its session.
+    pub fn take_reports(&mut self) -> Vec<Report> {
+        let mut reports = std::mem::take(&mut self.reports);
+        for (index, run) in self.running.iter_mut().enumerate() {
+            let game = run.game;
+            let events = run.session.take_events().into_iter();
+            reports.extend(events.filter_map(|event| match event {
+                // The server's ticks, which every session counted alike: once, from the
+                // first.
+                Event::Ticks(_) if index == 0 => Some(Report::of_server(event)),
+                Event::Ticks(_) => None,
+                event => Some(Report::of_game(game, event)),
+            }));
+        }
+        reports
+    }
+
+    /// What the hosts and moderators asked for in the chat since the last call, each for the
+    /// session it was asked in.
+    pub fn take_orders(&mut self) -> Vec<Order> {
+        let orders = |run: &mut Running| {
+            let game = run.game;
+            let asked = run.session.take_orders().into_iter();
+            asked.map(move |command| Order::of_game(game, command))
+        };
+        self.running.iter_mut().flat_map(orders).collect()
+    }
+
+    /// Ends the session of `game`: its save is written and the session forgotten, so the next
+    /// player of that game begins one afresh. Returns the addresses of those who were in it,
+    /// for whoever sends them word; nothing if there was no such session.
+    pub fn end(&mut self, game: u8, now: Instant) -> Vec<SocketAddr> {
+        let Some(index) = self.running.iter().position(|run| run.game == game) else {
+            return Vec::new();
+        };
+        self.save(index, now);
+        self.forget(index)
+    }
+
+    /// Forgets the session at `index`, saying that it ended, and returns the addresses of
+    /// those who were in it. Nobody is reported as leaving one by one: `Event::Ended` of a
+    /// game's session says all of them are out.
+    fn forget(&mut self, index: usize) -> Vec<SocketAddr> {
+        if index >= self.running.len() {
+            return Vec::new();
+        }
+        let mut run = self.running.remove(index);
+        let game = run.game;
+        let last = run.session.take_events().into_iter();
+        self.reports
+            .extend(last.map(|event| Report::of_game(game, event)));
+        self.reports.push(Report::of_game(game, Event::Ended));
+        let players = run.session.players().into_iter();
+        players.map(|(_, address)| address).collect()
+    }
+
+    /// Empties the shared progress of `game`'s session, or of every session with none named:
+    /// in memory, by forgetting the session, and in its kept save. Returns the addresses of
+    /// those who were in a session emptied, whose session has ended with it.
+    pub fn reset(&mut self, game: Option<u8>) -> Vec<SocketAddr> {
+        let known = game::GAMES.iter().map(|(number, _)| *number);
+        let games: Vec<u8> = match game {
+            Some(game) => vec![game],
+            None => known.chain([OTHER]).collect(),
+        };
+        let mut told = Vec::new();
+        let mut emptied = false;
+        for game in games {
+            let running = self.running.iter().position(|run| run.game == game);
+            let removed = self.kept_path(game).map(std::fs::remove_file);
+            let had_file = match removed {
+                Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                    let why = format!("the kept save could not be removed: {error}");
+                    self.reports
+                        .push(Report::of_game(game, Event::ProgressNotKept(why)));
+                    true
+                }
+                Some(Ok(())) => true,
+                _ => false,
+            };
+            if running.is_none() && !had_file {
+                continue;
+            }
+            emptied = true;
+            self.reports
+                .push(Report::of_game(game, Event::ProgressReset));
+            if let Some(index) = running {
+                told.extend(self.forget(index));
+            }
+        }
+        if !emptied {
+            let nothing = match game {
+                Some(game) => format!(
+                    "The session of {} has no progress to empty.",
+                    game::describe(game)
+                ),
+                None => "No session has progress to empty.".to_owned(),
+            };
+            self.reports
+                .push(Report::of_server(Event::CommandFailed(nothing)));
+        }
+        told
+    }
+
+    /// `status`'s answer: each session summed up, or the server alone while it has none.
+    #[must_use]
+    pub fn status(&self, running_for: Duration, banned: usize) -> Vec<Report> {
+        if self.running.is_empty() {
+            let empty = Session::with_config(self.config.clone());
+            let status = empty.status(running_for, banned);
+            return vec![Report::of_server(Event::Status(Box::new(status)))];
+        }
+        let summed = |run: &Running| {
+            let status = run.session.status(running_for, banned);
+            Report::of_game(run.game, Event::Status(Box::new(status)))
+        };
+        self.running.iter().map(summed).collect()
+    }
+
+    /// `list`'s answer: the players of each session that has any, or that nobody is playing.
+    #[must_use]
+    pub fn listing(&self, now: Instant) -> Vec<Report> {
+        let listed = |run: &Running| {
+            let players = run.session.listing(now);
+            (!players.is_empty()).then(|| Report::of_game(run.game, Event::Players(players)))
+        };
+        let lists: Vec<Report> = self.running.iter().filter_map(listed).collect();
+        if lists.is_empty() {
+            return vec![Report::of_server(Event::Players(Vec::new()))];
+        }
+        lists
+    }
+
+    /// Says `text` as the server in the chat of `game`'s session, which reports it, or, with
+    /// none named, of every session, reported once as said to the whole server.
+    pub fn say_as_server(&mut self, game: Option<u8>, text: &b3313_protocol::Message) {
+        let Some(game) = game else {
+            for run in &mut self.running {
+                run.session.hear_server(text);
+            }
+            let said = Session::said_by_server(text);
+            self.reports.push(Report::of_server(said));
+            return;
+        };
+        if let Some(session) = self.session_mut(game) {
+            session.say_as_server(text);
+        }
+    }
+
+    /// The session a command that names a player is for: the one named, or with none named
+    /// the one session that has players.
+    ///
+    /// # Errors
+    /// Fails, with a line for the server's owner, if that session has not been made, or none
+    /// was named while several have players, or none has.
+    pub fn session_for(&mut self, game: Option<u8>, command: &Command) -> Result<u8, String> {
+        let playing = self.games_with_players();
+        match (game, playing.as_slice()) {
+            (Some(game), _) if self.running.iter().any(|run| run.game == game) => Ok(game),
+            (Some(game), _) => Err(format!("Nobody is playing {}.", game::describe(game))),
+            (None, [only]) => Ok(*only),
+            (None, []) => Err("Nobody is playing.".to_owned()),
+            (None, [first, ..]) => {
+                let words: Vec<&str> = playing.iter().map(|game| game::word(*game)).collect();
+                Err(format!(
+                    "Players of {} versions are here ({}): begin the command with the \
+                     version, as `{} {}`.",
+                    playing.len(),
+                    words.join(", "),
+                    game::word(*first),
+                    command.as_typed()
+                ))
+            }
+        }
+    }
+}
+
+impl Door for Sessions {
+    fn receive(&mut self, from: SocketAddr, packet: Packet, now: Instant) -> Option<Packet> {
+        let index = match (self.index_of(from), &packet) {
+            (Some(index), _) => index,
+            // A stranger the gate let through: admitted to their game's session.
+            (None, Packet::Hello { game, .. }) => self.ensure(session_of(*game)),
+            (None, _) => return None,
+        };
+        self.running
+            .get_mut(index)?
+            .session
+            .receive(from, packet, now)
+    }
+
+    fn record_received(&mut self, from: SocketAddr, bytes: usize) {
+        if let Some(run) = self.index_of(from).and_then(|at| self.running.get_mut(at)) {
+            run.session.record_received(from, bytes);
+        }
+    }
+
+    fn is_player(&self, address: SocketAddr) -> bool {
+        self.index_of(address).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SAVE_INTERVAL, Sessions};
+    use crate::Config;
+    use crate::console::Command;
+    use crate::event::{Event, Report};
+    use crate::gate::Door as _;
+    use crate::progress::kept_file_name;
+    use b3313_protocol::{PROGRESS_SIZE, Packet, PlayerId, Progress, RejectReason};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn client(port: u16) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+    }
+
+    /// Sends what the gate passes on once the handshake of a bridge playing `game` checks out.
+    fn join(sessions: &mut Sessions, port: u16, game: u8, now: Instant) -> Option<Packet> {
+        let hello = Packet::Hello {
+            cookie: 0,
+            game,
+            handshake: Vec::new(),
+        };
+        sessions.receive(client(port), hello, now)
+    }
+
+    fn is_welcome(reply: Option<&Packet>) -> bool {
+        matches!(reply, Some(Packet::Welcome { .. }))
+    }
+
+    /// A report of the first `stars` stars.
+    fn stars(stars: usize) -> Progress {
+        let mut bytes = [0; PROGRESS_SIZE];
+        for star in 0..stars {
+            if let Some(byte) = bytes.get_mut(4 + star / 8) {
+                *byte |= 1 << (star % 8);
+            }
+        }
+        Progress::from_bytes(bytes)
+    }
+
+    /// A folder of one test's own, removed when dropped.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let folder = format!("b3313-sessions-{}-{name}", std::process::id());
+            let path = std::env::temp_dir().join(folder);
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+
+        /// Settings that keep saves here.
+        fn keeping(&self) -> Config {
+            Config {
+                keep_progress: true,
+                progress_folder: Some(self.0.clone()),
+                ..Config::default()
+            }
+        }
+
+        fn save_of(&self, game: u8) -> PathBuf {
+            self.0.join(kept_file_name(game))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The events reported since the last look, of `game`'s session.
+    fn events_of(sessions: &mut Sessions, game: Option<u8>) -> Vec<Event> {
+        let reports = sessions.take_reports().into_iter();
+        let of_game = reports.filter(|report| report.game == game);
+        of_game.map(|report| report.event).collect()
+    }
+
+    #[test]
+    fn players_of_each_game_have_a_session_and_a_player_limit_of_their_own() {
+        let now = Instant::now();
+        let mut sessions = Sessions::new(Config {
+            max_players: 1,
+            ..Config::default()
+        });
+        for (port, game) in [(1, 1), (2, 2), (3, 3)] {
+            let reply = join(&mut sessions, port, game, now);
+            assert!(is_welcome(reply.as_ref()), "game {game}: {reply:?}");
+        }
+        assert_eq!(sessions.games_with_players(), [1, 2, 3]);
+        // Each is the first of their own session, and a second of a game finds it full.
+        let numbers: Vec<u8> = sessions.players().iter().map(|seat| seat.1.get()).collect();
+        assert!(numbers.iter().all(|number| Some(number) == numbers.first()));
+        let full = join(&mut sessions, 4, 2, now);
+        assert_eq!(full, Some(Packet::Rejected(RejectReason::Full)));
+
+        // What each session reports says whose it is.
+        let reports = sessions.take_reports();
+        let joined = |game: u8, port: u16| {
+            reports.iter().any(|report| {
+                report.game == Some(game)
+                    && matches!(report.event, Event::Joined(_, from) if from == client(port))
+            })
+        };
+        assert!(joined(1, 1) && joined(2, 2) && joined(3, 3), "{reports:?}");
+    }
+
+    #[test]
+    fn games_not_known_share_a_session_that_plays_one_of_them_at_a_time() {
+        let now = Instant::now();
+        let mut sessions = Sessions::new(Config::default());
+        // One that said no game, and one of a game a newer program knows.
+        assert!(is_welcome(join(&mut sessions, 1, 0, now).as_ref()));
+        assert!(is_welcome(join(&mut sessions, 2, 200, now).as_ref()));
+        assert_eq!(sessions.games_with_players(), [0]);
+        // Another game not known is another game all the same.
+        let refused = join(&mut sessions, 3, 201, now);
+        assert_eq!(
+            refused,
+            Some(Packet::Rejected(RejectReason::WrongGame(200)))
+        );
+        // And a game that is known has its own session beside them.
+        assert!(is_welcome(join(&mut sessions, 4, 1, now).as_ref()));
+        assert_eq!(sessions.games_with_players(), [0, 1]);
+    }
+
+    #[test]
+    fn a_packet_goes_to_the_session_that_has_its_player_and_a_strangers_nowhere() {
+        let now = Instant::now();
+        let mut sessions = Sessions::new(Config::default());
+        join(&mut sessions, 1, 1, now);
+        join(&mut sessions, 2, 2, now);
+        sessions.take_reports();
+
+        let report = || Packet::Progress(Box::new(stars(2)));
+        sessions.receive(client(2), report(), now);
+        sessions.receive(client(9), report(), now);
+        let added = |events: Vec<Event>| {
+            events
+                .iter()
+                .any(|event| matches!(event, Event::ProgressAdded(_, 2)))
+        };
+        assert!(added(events_of(&mut sessions, Some(2))));
+        sessions.receive(client(1), report(), now);
+        // The first session's own: the second's two stars were never its.
+        assert!(added(events_of(&mut sessions, Some(1))));
+        assert!(!sessions.is_player(client(9)));
+    }
+
+    #[test]
+    fn a_kept_save_is_written_as_progress_comes_and_given_to_the_next_session() {
+        let folder = Folder::new("kept");
+        let start = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        join(&mut sessions, 1, 2, start);
+        join(&mut sessions, 2, 0, start);
+        let report = || Packet::Progress(Box::new(stars(3)));
+        sessions.receive(client(1), report(), start);
+        sessions.receive(client(2), report(), start);
+        sessions.tick(start);
+        assert!(
+            folder.save_of(2).exists(),
+            "written at the first tick after"
+        );
+        assert!(!folder.save_of(0).exists(), "games not known keep none");
+        assert!(!folder.save_of(1).exists(), "nobody played that game");
+
+        // More progress soon after waits its turn, and is written as the server stops.
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(5))), start);
+        sessions.tick(start + SAVE_INTERVAL / 2);
+        sessions.save_all(start + SAVE_INTERVAL / 2);
+        drop(sessions);
+
+        // The server started again: the session begins with it, and whoever joins is sent it.
+        let mut again = Sessions::new(folder.keeping());
+        join(&mut again, 7, 2, start);
+        let events = events_of(&mut again, Some(2));
+        assert!(events.contains(&Event::ProgressKept(5)), "{events:?}");
+        let sent = again.tick(start);
+        let given = sent.iter().any(|(to, packet)| {
+            *to == client(7)
+                && matches!(packet, Packet::SessionProgress(kept) if **kept == stars(5))
+        });
+        assert!(given, "{sent:?}");
+    }
+
+    #[test]
+    fn nothing_is_kept_unless_asked_and_a_place_is_named() {
+        let folder = Folder::new("not-kept");
+        let now = Instant::now();
+        let unasked = Config {
+            keep_progress: false,
+            ..folder.keeping()
+        };
+        let unplaced = Config {
+            progress_folder: None,
+            ..folder.keeping()
+        };
+        for config in [unasked, unplaced] {
+            let mut sessions = Sessions::new(config);
+            join(&mut sessions, 1, 2, now);
+            sessions.receive(client(1), Packet::Progress(Box::new(stars(3))), now);
+            sessions.tick(now);
+            sessions.save_all(now);
+            assert!(!folder.0.exists());
+        }
+    }
+
+    #[test]
+    fn a_save_that_cannot_be_read_is_said_and_left_as_it_is() -> Result<(), std::io::Error> {
+        let folder = Folder::new("damaged");
+        std::fs::create_dir_all(&folder.0)?;
+        std::fs::write(folder.save_of(2), "not a save")?;
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        assert!(is_welcome(join(&mut sessions, 1, 2, now).as_ref()));
+        let events = events_of(&mut sessions, Some(2));
+        let said = events.iter().any(
+            |event| matches!(event, Event::ProgressNotKept(why) if why.contains("not a save")),
+        );
+        assert!(said, "{events:?}");
+
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(3))), now);
+        sessions.tick(now);
+        sessions.save_all(now);
+        assert_eq!(std::fs::read_to_string(folder.save_of(2))?, "not a save");
+        Ok(())
+    }
+
+    #[test]
+    fn a_reset_empties_a_sessions_progress_and_its_save_and_ends_it_for_its_players() {
+        let folder = Folder::new("reset");
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        for (port, game) in [(1, 1), (2, 2)] {
+            join(&mut sessions, port, game, now);
+            sessions.receive(client(port), Packet::Progress(Box::new(stars(3))), now);
+        }
+        sessions.tick(now);
+        sessions.take_reports();
+
+        let ended = sessions.reset(Some(2));
+        assert_eq!(ended, [client(2)]);
+        assert!(!folder.save_of(2).exists());
+        assert!(folder.save_of(1).exists(), "the other game's is untouched");
+        let events = events_of(&mut sessions, Some(2));
+        assert_eq!(events, [Event::ProgressReset, Event::Ended]);
+        assert_eq!(sessions.games_with_players(), [1]);
+
+        // Whoever comes next begins with nothing.
+        join(&mut sessions, 3, 2, now);
+        let events = events_of(&mut sessions, Some(2));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::ProgressKept(_))),
+            "{events:?}"
+        );
+        let sent = sessions.tick(now);
+        let given = sent
+            .iter()
+            .any(|(to, packet)| *to == client(3) && matches!(packet, Packet::SessionProgress(_)));
+        assert!(!given, "{sent:?}");
+    }
+
+    #[test]
+    fn a_reset_of_every_session_reaches_saves_nobody_is_playing() {
+        let folder = Folder::new("reset-all");
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        join(&mut sessions, 1, 3, now);
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(2))), now);
+        sessions.tick(now);
+        sessions.save_all(now);
+        drop(sessions);
+
+        // A server started since, with nobody in it yet.
+        let mut again = Sessions::new(folder.keeping());
+        assert_eq!(again.reset(None), Vec::<SocketAddr>::new());
+        assert!(!folder.save_of(3).exists());
+        assert_eq!(
+            again.take_reports(),
+            [Report::of_game(3, Event::ProgressReset)]
+        );
+        // And with nothing left to empty, it says so.
+        again.reset(None);
+        let said = again.take_reports();
+        assert!(
+            matches!(
+                said.as_slice(),
+                [Report {
+                    game: None,
+                    event: Event::CommandFailed(_)
+                }]
+            ),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn ending_a_session_leaves_the_others_playing_and_keeps_its_save() {
+        let folder = Folder::new("end");
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        join(&mut sessions, 1, 1, now);
+        join(&mut sessions, 2, 2, now);
+        sessions.receive(client(2), Packet::Progress(Box::new(stars(4))), now);
+        sessions.take_reports();
+
+        assert_eq!(sessions.end(2, now), [client(2)]);
+        assert_eq!(sessions.end(2, now), Vec::<SocketAddr>::new(), "it is gone");
+        assert_eq!(sessions.games_with_players(), [1]);
+        assert!(sessions.is_player(client(1)) && !sessions.is_player(client(2)));
+        let events = events_of(&mut sessions, Some(2));
+        assert!(events.contains(&Event::Ended), "{events:?}");
+
+        // Written as it ended, though the save's turn had not come: the next begins with it.
+        join(&mut sessions, 3, 2, now);
+        let events = events_of(&mut sessions, Some(2));
+        assert!(events.contains(&Event::ProgressKept(4)), "{events:?}");
+    }
+
+    #[test]
+    fn a_command_of_a_player_is_for_the_one_session_playing_or_the_one_named() {
+        let now = Instant::now();
+        let mut sessions = Sessions::new(Config::default());
+        let kick = PlayerId::new(1).map(Command::Kick);
+        let Some(kick) = kick else {
+            unreachable!("1 is a player's number");
+        };
+        assert!(sessions.session_for(None, &kick).is_err());
+        assert!(sessions.session_for(Some(2), &kick).is_err());
+
+        join(&mut sessions, 1, 2, now);
+        assert_eq!(sessions.session_for(None, &kick), Ok(2));
+        assert_eq!(sessions.session_for(Some(2), &kick), Ok(2));
+
+        join(&mut sessions, 2, 3, now);
+        let unclear = sessions.session_for(None, &kick);
+        assert!(
+            unclear
+                .as_ref()
+                .is_err_and(|why| why.contains("v102h3 kick 1") && why.contains("v102h3ua")),
+            "{unclear:?}"
+        );
+        assert_eq!(sessions.session_for(Some(3), &kick), Ok(3));
+    }
+
+    #[test]
+    fn what_the_owner_says_to_everyone_is_reported_once_and_to_one_session_as_its_own() {
+        let now = Instant::now();
+        let mut sessions = Sessions::new(Config::default());
+        // Each says who they are, as a bridge does on joining: the chat is for those listed.
+        for (port, game, name) in [(1, 1, "Mario"), (2, 2, "Luigi")] {
+            join(&mut sessions, port, game, now);
+            let introduce = Packet::Introduce {
+                name: b3313_protocol::Name::new(name),
+                outfit: None,
+                host_password: String::new(),
+            };
+            sessions.receive(client(port), introduce, now);
+        }
+        sessions.take_reports();
+        let said = |reports: &[Report]| -> Vec<Option<u8>> {
+            let chat = reports
+                .iter()
+                .filter(|report| matches!(report.event, Event::Chat { from: None, .. }));
+            chat.map(|report| report.game).collect()
+        };
+        let Some(text) = b3313_protocol::Message::new("back soon") else {
+            unreachable!("plain letters");
+        };
+
+        sessions.say_as_server(None, &text);
+        assert_eq!(said(&sessions.take_reports()), [None]);
+        sessions.say_as_server(Some(2), &text);
+        assert_eq!(said(&sessions.take_reports()), [Some(2)]);
+        // The players are sent the line: both the one said to all, one of them the other.
+        let sent = sessions.tick(now);
+        let lines_to = |port: u16| -> usize {
+            let theirs = sent.iter().filter(|(to, _)| *to == client(port));
+            let lines = theirs.filter_map(|(_, packet)| match packet {
+                Packet::Said(lines) => Some(lines.iter()),
+                _ => None,
+            });
+            let said = lines.flatten();
+            said.filter(|line| line.text.as_str().contains("back soon"))
+                .count()
+        };
+        assert_eq!((lines_to(1), lines_to(2)), (1, 2), "{sent:?}");
+    }
+
+    #[test]
+    fn the_servers_ticks_are_reported_once_however_many_sessions_count_them() {
+        use b3313_protocol::metrics::REPORT_INTERVAL;
+        use std::time::Duration;
+        let start = Instant::now();
+        let mut sessions = Sessions::new(Config::default());
+        join(&mut sessions, 1, 1, start);
+        join(&mut sessions, 2, 2, start);
+        sessions.tick(start);
+        sessions.record_tick(3, Duration::ZERO, Duration::from_millis(1));
+        sessions.take_reports();
+        // Kept alive, each says something a second, so neither times out.
+        let mut ticks = Vec::new();
+        for second in 1..=REPORT_INTERVAL.as_secs() + 1 {
+            let now = start + Duration::from_secs(second);
+            for port in [1, 2] {
+                sessions.receive(client(port), Packet::Ping { id: 0 }, now);
+            }
+            sessions.tick(now);
+            let reports = sessions.take_reports().into_iter();
+            ticks.extend(reports.filter(|report| matches!(report.event, Event::Ticks(_))));
+        }
+        assert_eq!(ticks.len(), 1, "{ticks:?}");
+        let rate_limited = ticks.first().and_then(|report| match report {
+            Report {
+                game: None,
+                event: Event::Ticks(ticks),
+            } => Some(ticks.rate_limited),
+            _ => None,
+        });
+        assert_eq!(rate_limited, Some(3), "the server's, and of no one game");
+    }
+}

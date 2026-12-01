@@ -10,7 +10,9 @@ The panel runs the server inside itself, so there's nothing else to install.
 
 1. On **Server settings**, choose the session's settings. The most useful ones are
    **Password** (empty lets anyone join; traffic is encrypted either way) and
-   **Player limit** (up to 16). You can save them to a file and open that file again later.
+   **Player limit** (up to 16, for each version of the game: see
+   [A session for each version](#a-session-for-each-version)). You can save them to a file and
+   open that file again later.
 2. On **Overview**, set **Listen address**:
    - `127.0.0.1:41313` lets in games on this PC only. It's the default, so nobody else can
      join by accident.
@@ -25,8 +27,9 @@ The panel runs the server inside itself, so there's nothing else to install.
 5. On **Play**, join your own server. Your player becomes the host automatically.
 
 **Restart** restarts the server with new settings. Players' games carry on alone and
-reconnect by themselves. **Stop server**, or `/end` from the host, ends the session for
-everyone.
+reconnect by themselves. **Stop server** ends the session for everyone, as does `/end` from
+the host, unless players of another version are on the server too: then it ends only the
+host's own session.
 
 ## Letting players in over the internet
 
@@ -165,6 +168,57 @@ options. It keeps the server's key where the panel does, not beside the settings
 `b3313-server` does, unless the settings name a `key_file`: to host the same server with
 either, set `key_file` to the same file.
 
+## A session for each version
+
+B3313's versions have different levels, so their players can't share a session. A server
+therefore has a session for each version, all at once, and puts each player who joins into the
+one for their game. Each is made when its first player joins.
+
+- Every session has its own players, player numbers, host and chat. Two players in two
+  sessions can both be player 3.
+- **Player limit** is each session's: with the three versions and a limit of 16, up to 48
+  players.
+- The password, the host password, the bans and the server's key are the whole server's. A
+  ban keeps an address out of every session.
+- A game whose version the server doesn't know (a version added in a newer release) joins one
+  more session, shared by all such games, which plays one of them at a time.
+
+In the log, a line about one session begins with the word for its version: `a2ae` for
+Unabandoned A2 Anniversary Edition, `v102h3` for 1.0.2 hotfix 3, `v102h3ua` for 1.0.2 hotfix 3
+with Unabandoned tweaks, and `other` for a version the server doesn't know.
+
+```
+a2ae: Player 3 joined from 203.0.113.7:50211
+v102h3: Player 0 left
+```
+
+The panel's **Players** page lists the players of every session together, and marks each
+with its version's word while players of more than one version are there.
+
+### Keeping shared progress
+
+What a session's players collect together (stars, keys, switches and doors) is added to every
+player's own save, and given to whoever joins. By default the server forgets it when it
+stops.
+
+To keep it, turn on **Keep shared progress** under **Session** on the panel's **Server
+settings**, or set `keep_progress = yes` in `b3313-server`'s settings. The server then keeps
+each version's progress in a file beside its key (`progress-a2ae.save`,
+`progress-v102h3.save`, `progress-v102h3ua.save`) and gives it to that version's players
+again after it stops and starts.
+
+To empty it:
+
+- In the panel, select **Empty shared progress…** under that switch. It empties every
+  version's, whether the server is running or not.
+- At `b3313-server`'s console, or after a `/` in the panel's **Server chat**, type `reset` for
+  every version, or a version's word first for one alone, as `v102h3 reset`.
+
+Emptying ends the session for whoever is in it, and they can join again straight away. It has
+to: a game left in the session would hand the old progress back. It takes nothing from any
+player's own save, so players who were there keep what they collected, but it is no longer
+given to others.
+
 ## Moderating a session
 
 There are two roles in charge of a session, and they're easy to confuse:
@@ -199,14 +253,28 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `say <message>` | Sends a message to everyone as `[Server]` |
+| `reset` | Empties the shared progress, kept or not, and ends the session for whoever is in it (see [Keeping shared progress](#keeping-shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
-| `restart` | Reads the settings file again and restarts the session with them; players' games join again by themselves. The server keeps running as it was if the settings have a mistake |
-| `end` | Ends the session for everyone and stops the server (installed as a Linux service, the service starts a fresh session) |
+| `restart` | Reads the settings file again and restarts the server with them; players' games join again by themselves. The server keeps running as it was if the settings have a mistake |
+| `end` | Ends every session and stops the server (installed as a Linux service, the service starts it afresh) |
 
 `<player>` is a number from `list`, or a name. A name nobody has, or a number nobody holds, makes
 the command fail and say so. A number is given to the next player who joins after its holder
 leaves, so look at `list` again before acting on an old one. Bans last until the server stops, unless
 the **Ban file** setting names a file to keep them in.
+
+To mean one version's session, begin the command with that version's word: `a2ae kick 3`,
+`v102h3 list`, `v102h3ua say back in five`, `a2ae end`.
+
+- Without a word, `list`, `status`, `say` and `reset` are for every session.
+- A command that names a player by number needs the word only while players of more than one
+  version are there, since each session has its own numbers. The server then asks for it. A
+  player named by name is found in whichever session they are in.
+- With a word, `end` ends that one session: its players are told, and the next to join that
+  version begins it afresh. The server goes on running.
+
+A host's `/end` in the chat ends their own session. The server stops with it only if nobody is
+playing in any other session.
 
 The players' own chat commands are listed in the
 [README](README.md#roles-and-chat-commands).

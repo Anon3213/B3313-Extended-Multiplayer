@@ -1,8 +1,10 @@
-//! Session server: admits up to `MAX_PLAYERS` bridges and relays each one's state to the others.
+//! Session server: admits up to `MAX_PLAYERS` bridges for each version of the game and relays
+//! each one's state to the others playing that version.
 //!
-//! `Session` holds all the rules and does no I/O, so tests can drive it directly; `serve`
-//! connects it to a socket, through the gate that every packet passes first. What a session
-//! does is reported as `Event`s, and `commands` is the one list of what can be typed at it.
+//! `Session` holds all the rules and does no I/O, so tests can drive it directly; `sessions`
+//! keeps one for each game, and `serve` connects them to a socket, through the gate that every
+//! packet passes first. What a session does is reported as `Event`s, each in a `Report` that
+//! says which session, and `commands` is the one list of what can be typed at it.
 
 pub mod address;
 pub mod bans;
@@ -24,11 +26,12 @@ pub mod progress;
 pub mod saving;
 mod serve;
 mod session;
+mod sessions;
 mod upnp;
 
 pub use config::Config;
-pub use console::Command;
-pub use event::{Event, HitRejection, Listed, Status, TickReport, span};
+pub use console::{Command, Order};
+pub use event::{Event, HitRejection, Listed, Report, Status, TickReport, span};
 pub use kind::Kind;
 pub use serve::{StopOnDrop, Stopped, serve, serve_with_console};
 pub use session::{

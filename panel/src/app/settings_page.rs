@@ -7,7 +7,7 @@ use crate::icons::{IconName, icon};
 use crate::page_layout::ArrangedPage;
 use crate::settings::{Field, FieldKind, GROUPS, help};
 use crate::theme::{MONO, Theme, scaled};
-use crate::widgets::{Button, FocusRing as _, Tip, Tone, card, card_header};
+use crate::widgets::{Button, FocusRing as _, Tip, Tone, card, card_header, switch};
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*};
 
 impl Panel {
@@ -194,7 +194,50 @@ impl Panel {
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_password(key, cx)))
     }
 
+    /// A setting that is on or off, as a switch with what it does beside it. Under the one
+    /// for keeping shared progress, the button that empties it.
+    fn render_switch(&self, theme: &Theme, field: &Field, cx: &mut Context<Self>) -> AnyElement {
+        let key = field.key;
+        let is_on = |panel: &Self| panel.form.value(key) == "yes";
+        let toggle = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+            let turned = if is_on(this) { "no" } else { "yes" };
+            this.form.set(key, turned);
+            this.refresh_validation(cx);
+        });
+        let empty = (key == "keep_progress").then(|| {
+            Button::new("empty-progress", "Empty shared progress…")
+                .small()
+                .tone(Tone::Danger)
+                .tooltip(
+                    "Forgets what the players of every version got together on this server, \
+                     kept or not, and ends the session of anyone playing; asks first",
+                )
+                .on_click(cx.listener(|_, _, window, cx| Self::reset_progress(window, cx)))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .py_3()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(div().w_full().child(switch(
+                theme,
+                SharedString::from(key),
+                field.label,
+                &help(key),
+                is_on(self),
+                toggle,
+            )))
+            .children(empty)
+            .into_any_element()
+    }
+
     fn render_field(&self, theme: &Theme, field: &Field, cx: &mut Context<Self>) -> AnyElement {
+        if field.kind == FieldKind::Switch {
+            return self.render_switch(theme, field, cx);
+        }
         let input = self
             .fields
             .iter()
@@ -221,7 +264,7 @@ impl Panel {
                         .into_any_element(),
                 )
             }
-            FieldKind::Path => None,
+            FieldKind::Path | FieldKind::Switch => None,
         };
         let width = if field.kind == FieldKind::Path {
             420.

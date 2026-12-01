@@ -35,7 +35,7 @@ start **`B3313 Extended Multiplayer.exe`**. On Linux,
   - 1.0.2 hotfix 3
   - 1.0.2 hotfix 3 with Unabandoned tweaks
 
-  Everyone in a session must play the same version. See
+  You play with those who have the same version as you. See
   [Versions of B3313](#versions-of-b3313).
 
 ## On Linux
@@ -80,8 +80,11 @@ version of B3313 you have. You only need to do this once for each version.
 1. Copy the invite that whoever runs the server sent you.
 2. On **Play**, select **Paste invite**, then **Join**.
 
-The panel starts the game and connects you. If your game is a different version from the
-session's, you won't be let in, and the panel tells you which version the session plays.
+The panel starts the game and connects you to the server's session for your version of the
+game. Players of other versions can be on the same server, in sessions of their own: you
+won't see them. (A server run by an older version of this program has one session only. If
+that session plays another version you won't be let in, and the panel tells you which
+version it plays.)
 
 ### 3. Or host your own
 
@@ -135,7 +138,10 @@ after it. A name that reads as a player's number or an address, such as `5`, `Pl
 ### Your save file
 
 Any stars, keys or doors that anyone collects during a session are added to every player's
-save, permanently. Because of that:
+save, permanently. As you join, you are given what the session's players have collected so
+far. A server whose owner chose to keep that progress also gives you what players of your
+version collected there before, on earlier days too, until the owner empties it. Because of
+that:
 
 - The multiplayer game keeps its own save, separate from the one you use to play B3313 alone.
 - The panel copies your save aside each time you join, into the `save-backups` folder of its
@@ -164,8 +170,10 @@ or reset the game.
 ## Versions of B3313
 
 The versions of B3313 have different levels, so players can only share a session if they have
-the same version. The first player to join a session decides its version for as long as anyone
-is in it. When everyone has left, the next player to join decides again.
+the same version. A server has a session for each version, all at once: you join the one for
+your game, with its own players, player numbers, host and chat, and players of another
+version on the same server play apart from you. Each session takes up to the server's player
+limit.
 
 The panel identifies a patch by the game it produces, not by its file name. This matters
 because two files both called "1.0.2 hotfix 3" can be different versions. Once the game is
@@ -201,7 +209,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/mod <player>` | Host | Makes a player a moderator |
 | `/unmod <player>` | Host | Makes a moderator an ordinary player again |
 | `/host <player>` | Host | Hands the host role to another player |
-| `/end` | Host | Ends the session for everyone and stops the server (one run as a Linux service starts a fresh session) |
+| `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
 A `<player>` can be a name or a number from `/list`.
 

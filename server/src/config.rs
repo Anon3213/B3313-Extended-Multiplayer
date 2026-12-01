@@ -19,7 +19,7 @@ pub struct Setting {
 }
 
 /// Every setting, in the order `Config::format` writes them.
-pub const SETTINGS: [Setting; 13] = [
+pub const SETTINGS: [Setting; 14] = [
     Setting {
         key: "max_players",
         help: "Players admitted at once (1-16).",
@@ -91,6 +91,13 @@ pub const SETTINGS: [Setting; 13] = [
                PC, and show it to nobody, as whoever has it can pose as\nthis server. Empty \
                keeps it in server.key beside this file, or in the control panel's own \
                folder when\nthe panel or `b3313-bridge host` runs the server.",
+    },
+    Setting {
+        key: "keep_progress",
+        help: "yes keeps what each game's players got together (stars, keys, switches and \
+               doors) in a file beside\nthe server's key, one a game, so it is still shared \
+               after the server stops and starts again; `reset`\nat the server's console \
+               empties it. no keeps it only until the server stops.",
     },
 ];
 
@@ -220,6 +227,12 @@ pub struct Config {
     /// (`key_file::load_or_create`). None has the server make one up that lasts until it
     /// stops, which suits tests: players' bridges would not join it again once restarted.
     pub key: Option<ServerKey>,
+    /// Whether each game's session progress is kept in a file, to be shared again after the
+    /// server stops and starts.
+    pub keep_progress: bool,
+    /// The folder those files are kept in, named by the program that runs the server, which
+    /// puts them beside its key. None keeps none, whatever `keep_progress` says.
+    pub progress_folder: Option<PathBuf>,
     /// What only `b3313-server` reads.
     pub standalone: Standalone,
 }
@@ -251,6 +264,8 @@ impl Default for Config {
             bans: Vec::new(),
             key_file: None,
             key: None,
+            keep_progress: false,
+            progress_folder: None,
             standalone: Standalone::default(),
         }
     }
@@ -372,6 +387,7 @@ impl Config {
                 .key_file
                 .as_ref()
                 .map_or_default(|path| path.display().to_string()),
+            "keep_progress" => yes_no(self.keep_progress).to_owned(),
             "listen" => self.standalone.listen.to_string(),
             "invite_address" => self.standalone.invite_address.clone(),
             "open_port" => yes_no(self.standalone.open_port).to_owned(),
@@ -430,6 +446,7 @@ impl Config {
             "ban_file" => self.ban_file = None,
             "key_file" if !value.is_empty() => self.key_file = Some(PathBuf::from(value)),
             "key_file" => self.key_file = None,
+            "keep_progress" => self.keep_progress = yes_or_no(key, value)?,
             "listen" => {
                 self.standalone.listen = value.parse().map_err(|_| {
                     format!("listen is an address and port, such as 0.0.0.0:41313, not {value}")
@@ -520,6 +537,9 @@ mod tests {
             bans: Vec::new(),
             key_file: Some("my server.key".into()),
             key: None,
+            keep_progress: true,
+            // Named by whoever runs the server, not by its settings file.
+            progress_folder: None,
             standalone: Standalone {
                 listen: "[::]:5000".parse().unwrap_or(super::DEFAULT_LISTEN),
                 invite_address: "home.example:6000".to_owned(),

@@ -3,7 +3,7 @@
 
 use super::messages::{ToastTone, Undo};
 use super::{Page, Panel, chat};
-use crate::dashboard::Kind;
+use crate::dashboard::{Kind, Seat};
 use crate::host::{self, Host, Notice};
 use crate::icons::IconName;
 use crate::settings::SettingsForm;
@@ -104,6 +104,7 @@ impl Panel {
             bans: self.bans.bans().to_vec(),
             host_password,
             key,
+            progress_folder: host::progress_folder(&config, files::folder().as_deref()),
             ..config.clone()
         };
         let address = self.address.read(cx).text().to_owned();
@@ -360,24 +361,37 @@ impl Panel {
     pub(super) fn handle(&mut self, notice: Notice) {
         let now = Instant::now();
         match notice {
-            Notice::Event(event) => {
-                match &event {
-                    Event::Kicked(_) | Event::RoleChanged(..) => self.report(event.to_string()),
+            Notice::Report(report) => {
+                let event = &report.event;
+                let seat_of = |player| report.game.map(|game| Seat { game, player });
+                match event {
+                    Event::Kicked(_)
+                    | Event::RoleChanged(..)
+                    | Event::ProgressReset
+                    | Event::ProgressKept(_) => self.report(report.to_string()),
+                    Event::ProgressNotKept(_) => self.report_problem(report.to_string()),
                     Event::Chat { from, name, text } => {
-                        let speaker = from.and_then(|from| self.dashboard.player(from));
+                        let speaker = from.and_then(seat_of);
+                        let speaker = speaker.and_then(|seat| self.dashboard.player(seat));
+                        // Which session a player spoke in is said only while players of
+                        // several are here: a host with one version sees the chat as ever.
+                        let name = match (speaker, self.dashboard.games_playing().len()) {
+                            (Some(row), 2..) => format!("{name} ({})", row.seat().game_word()),
+                            _ => name.clone(),
+                        };
                         self.server_chat.push(chat::ChatEntry {
                             at: system::local_time_of_day(),
                             from: *from,
                             role: speaker.map(|row| row.role),
-                            name: name.clone(),
+                            name,
                             text: text.as_str().to_owned(),
                         });
                     }
                     Event::Banned(_, ip) | Event::AddressBanned(ip) => {
-                        self.report_ban(event.to_string(), Undo::Unban(*ip));
+                        self.report_ban(report.to_string(), Undo::Unban(*ip));
                     }
                     Event::Unbanned(ip) => {
-                        self.report_ban(event.to_string(), Undo::Reban(*ip));
+                        self.report_ban(report.to_string(), Undo::Reban(*ip));
                     }
                     Event::CommandFailed(message) => {
                         // Most likely the ban asked for, which brings no ban to count it off
@@ -391,11 +405,11 @@ impl Panel {
                     // its reports, out of sight unless asked for: shown, or the command would
                     // seem to do nothing.
                     Event::Players(_) | Event::Status(_) | Event::Bans(_) => {
-                        self.show_toast(ToastTone::Success, event.to_string());
+                        self.show_toast(ToastTone::Success, report.to_string());
                     }
                     _ => {}
                 }
-                self.dashboard.apply(&event, now);
+                self.dashboard.report(&report, now);
                 if self
                     .dashboard
                     .log()
@@ -406,7 +420,7 @@ impl Panel {
                 }
                 // After the event is logged, so a ban file that cannot be written shows as
                 // a problem with the ban it failed to keep.
-                if let Err(message) = self.bans.update(&event) {
+                if let Err(message) = self.bans.update(&report.event) {
                     self.report_problem(message);
                 }
             }

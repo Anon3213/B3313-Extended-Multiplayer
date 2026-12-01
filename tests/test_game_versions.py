@@ -32,6 +32,11 @@ def test_the_bridge_and_server_name_the_same_versions() -> None:
     ]
 
 
+def test_the_server_names_each_versions_session_by_its_key() -> None:
+    words = dict(re.findall(r'^        (\d+) => "(\w+)",$', _PROTOCOL.read_text(), re.MULTILINE))
+    assert words == {str(version.number): version.key for version in VERSIONS}
+
+
 def test_the_game_setup_builds_the_same_versions() -> None:
     games = re.findall(
         r'name: "([^"]+)",.*?released_sha256: "(\w+)",\s+shifted: (true|false),\s+'

@@ -26,6 +26,15 @@ pub fn open_bans(config: &mut Config, unkept: &[IpAddr]) -> Result<BanList, Stri
     Ok(bans)
 }
 
+/// Where each game's shared progress is kept, if the settings say to keep it: beside the
+/// server's key, which is where the server may write and what is copied to move it.
+fn progress_folder(key_file: &Path) -> PathBuf {
+    key_file
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .to_owned()
+}
+
 /// The settings read, with what they name opened.
 pub struct Loaded {
     /// With its bans and key filled in.
@@ -70,6 +79,7 @@ impl Source {
         let bans = open_bans(&mut config, unkept)?;
         let key_file = self.key_file(&config);
         config.key = Some(load_or_create(&key_file)?);
+        config.progress_folder = Some(progress_folder(&key_file));
         Ok(Loaded {
             config,
             bans,
@@ -116,6 +126,20 @@ impl Source {
             "\nThe server would listen on {}, for up to {} players, with {password}, and \
              {host}.\nBans are {bans}.\nIts key is {key}.",
             config.standalone.listen, config.max_players
+        );
+        let progress = if config.keep_progress {
+            let folder = progress_folder(&key_file);
+            let folder = std::path::absolute(&folder).unwrap_or(folder);
+            format!(
+                "kept in {}, a file for each version of the game",
+                folder.display()
+            )
+        } else {
+            "kept until the server stops (keep_progress is no)".to_owned()
+        };
+        let _ = write!(
+            text,
+            "\nWhat each version's players got together is {progress}."
         );
         if let Some(log) = &config.standalone.log_file {
             let _ = write!(text, "\nIts log is added to {}.", log.display());

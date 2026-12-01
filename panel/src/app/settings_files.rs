@@ -23,7 +23,9 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Vec<(&'static str, Entity<TextInput>)> {
         let mut fields = Vec::new();
-        for field in GROUPS.iter().flat_map(|group| group.fields) {
+        // A switch is drawn from the form itself, with nothing typed.
+        let typed = |field: &&crate::settings::Field| field.kind != FieldKind::Switch;
+        for field in GROUPS.iter().flat_map(|group| group.fields).filter(typed) {
             let key = field.key;
             let input = cx.new(|cx| {
                 let input = TextInput::new(cx, form.value(key), "");

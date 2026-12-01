@@ -436,16 +436,21 @@ impl Panel {
                     icon: IconName::Users,
                     label: "Players",
                     value: format!("{count} / {limit}"),
-                    detail: match (self.dashboard.world_from(), count) {
-                        (Some(owner), _) => {
-                            let named = self.dashboard.player(owner).map(player_name);
-                            let owner = named.unwrap_or_else(|| format!("Player {}", owner.get()));
-                            self.shown_text(&format!("World from {owner}"))
-                        }
-                        (None, 0) => "Nobody has joined".to_owned(),
-                        // The session keeps its world after whoever gave it has left.
-                        (None, _) if self.dashboard.has_world() => "World shared".to_owned(),
-                        (None, _) => "No world shared yet".to_owned(),
+                    detail: match (self.dashboard.games_playing().as_slice(), count) {
+                        (_, 0) => "Nobody has joined".to_owned(),
+                        // One version's session, as a server of before had: whose world.
+                        ([game], _) => match self.dashboard.world_from(*game) {
+                            Some(owner) => {
+                                let named = self.dashboard.player(owner).map(player_name);
+                                let number = owner.player.get();
+                                let owner = named.unwrap_or_else(|| format!("Player {number}"));
+                                self.shown_text(&format!("World from {owner}"))
+                            }
+                            // The session keeps its world after whoever gave it has left.
+                            None if self.dashboard.has_world(*game) => "World shared".to_owned(),
+                            None => "No world shared yet".to_owned(),
+                        },
+                        (games, _) => format!("In {} versions' sessions", games.len()),
                     },
                     health: limit
                         .parse()

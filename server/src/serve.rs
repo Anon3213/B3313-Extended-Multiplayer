@@ -1,9 +1,10 @@
-//! A session on a socket: every datagram through the gate to the session, a tick's packets
-//! out thirty times a second, and the commands of the server's owner and of the chat carried
-//! out between.
+//! A server's sessions on a socket: every datagram through the gate to the session of its
+//! player's game, a tick's packets out thirty times a second, and the commands of the server's
+//! owner and of the chat carried out between.
 
 use crate::gate::Gate;
-use crate::{Command, Config, Event, Session, TICK_INTERVAL};
+use crate::sessions::Sessions;
+use crate::{Command, Config, Event, Order, Report, TICK_INTERVAL};
 use b3313_protocol::{MAX_DATAGRAM_SIZE, Packet, PlayerId, RemoveReason, is_oversized_datagram};
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -36,7 +37,7 @@ impl Drop for StopOnDrop<'_> {
     }
 }
 
-/// Runs a session on `socket` until `stop` is set, reporting events to `log`.
+/// Runs a server's sessions on `socket` until `stop` is set, reporting what happens to `log`.
 ///
 /// # Errors
 /// Fails if the socket stops working. A single failed send does not stop the server.
@@ -44,7 +45,7 @@ pub fn serve(
     socket: &UdpSocket,
     config: Config,
     stop: &AtomicBool,
-    log: impl FnMut(Event),
+    log: impl FnMut(Report),
 ) -> io::Result<()> {
     let (_, no_commands) = mpsc::channel();
     serve_with_console(socket, config, stop, &no_commands, log).map(|_| ())
@@ -63,30 +64,12 @@ fn notify_removed(socket: &UdpSocket, gate: &mut Gate, address: SocketAddr, reas
     }
 }
 
-/// Removes a player and tells their bridge why.
-fn remove_player(
-    socket: &UdpSocket,
-    session: &mut Session,
-    gate: &mut Gate,
-    player: PlayerId,
-    reason: RemoveReason,
-) -> Option<SocketAddr> {
-    let address = session.kick(player, reason)?;
-    notify_removed(socket, gate, address, reason);
-    gate.forget(address);
-    Some(address)
-}
-
-/// Bans `ip`, and removes everyone playing from it, each told why: a ban is of an address,
-/// and the gate hears nobody from it afterwards, whoever of them was meant.
-fn ban_address(socket: &UdpSocket, session: &mut Session, gate: &mut Gate, ip: IpAddr) {
-    let ip = ip.to_canonical();
-    for (player, address) in session.players() {
-        if address.ip().to_canonical() == ip {
-            remove_player(socket, session, gate, player, RemoveReason::Banned);
-        }
-    }
-    gate.ban(ip);
+/// The socket, the sessions and the gate a command is carried out on.
+struct Server<'a> {
+    socket: &'a UdpSocket,
+    sessions: Sessions,
+    gate: Gate,
+    started: Instant,
 }
 
 /// Why `serve_with_console` stopped.
@@ -94,78 +77,202 @@ fn ban_address(socket: &UdpSocket, session: &mut Session, gate: &mut Gate, ip: I
 pub enum Stopped {
     /// Its stop flag was set; the players were told the session has ended.
     Asked,
-    /// The session was ended, by the host in the chat or the server's owner with `end`.
+    /// The server was ended: by its owner with `end`, or by the host in the chat of the one
+    /// session that had players.
     Ended,
     /// `Command::Restart`: the players were told to join again, and whoever sent it starts the
     /// server again.
     Restarting,
 }
 
-/// Carries out one console command, for a server that started at `started`.
-fn obey(
-    command: Command,
-    started: Instant,
-    socket: &UdpSocket,
-    session: &mut Session,
-    gate: &mut Gate,
-) -> Option<Event> {
-    match command {
-        Command::List => Some(Event::Players(session.listing(Instant::now()))),
-        Command::Status => {
-            let status = session.status(started.elapsed(), gate.bans().len());
-            Some(Event::Status(Box::new(status)))
-        }
-        Command::Bans => Some(Event::Bans(gate.bans())),
-        Command::Kick(player) => {
-            let removed = remove_player(socket, session, gate, player, RemoveReason::Kicked);
-            // The session reports a kick itself.
-            removed.is_none().then(|| no_player(player))
-        }
-        Command::Ban(player) => {
-            let playing = session.players();
-            let address = playing.iter().find(|&&(other, _)| other == player);
-            let address = address.map(|&(_, address)| address);
-            match address {
-                Some(address) => {
-                    ban_address(socket, session, gate, address.ip());
-                    Some(Event::Banned(player, address.ip()))
-                }
-                None => Some(no_player(player)),
-            }
-        }
-        Command::BanAddress(ip) => {
-            ban_address(socket, session, gate, ip);
-            Some(Event::AddressBanned(ip))
-        }
-        Command::Unban(ip) => Some(if gate.unban(ip) {
-            Event::Unbanned(ip)
-        } else {
-            Event::CommandFailed(format!("{ip} is not banned."))
-        }),
-        // The session reports a change of role, and what the server's owner says, itself.
-        Command::Mod(player) => session
-            .set_moderator(player, true)
-            .err()
-            .map(Event::CommandFailed),
-        Command::Unmod(player) => session
-            .set_moderator(player, false)
-            .err()
-            .map(Event::CommandFailed),
-        Command::Host(player) => session.make_host(player).err().map(Event::CommandFailed),
-        Command::Say(text) => {
-            session.say_as_server(&text);
-            None
-        }
-        // Only reported here: `serve_with_console`, which stops for it, tells the players.
-        Command::End => Some(Event::Ended),
-        // Whoever starts the server again says so, and where players reach the server is known
-        // only to the program that runs it.
-        Command::Restart | Command::Invite => None,
-    }
+/// Who gave a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asker {
+    /// The server's owner, at its console or in the panel.
+    Owner,
+    /// A host or a moderator, in the chat of their session.
+    Chat,
 }
 
-fn no_player(player: PlayerId) -> Event {
-    Event::CommandFailed(format!("There is no player {}.", player.get()))
+fn failed(why: String) -> Report {
+    Report::of_server(Event::CommandFailed(why))
+}
+
+fn no_player(player: PlayerId) -> Report {
+    failed(format!("There is no player {}.", player.get()))
+}
+
+/// What a command for the session of `game` is answered while that game has none.
+fn nobody_plays(game: u8) -> Report {
+    failed(format!(
+        "Nobody is playing {}.",
+        b3313_protocol::game::describe(game)
+    ))
+}
+
+impl Server<'_> {
+    /// Removes a player of `game`'s session and tells their bridge why.
+    fn remove_player(&mut self, game: u8, player: PlayerId, reason: RemoveReason) -> bool {
+        let session = self.sessions.session_mut(game);
+        let Some(address) = session.and_then(|session| session.kick(player, reason)) else {
+            return false;
+        };
+        notify_removed(self.socket, &mut self.gate, address, reason);
+        self.gate.forget(address);
+        true
+    }
+
+    /// Bans `ip`, and removes everyone playing from it in any session, each told why: a ban
+    /// is of an address, and the gate hears nobody from it afterwards, whoever was meant.
+    fn ban_address(&mut self, ip: IpAddr) {
+        let ip = ip.to_canonical();
+        for (game, player, address) in self.sessions.players() {
+            if address.ip().to_canonical() == ip {
+                self.remove_player(game, player, RemoveReason::Banned);
+            }
+        }
+        self.gate.ban(ip);
+    }
+
+    /// Tells those at `addresses` that their session has ended, and forgets their channels.
+    fn tell_ended(&mut self, addresses: Vec<SocketAddr>) {
+        for address in addresses {
+            notify_removed(self.socket, &mut self.gate, address, RemoveReason::Ended);
+            self.gate.forget(address);
+        }
+    }
+
+    /// Carries out a command that names a player, in the session it is for.
+    fn obey_of_player(&mut self, game: Option<u8>, command: &Command) -> Option<Report> {
+        let game = match self.sessions.session_for(game, command) {
+            Ok(game) => game,
+            Err(why) => return Some(failed(why)),
+        };
+        match *command {
+            // The session reports a kick, a change of role and a new host itself.
+            Command::Kick(player) => {
+                let removed = self.remove_player(game, player, RemoveReason::Kicked);
+                (!removed).then(|| no_player(player))
+            }
+            Command::Ban(player) => {
+                let playing = self.sessions.players();
+                let found = playing
+                    .iter()
+                    .find(|&&(in_game, other, _)| in_game == game && other == player);
+                let Some(&(_, _, address)) = found else {
+                    return Some(no_player(player));
+                };
+                self.ban_address(address.ip());
+                Some(Report::of_game(game, Event::Banned(player, address.ip())))
+            }
+            Command::Mod(player) | Command::Unmod(player) | Command::Host(player) => {
+                let session = self.sessions.session_mut(game)?;
+                let outcome = match command {
+                    Command::Mod(_) => session.set_moderator(player, true),
+                    Command::Unmod(_) => session.set_moderator(player, false),
+                    _ => session.make_host(player),
+                };
+                outcome.err().map(failed)
+            }
+            _ => None,
+        }
+    }
+
+    /// Ends the session of `game` for its players, the server going on.
+    fn end_session(&mut self, game: u8) -> Option<Report> {
+        if self.sessions.session_mut(game).is_none() {
+            return Some(nobody_plays(game));
+        }
+        let ended = self.sessions.end(game, Instant::now());
+        self.tell_ended(ended);
+        None
+    }
+
+    /// Carries out one command, and says what the session did not report itself and whether
+    /// the server is to stop for it.
+    fn obey(&mut self, order: Order, asker: Asker) -> (Vec<Report>, Option<Stopped>) {
+        let Order { game, command } = order;
+        let of_game = |report: &Report| game.is_none_or(|game| report.game == Some(game));
+        let one = |report: Option<Report>| (report.into_iter().collect(), None);
+        match command {
+            Command::List => {
+                let listed = self.sessions.listing(Instant::now());
+                let mut listed: Vec<Report> = listed.into_iter().filter(of_game).collect();
+                if listed.is_empty() {
+                    listed.push(Report {
+                        game,
+                        event: Event::Players(Vec::new()),
+                    });
+                }
+                (listed, None)
+            }
+            Command::Status => {
+                let banned = self.gate.bans().len();
+                let status = self.sessions.status(self.started.elapsed(), banned);
+                let wanted: Vec<Report> = status.into_iter().filter(of_game).collect();
+                if wanted.is_empty() {
+                    return one(game.map(nobody_plays));
+                }
+                (wanted, None)
+            }
+            Command::Bans => one(Some(Report::of_server(Event::Bans(self.gate.bans())))),
+            Command::Kick(_)
+            | Command::Ban(_)
+            | Command::Mod(_)
+            | Command::Unmod(_)
+            | Command::Host(_) => one(self.obey_of_player(game, &command)),
+            Command::BanAddress(ip) => {
+                self.ban_address(ip);
+                one(Some(Report::of_server(Event::AddressBanned(ip))))
+            }
+            Command::Unban(ip) => one(Some(if self.gate.unban(ip) {
+                Report::of_server(Event::Unbanned(ip))
+            } else {
+                failed(format!("{ip} is not banned."))
+            })),
+            // Each session reports what the server's owner says in it itself.
+            Command::Say(text) => {
+                if self.sessions.games_with_players().is_empty() {
+                    return one(Some(failed("Nobody is playing to hear that.".to_owned())));
+                }
+                self.sessions.say_as_server(game, &text);
+                (Vec::new(), None)
+            }
+            Command::Reset => {
+                let ended = self.sessions.reset(game);
+                self.tell_ended(ended);
+                (Vec::new(), None)
+            }
+            Command::End => self.obey_end(game, asker),
+            // Whoever starts the server again says so, and where players reach the server is
+            // known only to the program that runs it.
+            Command::Restart => (Vec::new(), Some(Stopped::Restarting)),
+            Command::Invite => (Vec::new(), None),
+        }
+    }
+
+    /// Carries out `end`. The server's owner ends the whole server with no game named, and
+    /// one session with one. A host ends their own session from the chat, and the server
+    /// with it only if nobody else is left playing: on a server of one session, which is all
+    /// a server once was, that is as it always went.
+    fn obey_end(&mut self, game: Option<u8>, asker: Asker) -> (Vec<Report>, Option<Stopped>) {
+        let Some(game) = game else {
+            // `serve_with_console`, which stops for it, tells the players.
+            return (vec![Report::of_server(Event::Ended)], Some(Stopped::Ended));
+        };
+        let others_play = self
+            .sessions
+            .games_with_players()
+            .iter()
+            .any(|playing| *playing != game);
+        if asker == Asker::Chat && !others_play {
+            return (
+                vec![Report::of_game(game, Event::Ended)],
+                Some(Stopped::Ended),
+            );
+        }
+        (self.end_session(game).into_iter().collect(), None)
+    }
 }
 
 /// Takes the datagrams waiting on `socket`, `most` at most, through the gate, and sends the
@@ -176,7 +283,7 @@ fn no_player(player: PlayerId) -> Event {
 fn receive_waiting(
     socket: &UdpSocket,
     gate: &mut Gate,
-    session: &mut Session,
+    sessions: &mut Sessions,
     most: usize,
 ) -> io::Result<bool> {
     let mut buffer = [0; MAX_DATAGRAM_SIZE + 1];
@@ -191,10 +298,10 @@ fn receive_waiting(
             Err(error) => return Err(error),
         };
         let data = buffer.get(..length).unwrap_or_default();
-        if let Some(reply) = gate.receive(session, from, data, Instant::now()) {
+        if let Some(reply) = gate.receive(sessions, from, data, Instant::now()) {
             // UDP gives no delivery promise anyway; the client resends Hello.
             let _ = socket.send_to(&reply, from);
-            session.record_sent(from, reply.len());
+            sessions.record_sent(from, reply.len());
         }
     }
     Ok(false)
@@ -216,10 +323,10 @@ fn pause(drained: bool, has_players: bool, until_tick: Duration) -> Duration {
     until_tick.min(longest)
 }
 
-/// Runs a session as `serve` does, also carrying out the console's commands as they arrive.
-/// It runs until `stop` is set or the session is ended, from the console or the chat, or the
-/// console asks it to restart, and says which. Every player's bridge is told, so none waits out
-/// the silence to learn it: that the session has ended, or to join again.
+/// Runs a server's sessions as `serve` does, also carrying out the console's commands as they
+/// arrive. It runs until `stop` is set or the server is ended, from the console or the chat,
+/// or the console asks it to restart, and says which. Every player's bridge is told, so none
+/// waits out the silence to learn it: that the session has ended, or to join again.
 ///
 /// # Errors
 /// Fails if the socket stops working. A single failed send does not stop the server.
@@ -227,12 +334,17 @@ pub fn serve_with_console(
     socket: &UdpSocket,
     config: Config,
     stop: &AtomicBool,
-    commands: &Receiver<Command>,
-    mut log: impl FnMut(Event),
+    commands: &Receiver<Order>,
+    mut log: impl FnMut(Report),
 ) -> io::Result<Stopped> {
     let started = Instant::now();
-    let mut gate = Gate::new(&config, started).map_err(io::Error::other)?;
-    let mut session = Session::with_config(config);
+    let gate = Gate::new(&config, started).map_err(io::Error::other)?;
+    let mut server = Server {
+        socket,
+        sessions: Sessions::new(config),
+        gate,
+        started,
+    };
     socket.set_nonblocking(true)?;
     let mut next_tick = Instant::now() + TICK_INTERVAL;
     // Why the server stops, once a command or the chat says so.
@@ -240,18 +352,20 @@ pub fn serve_with_console(
     while stopped.is_none() && !stop.load(Ordering::Relaxed) {
         // So many at most: a flood must not put the ticks off. The turn's first look is never
         // skipped, or what came in just before a tick would wait for the tick after.
-        let drained = receive_waiting(socket, &mut gate, &mut session, MOST_RECEIVED_PER_TURN)?;
+        let Server { sessions, gate, .. } = &mut server;
+        let drained = receive_waiting(socket, gate, sessions, MOST_RECEIVED_PER_TURN)?;
         let now = Instant::now();
         if now >= next_tick {
-            session.record_rate_limited(gate.take_rate_limited());
-            for (address, packet) in session.tick(now) {
+            let rate_limited = gate.take_rate_limited();
+            for (address, packet) in sessions.tick(now) {
                 if let Some(sealed) = gate.seal(address, &packet) {
                     let _ = socket.send_to(&sealed, address);
-                    session.record_sent(address, sealed.len());
+                    sessions.record_sent(address, sealed.len());
                 }
             }
-            gate.forget_departed(&session, now);
-            session.record_tick_time(now.saturating_duration_since(next_tick), now.elapsed());
+            gate.forget_departed(sessions, now);
+            let late = now.saturating_duration_since(next_tick);
+            sessions.record_tick(rate_limited, late, now.elapsed());
             // From the schedule, not from now, so small delays do not add up over time. After a
             // long stall, such as the PC sleeping, it starts afresh instead of sending a burst.
             next_tick += TICK_INTERVAL;
@@ -259,25 +373,31 @@ pub fn serve_with_console(
                 next_tick = now + TICK_INTERVAL;
             }
         }
-        // The console's commands, then what the host or a moderator asked for in the chat.
-        let orders = session.take_orders();
-        for command in commands.try_iter().chain(orders) {
-            match command {
-                Command::End => stopped = Some(Stopped::Ended),
-                Command::Restart => stopped = Some(Stopped::Restarting),
-                _ => {}
-            }
-            let outcome = obey(command, started, socket, &mut session, &mut gate);
-            // What the command did to the session, such as removing a banned player, comes
+        // The console's commands, then what a host or a moderator asked for in the chat.
+        let owners = commands.try_iter().map(|order| (order, Asker::Owner));
+        let chats = server.sessions.take_orders().into_iter();
+        let orders: Vec<(Order, Asker)> = owners
+            .chain(chats.map(|order| (order, Asker::Chat)))
+            .collect();
+        for (order, asker) in orders {
+            let (outcome, stopping) = server.obey(order, asker);
+            stopped = stopped.or(stopping);
+            // What the command did to a session, such as removing a banned player, comes
             // before the command's own report, as it happened.
-            session.take_events().into_iter().for_each(&mut log);
-            if let Some(event) = outcome {
-                log(event);
-            }
+            server
+                .sessions
+                .take_reports()
+                .into_iter()
+                .for_each(&mut log);
+            outcome.into_iter().for_each(&mut log);
         }
-        session.take_events().into_iter().for_each(&mut log);
+        server
+            .sessions
+            .take_reports()
+            .into_iter()
+            .for_each(&mut log);
         let until_tick = next_tick.saturating_duration_since(Instant::now());
-        thread::sleep(pause(drained, session.has_players(), until_tick));
+        thread::sleep(pause(drained, server.sessions.has_players(), until_tick));
     }
     let stopped = stopped.unwrap_or(Stopped::Asked);
     // What the players' bridges are told as the server stops: that the session is over, unless
@@ -286,26 +406,38 @@ pub fn serve_with_console(
         Stopped::Restarting => RemoveReason::Restarting,
         Stopped::Asked | Stopped::Ended => RemoveReason::Ended,
     };
-    for (_, address) in session.players() {
-        notify_removed(socket, &mut gate, address, parting);
+    for (_, _, address) in server.sessions.players() {
+        notify_removed(socket, &mut server.gate, address, parting);
     }
+    // A save that could not be written is said as the server goes.
+    server.sessions.save_all(Instant::now());
+    server
+        .sessions
+        .take_reports()
+        .into_iter()
+        .for_each(&mut log);
     Ok(stopped)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{IDLE_POLL_STEP, POLL_STEP, pause, receive_waiting};
-    use crate::gate::Gate;
-    use crate::{Config, Session};
-    use std::net::{Ipv4Addr, UdpSocket};
+    use super::{Asker, IDLE_POLL_STEP, POLL_STEP, Server, Stopped, pause, receive_waiting};
+    use crate::gate::{Door as _, Gate};
+    use crate::sessions::Sessions;
+    use crate::{Command, Config, Event, Order, Report};
+    use b3313_protocol::secure::SecureError;
+    use b3313_protocol::{Packet, PlayerId};
+    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
     use std::time::{Duration, Instant};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn a_turn_says_whether_it_left_datagrams_waiting() -> Result<(), Box<dyn std::error::Error>> {
         let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         let mut gate = Gate::new(&Config::default(), Instant::now())?;
-        let mut session = Session::new();
+        let mut session = Sessions::new(Config::default());
         for _ in 0..5 {
             sender.send_to(b"noise", server.local_addr()?)?;
         }
@@ -317,6 +449,157 @@ mod tests {
         server.set_nonblocking(true)?;
         let drained = receive_waiting(&server, &mut gate, &mut session, 10)?;
         assert!(drained, "all were taken");
+        Ok(())
+    }
+
+    /// A server with a player of each of `games`, the first at port 1, and so on.
+    fn server_with<'a>(socket: &'a UdpSocket, games: &[u8]) -> Result<Server<'a>, SecureError> {
+        let started = Instant::now();
+        let mut sessions = Sessions::new(Config::default());
+        for (port, game) in (1..).zip(games) {
+            let hello = Packet::Hello {
+                cookie: 0,
+                game: *game,
+                handshake: Vec::new(),
+            };
+            sessions.receive(player_at(port), hello, started);
+        }
+        sessions.take_reports();
+        Ok(Server {
+            socket,
+            sessions,
+            gate: Gate::new(&Config::default(), started)?,
+            started,
+        })
+    }
+
+    fn player_at(port: u16) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+    }
+
+    /// The number of the first to join a session.
+    fn first_player() -> PlayerId {
+        PlayerId::new(0).unwrap_or_else(|| unreachable!("0 is a player's number"))
+    }
+
+    /// Whether a command was refused, with words that hold `said`.
+    fn refused(reports: &[Report], said: &str) -> bool {
+        matches!(
+            reports,
+            [Report { game: None, event: Event::CommandFailed(why) }] if why.contains(said)
+        )
+    }
+
+    #[test]
+    fn a_host_ends_their_own_session_and_the_server_only_if_nobody_else_plays() -> TestResult {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        // As a server of one session always went: the host's `/end` stops it.
+        let mut alone = server_with(&socket, &[2])?;
+        let (said, stopping) = alone.obey(Order::of_game(2, Command::End), Asker::Chat);
+        assert_eq!(stopping, Some(Stopped::Ended));
+        assert_eq!(said, [Report::of_game(2, Event::Ended)]);
+
+        // With another session playing, only the host's own ends.
+        let mut shared = server_with(&socket, &[1, 2])?;
+        let (_, stopping) = shared.obey(Order::of_game(2, Command::End), Asker::Chat);
+        assert_eq!(stopping, None);
+        assert_eq!(shared.sessions.games_with_players(), [1]);
+        let reports = shared.sessions.take_reports();
+        assert_eq!(reports, [Report::of_game(2, Event::Ended)]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_owner_ends_the_server_or_the_one_session_named() -> TestResult {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut server = server_with(&socket, &[1])?;
+        // One session named ends alone, though nobody else is playing.
+        let (_, stopping) = server.obey(Order::of_game(1, Command::End), Asker::Owner);
+        assert_eq!(stopping, None);
+        assert!(!server.sessions.has_players());
+        let (said, _) = server.obey(Order::of_game(1, Command::End), Asker::Owner);
+        assert!(refused(&said, "Nobody is playing"), "{said:?}");
+
+        let (said, stopping) = server.obey(Command::End.into(), Asker::Owner);
+        assert_eq!(stopping, Some(Stopped::Ended));
+        assert_eq!(said, [Report::of_server(Event::Ended)]);
+        let (_, stopping) = server.obey(Command::Restart.into(), Asker::Owner);
+        assert_eq!(stopping, Some(Stopped::Restarting));
+        Ok(())
+    }
+
+    #[test]
+    fn a_player_is_removed_from_the_session_named_or_the_only_one_playing() -> TestResult {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let kick = || Command::Kick(first_player());
+        let mut server = server_with(&socket, &[1, 2])?;
+        // Each session has a player 0: which is meant must be said.
+        let (said, _) = server.obey(kick().into(), Asker::Owner);
+        assert!(refused(&said, "a2ae kick 0"), "{said:?}");
+        assert_eq!(server.sessions.games_with_players(), [1, 2]);
+
+        server.obey(Order::of_game(2, kick()), Asker::Owner);
+        assert_eq!(server.sessions.games_with_players(), [1]);
+        let reports = server.sessions.take_reports();
+        assert_eq!(reports, [Report::of_game(2, Event::Kicked(first_player()))]);
+
+        // With one session playing, no game need be named, as on a server of one session.
+        server.obey(kick().into(), Asker::Owner);
+        assert!(!server.sessions.has_players());
+        let (said, _) = server.obey(kick().into(), Asker::Owner);
+        assert!(refused(&said, "Nobody is playing"), "{said:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_ban_is_the_servers_and_removes_its_address_from_every_session() -> TestResult {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut server = server_with(&socket, &[1, 2, 3])?;
+        // All three play from this machine's address.
+        let ban = Order::of_game(3, Command::Ban(first_player()));
+        let (said, _) = server.obey(ban, Asker::Owner);
+        let banned = Event::Banned(first_player(), Ipv4Addr::LOCALHOST.into());
+        assert_eq!(said, [Report::of_game(3, banned)]);
+        assert!(!server.sessions.has_players());
+        let (said, _) = server.obey(Command::Bans.into(), Asker::Owner);
+        let bans = Event::Bans(vec![Ipv4Addr::LOCALHOST.into()]);
+        assert_eq!(said, [Report::of_server(bans)]);
+        Ok(())
+    }
+
+    #[test]
+    fn list_and_status_are_of_every_session_or_the_one_named() -> TestResult {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut server = server_with(&socket, &[])?;
+        // A server nobody has joined still answers, as itself.
+        let (said, _) = server.obey(Command::Status.into(), Asker::Owner);
+        assert!(
+            matches!(
+                said.as_slice(),
+                [Report {
+                    game: None,
+                    event: Event::Status(_)
+                }]
+            ),
+            "{said:?}"
+        );
+        let (said, _) = server.obey(Command::List.into(), Asker::Owner);
+        assert_eq!(said, [Report::of_server(Event::Players(Vec::new()))]);
+
+        let mut server = server_with(&socket, &[1, 3])?;
+        let games = |reports: &[Report]| -> Vec<Option<u8>> {
+            reports.iter().map(|report| report.game).collect()
+        };
+        for command in [Command::Status, Command::List] {
+            let (all, _) = server.obey(command.clone().into(), Asker::Owner);
+            assert_eq!(games(&all), [Some(1), Some(3)], "{command:?}");
+            let (one, _) = server.obey(Order::of_game(3, command.clone()), Asker::Owner);
+            assert_eq!(games(&one), [Some(3)], "{command:?}");
+        }
+        let (said, _) = server.obey(Order::of_game(2, Command::Status), Asker::Owner);
+        assert!(refused(&said, "Nobody is playing"), "{said:?}");
+        let (said, _) = server.obey(Order::of_game(2, Command::List), Asker::Owner);
+        assert_eq!(said, [Report::of_game(2, Event::Players(Vec::new()))]);
         Ok(())
     }
 

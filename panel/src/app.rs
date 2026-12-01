@@ -24,7 +24,7 @@ mod sidebar;
 mod streamer;
 
 use crate::alert;
-use crate::dashboard::{Dashboard, Kind, LogColumn, LogEntry, PlayerColumn};
+use crate::dashboard::{Dashboard, Kind, LogColumn, LogEntry, PlayerColumn, Seat};
 use crate::format;
 use crate::icons::IconName;
 use crate::page_layout::ArrangedPage;
@@ -36,7 +36,6 @@ use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{FONT, Theme, scaled};
 use crate::widgets::{SCROLL_LINE, ScrollKey, follow_tooltips, track_mouse_navigation};
 use crate::zoom::Zoom;
-use b3313_protocol::PlayerId;
 use b3313_server::bans::BanList;
 use gpui::{
     AnyElement, App, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
@@ -240,7 +239,7 @@ impl Page {
 /// after they leave and someone else gets their number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Selected {
-    id: PlayerId,
+    seat: Seat,
     joined_at: Duration,
 }
 

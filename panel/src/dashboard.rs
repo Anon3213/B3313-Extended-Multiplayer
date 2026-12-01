@@ -4,7 +4,7 @@ use crate::sort::{Column, Sort, SortOrder};
 use b3313_protocol::metrics::{LinkReport, REPORT_INTERVAL};
 use b3313_protocol::{PlayerId, Role};
 use b3313_server::movement::MovementReport;
-use b3313_server::{Event, TickReport};
+use b3313_server::{Event, Report, TickReport};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -35,7 +35,30 @@ pub struct LogEntry {
     /// `text` in lower case, made once, as the log's search and sort compare it on every frame.
     pub folded: String,
     /// The players it is about: none for the panel's own entries, two for a hit.
-    pub players: Vec<PlayerId>,
+    pub players: Vec<Seat>,
+}
+
+/// One player of a server, which has a session for each version of the game: the game, as
+/// `b3313_protocol::game` numbers them, and their number in its session. Two players of two
+/// sessions may have the same number, so a number alone names nobody here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Seat {
+    pub game: u8,
+    pub player: PlayerId,
+}
+
+impl Seat {
+    /// The word of the game's session, as the server's log and its commands have it.
+    #[must_use]
+    pub const fn game_word(self) -> &'static str {
+        b3313_protocol::game::word(self.game)
+    }
+
+    /// A name for an element of the page that is this player's alone.
+    #[must_use]
+    pub fn element(self, what: &str) -> String {
+        format!("{what}-{}-{}", self.game, self.player.get())
+    }
 }
 
 /// Points kept for each chart: half an hour of the server's reports, which come every
@@ -97,6 +120,9 @@ pub struct PlayerTrends {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerRow {
+    /// The game of the session they are in.
+    pub game: u8,
+    /// Their number in that session.
     pub id: PlayerId,
     /// The name they are listed under, once their bridge has said or the server has made one up.
     pub name: Option<String>,
@@ -113,16 +139,44 @@ pub struct PlayerRow {
     pub trends: PlayerTrends,
 }
 
+impl PlayerRow {
+    /// Someone who joined just now from `address`, with nothing reported of them yet.
+    fn joined(seat: Seat, address: SocketAddr, now: Instant, joined_at: Duration) -> Self {
+        Self {
+            game: seat.game,
+            id: seat.player,
+            name: None,
+            role: Role::Player,
+            address,
+            joined: now,
+            joined_at,
+            link: None,
+            movement: None,
+            flags: 0,
+            trends: PlayerTrends::default(),
+        }
+    }
+
+    #[must_use]
+    pub const fn seat(&self) -> Seat {
+        Seat {
+            game: self.game,
+            player: self.id,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Dashboard {
     opened: Instant,
     /// The local time of day when the panel opened; entries' times of day count from it.
     /// A clock change while the panel is open, as for daylight saving, is not followed.
     opened_time_of_day: Duration,
-    players: BTreeMap<u8, PlayerRow>,
-    world_from: Option<PlayerId>,
-    /// Whether the session has a world, which it keeps after whoever gave it has left.
-    has_world: bool,
+    players: BTreeMap<Seat, PlayerRow>,
+    /// The sessions that have a world, by their game, each with whoever's game it came from:
+    /// a session keeps its world after that player has left, and their number is then
+    /// nobody's.
+    worlds: BTreeMap<u8, Option<PlayerId>>,
     ticks: Option<TickReport>,
     trends: SessionTrends,
     log: VecDeque<LogEntry>,
@@ -210,7 +264,7 @@ impl Column for LogColumn {
 fn compare_players(column: PlayerColumn, a: &PlayerRow, b: &PlayerRow) -> Ordering {
     let link = |row: &PlayerRow| row.link;
     match column {
-        PlayerColumn::Player => a.id.get().cmp(&b.id.get()),
+        PlayerColumn::Player => a.seat().cmp(&b.seat()),
         PlayerColumn::Address => a.address.cmp(&b.address),
         // How long they have been connected: the earlier joined, the longer.
         PlayerColumn::Connected => b.joined.cmp(&a.joined),
@@ -291,7 +345,10 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::CommandFailed(_)
         // Whoever was refused for their game never became a player.
         | Event::WrongGame { .. }
-        | Event::Ended => Vec::new(),
+        | Event::Ended
+        | Event::ProgressKept(_)
+        | Event::ProgressNotKept(_)
+        | Event::ProgressReset => Vec::new(),
     }
 }
 
@@ -302,8 +359,7 @@ impl Dashboard {
             opened: now,
             opened_time_of_day: Duration::ZERO,
             players: BTreeMap::new(),
-            world_from: None,
-            has_world: false,
+            worlds: BTreeMap::new(),
             ticks: None,
             trends: SessionTrends::default(),
             log: VecDeque::new(),
@@ -325,36 +381,48 @@ impl Dashboard {
         crate::system::wrap_to_day(self.opened_time_of_day + entry.at)
     }
 
+    /// Takes in an event of the one session a test is about.
+    #[cfg(test)]
     pub fn apply(&mut self, event: &Event, now: Instant) {
+        self.report(&Report::of_game(0, event.clone()), now);
+    }
+
+    /// Takes in something the server reported: of one of its sessions, or of itself.
+    pub fn report(&mut self, report: &Report, now: Instant) {
+        let event = &report.event;
+        // What names a player is always of a session; the game of none is never looked at.
+        let game = report.game.unwrap_or_default();
+        let seat = |player: &PlayerId| Seat {
+            game,
+            player: *player,
+        };
         match event {
             Event::Joined(id, address) => {
-                let row = PlayerRow {
-                    id: *id,
-                    name: None,
-                    role: Role::Player,
-                    address: *address,
-                    joined: now,
-                    joined_at: self.since_opened(now),
-                    link: None,
-                    movement: None,
-                    flags: 0,
-                    trends: PlayerTrends::default(),
-                };
-                self.players.insert(id.get(), row);
+                let row = PlayerRow::joined(seat(id), *address, now, self.since_opened(now));
+                self.players.insert(seat(id), row);
             }
             Event::Left(id) | Event::TimedOut(id) | Event::Kicked(id) => {
-                self.players.remove(&id.get());
+                self.players.remove(&seat(id));
                 // Whoever has the number next is not the one the world came from.
-                if self.world_from == Some(*id) {
-                    self.world_from = None;
+                if let Some(from) = self.worlds.get_mut(&game)
+                    && *from == Some(*id)
+                {
+                    *from = None;
                 }
             }
             Event::WorldSet(id) => {
-                self.world_from = Some(*id);
-                self.has_world = true;
+                self.worlds.insert(game, Some(*id));
+            }
+            // Of one game's session: everyone in it is out, and it begins afresh. Of the
+            // whole server, `server_stopped` follows.
+            Event::Ended => {
+                if report.game.is_some() {
+                    self.players.retain(|seat, _| seat.game != game);
+                    self.worlds.remove(&game);
+                }
             }
             Event::Link(id, report) => {
-                if let Some(row) = self.players.get_mut(&id.get()) {
+                if let Some(row) = self.players.get_mut(&seat(id)) {
                     row.link = Some(**report);
                     let trends = &mut row.trends;
                     trends.loss_percent.push(report.losses.rate() * 100.0);
@@ -363,7 +431,7 @@ impl Dashboard {
                 }
             }
             Event::Movement(id, report) => {
-                if let Some(row) = self.players.get_mut(&id.get()) {
+                if let Some(row) = self.players.get_mut(&seat(id)) {
                     row.movement = Some(*report);
                 }
             }
@@ -372,17 +440,17 @@ impl Dashboard {
             | Event::ProgressRefused(id, _)
             | Event::HostPasswordWrong(id)
             | Event::HostRefused(id, _) => {
-                if let Some(row) = self.players.get_mut(&id.get()) {
+                if let Some(row) = self.players.get_mut(&seat(id)) {
                     row.flags += 1;
                 }
             }
             Event::Named(id, name) => {
-                if let Some(row) = self.players.get_mut(&id.get()) {
+                if let Some(row) = self.players.get_mut(&seat(id)) {
                     row.name = Some(name.as_str().to_owned());
                 }
             }
             Event::RoleChanged(id, role) => {
-                if let Some(row) = self.players.get_mut(&id.get()) {
+                if let Some(row) = self.players.get_mut(&seat(id)) {
                     row.role = *role;
                 }
             }
@@ -390,9 +458,14 @@ impl Dashboard {
                 self.ticks = Some(*report);
                 self.sample_trends(report);
             }
+            // `list`'s answer, which is the truth of who is in: of one session's players, or,
+            // said of the whole server, that nobody is playing at all.
             Event::Players(present) => {
-                self.players
-                    .retain(|_, row| present.iter().any(|listed| listed.player == row.id));
+                let listed = |row: &PlayerRow| present.iter().any(|one| one.player == row.id);
+                self.players.retain(|seat, row| match report.game {
+                    Some(game) => seat.game != game || listed(row),
+                    None => false,
+                });
             }
             Event::Hit { .. }
             | Event::HitRejected { .. }
@@ -405,14 +478,17 @@ impl Dashboard {
             | Event::Status(_)
             | Event::Bans(_)
             | Event::WrongGame { .. }
-            | Event::Ended => {}
+            | Event::ProgressKept(_)
+            | Event::ProgressNotKept(_)
+            | Event::ProgressReset => {}
         }
         let kind = Kind::of(event);
         // What led to a crash, but not the routine reports, which would push it out.
         if kind != Kind::Report {
             crate::crash::note(kind.key(), &for_crash_report(event));
         }
-        self.record(kind, event.to_string(), players_in(event), now);
+        let players = players_in(event).iter().map(seat).collect();
+        self.record(kind, report.to_string(), players, now);
     }
 
     /// Adds the panel's own entry to the log.
@@ -421,7 +497,7 @@ impl Dashboard {
         self.record(kind, text, Vec::new(), now);
     }
 
-    fn record(&mut self, kind: Kind, text: String, players: Vec<PlayerId>, now: Instant) {
+    fn record(&mut self, kind: Kind, text: String, players: Vec<Seat>, now: Instant) {
         if self.log.len() >= LOG_CAPACITY {
             self.make_room();
         }
@@ -521,8 +597,7 @@ impl Dashboard {
     /// Forgets the session, its charts included; the log stays.
     pub fn server_stopped(&mut self) {
         self.players.clear();
-        self.world_from = None;
-        self.has_world = false;
+        self.worlds.clear();
         self.ticks = None;
         self.trends = SessionTrends::default();
     }
@@ -533,21 +608,30 @@ impl Dashboard {
     }
 
     #[must_use]
-    pub fn player(&self, id: PlayerId) -> Option<&PlayerRow> {
-        self.players.get(&id.get())
+    pub fn player(&self, seat: Seat) -> Option<&PlayerRow> {
+        self.players.get(&seat)
     }
 
-    /// Entries about `id` since `since`, each with its place in the log, so a player number
-    /// used again by someone later does not mix them up with whoever had it before.
+    /// Entries about the player at `seat` since `since`, each with its place in the log, so a
+    /// player number used again by someone later does not mix them up with whoever had it
+    /// before.
     pub fn player_log(
         &self,
-        id: PlayerId,
+        seat: Seat,
         since: Duration,
     ) -> impl DoubleEndedIterator<Item = (usize, &LogEntry)> {
         self.log
             .iter()
             .enumerate()
-            .filter(move |(_, entry)| entry.at >= since && entry.players.contains(&id))
+            .filter(move |(_, entry)| entry.at >= since && entry.players.contains(&seat))
+    }
+
+    /// The games whose sessions have players, in the order of their numbers.
+    #[must_use]
+    pub fn games_playing(&self) -> Vec<u8> {
+        let mut games: Vec<u8> = self.players.keys().map(|seat| seat.game).collect();
+        games.dedup();
+        games
     }
 
     pub fn players(&self) -> impl Iterator<Item = &PlayerRow> {
@@ -561,7 +645,7 @@ impl Dashboard {
         rows.sort_by(|a, b| {
             sort.order
                 .apply(compare_players(sort.column, a, b))
-                .then_with(|| a.id.get().cmp(&b.id.get()))
+                .then_with(|| a.seat().cmp(&b.seat()))
         });
         rows
     }
@@ -606,17 +690,18 @@ impl Dashboard {
         self.players.len()
     }
 
-    /// Whose game the session's world came from, if they are still playing.
+    /// Whose game the world of `game`'s session came from, if they are still playing.
     #[must_use]
-    pub fn world_from(&self) -> Option<PlayerId> {
-        self.world_from
-            .filter(|id| self.players.contains_key(&id.get()))
+    pub fn world_from(&self, game: u8) -> Option<Seat> {
+        let player = (*self.worlds.get(&game)?)?;
+        let seat = Seat { game, player };
+        self.players.contains_key(&seat).then_some(seat)
     }
 
-    /// Whether the session has a world, whoever it came from.
+    /// Whether `game`'s session has a world, whoever it came from.
     #[must_use]
-    pub const fn has_world(&self) -> bool {
-        self.has_world
+    pub fn has_world(&self, game: u8) -> bool {
+        self.worlds.contains_key(&game)
     }
 
     #[must_use]
@@ -646,19 +731,90 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::{
-        Dashboard, HISTORY_POINTS, Kind, LOG_CAPACITY, LogColumn, PlayerColumn, charts_hint,
-        for_crash_report,
+        Dashboard, HISTORY_POINTS, Kind, LOG_CAPACITY, LogColumn, PlayerColumn, PlayerRow, Seat,
+        charts_hint, for_crash_report,
     };
     use crate::sort::Sort;
     use b3313_protocol::metrics::{LinkReport, Losses, Timings, Traffic};
-    use b3313_protocol::{HitKind, Message, Name, PlayerId};
+    use b3313_protocol::{HitKind, Message, Name, PlayerId, Role};
     use b3313_server::movement::Verdict;
-    use b3313_server::{Event, TickReport};
+    use b3313_server::{Event, Report, TickReport};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
 
     fn id(value: u8) -> PlayerId {
         PlayerId::new(value).unwrap_or_else(|| unreachable!())
+    }
+
+    /// The player numbered `value` of the one session `Dashboard::apply`'s events are of.
+    fn seat(value: u8) -> Seat {
+        Seat {
+            game: 0,
+            player: id(value),
+        }
+    }
+
+    /// The player numbered `player` of the session of `game`, as the table has them.
+    fn in_game(game: u8, player: u8) -> Seat {
+        Seat {
+            game,
+            player: id(player),
+        }
+    }
+
+    #[test]
+    fn players_of_two_sessions_with_one_number_are_two_players() {
+        let now = Instant::now();
+        let mut dashboard = Dashboard::new(now);
+        let of = |game: u8, event: Event| Report::of_game(game, event);
+        dashboard.report(&of(1, Event::Joined(id(0), address(9001))), now);
+        dashboard.report(&of(2, Event::Joined(id(0), address(9002))), now);
+        dashboard.report(&of(2, Event::Joined(id(1), address(9003))), now);
+        dashboard.report(&of(1, Event::RoleChanged(id(0), Role::Host)), now);
+        dashboard.report(&of(2, Event::WorldSet(id(0))), now);
+
+        let seats: Vec<Seat> = dashboard.players().map(PlayerRow::seat).collect();
+        assert_eq!(seats, [in_game(1, 0), in_game(2, 0), in_game(2, 1)]);
+        assert_eq!(dashboard.games_playing(), [1, 2]);
+        // What is said of one's number 0 is not the other's.
+        let role = |seat| dashboard.player(seat).map(|row| row.role);
+        assert_eq!(role(in_game(1, 0)), Some(Role::Host));
+        assert_eq!(role(in_game(2, 0)), Some(Role::Player));
+        assert_eq!(dashboard.world_from(2), Some(in_game(2, 0)));
+        assert_eq!(dashboard.world_from(1), None);
+        // Nor in the log: each line names its session, and is found by its own player.
+        let about = |seat| dashboard.player_log(seat, Duration::ZERO).count();
+        assert_eq!((about(in_game(1, 0)), about(in_game(2, 0))), (2, 2));
+        let first = dashboard.log().front().map(|entry| entry.text.as_str());
+        assert!(
+            first.is_some_and(|text| text.starts_with("a2ae: ")),
+            "{first:?}"
+        );
+    }
+
+    #[test]
+    fn a_session_that_ends_takes_its_players_and_leaves_the_others() {
+        let now = Instant::now();
+        let mut dashboard = Dashboard::new(now);
+        for game in [1, 2] {
+            let joined = Event::Joined(id(0), address(9000));
+            dashboard.report(&Report::of_game(game, joined), now);
+            dashboard.report(&Report::of_game(game, Event::WorldSet(id(0))), now);
+        }
+        dashboard.report(&Report::of_game(2, Event::Ended), now);
+        assert_eq!(dashboard.games_playing(), [1]);
+        assert!(dashboard.has_world(1) && !dashboard.has_world(2));
+
+        // `list`'s answer for one session corrects that session's players alone, and that
+        // nobody at all is playing empties the table.
+        dashboard.report(
+            &Report::of_game(2, Event::Joined(id(3), address(9003))),
+            now,
+        );
+        dashboard.report(&Report::of_game(2, Event::Players(Vec::new())), now);
+        assert_eq!(dashboard.games_playing(), [1]);
+        dashboard.report(&Report::of_server(Event::Players(Vec::new())), now);
+        assert_eq!(dashboard.player_count(), 0);
     }
 
     fn address(port: u16) -> SocketAddr {
@@ -782,7 +938,7 @@ mod tests {
         assert_eq!(trends.players.values().len(), HISTORY_POINTS);
         assert_eq!(trends.players.values().back(), Some(&1.0));
         assert_eq!(trends.rate_limited.values().back(), Some(&3.0));
-        let row = dashboard.player(id(1));
+        let row = dashboard.player(seat(1));
         assert_eq!(
             row.map(|row| row.trends.loss_percent.values().len()),
             Some(1)
@@ -809,11 +965,11 @@ mod tests {
         dashboard.apply(&hit, later);
         dashboard.note(Kind::Problem, "not about anyone".to_owned(), later);
         let since = dashboard
-            .player(id(2))
+            .player(seat(2))
             .map_or(Duration::ZERO, |row| row.joined_at);
         // The second joining of number 2 and the hit, by their places in the log.
         let places: Vec<usize> = dashboard
-            .player_log(id(2), since)
+            .player_log(seat(2), since)
             .map(|(place, _)| place)
             .collect();
         assert_eq!(places, [2, 4]);
@@ -825,9 +981,10 @@ mod tests {
         let mut dashboard = Dashboard::new(now);
         dashboard.apply(&Event::Joined(id(0), address(9000)), now);
         dashboard.apply(&Event::WorldSet(id(0)), now);
-        assert_eq!(dashboard.world_from(), Some(id(0)));
+        assert_eq!(dashboard.world_from(0), Some(seat(0)));
         dashboard.apply(&Event::Left(id(0)), now);
-        assert_eq!(dashboard.world_from(), None);
+        assert_eq!(dashboard.world_from(0), None);
+        assert!(dashboard.has_world(0), "the session keeps it");
     }
 
     #[test]

@@ -26,14 +26,14 @@ impl Panel {
             .sorted_players(self.player_sort)
             .into_iter()
             .map(|row| {
-                let (id, joined_at) = (row.id, row.joined_at);
-                let number = id.get();
+                let (seat, joined_at) = (row.seat(), row.joined_at);
+                let number = row.id.get();
                 // By name, as the Players page has them, with the same marks.
                 let name = self.shown_text(&player_name(row));
                 let link = link_summary(row);
                 let accent = theme.accent;
                 div()
-                    .id(SharedString::from(format!("overview-player-{number}")))
+                    .id(SharedString::from(seat.element("overview-player")))
                     .tip(format!("{name}'s details · player {number}"), cx)
                     .flex()
                     .items_center()
@@ -50,7 +50,7 @@ impl Panel {
                     .hover(|style| style.bg(theme.surface_sunken))
                     .focus_ring(move |style| style.border_color(accent))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(Selected { id, joined_at });
+                        this.selected = Some(Selected { seat, joined_at });
                         this.go_to(Page::Players, cx);
                     }))
                     .child(
@@ -85,7 +85,7 @@ impl Panel {
                                     .child(link),
                             ),
                     )
-                    .children(moderation_buttons(id, true, false, cx))
+                    .children(moderation_buttons(seat, true, false, cx))
                     .into_any_element()
             })
             .collect();

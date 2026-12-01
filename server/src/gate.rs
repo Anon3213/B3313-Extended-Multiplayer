@@ -24,6 +24,33 @@ const LOCKOUT: Duration = Duration::from_secs(60);
 /// IP addresses with recent failures remembered at once; more are forgotten oldest first.
 const MAX_FAILURE_ENTRIES: usize = 1024;
 
+/// What the gate lets packets through to: a session, or a server's sessions for each game.
+pub trait Door {
+    /// Handles one packet the gate opened and let through, and returns the reply, if any. A
+    /// `Hello` admits its sender, by the game it names.
+    fn receive(&mut self, from: SocketAddr, packet: Packet, now: Instant) -> Option<Packet>;
+
+    /// Counts a datagram received from `from`, as it came over the wire.
+    fn record_received(&mut self, from: SocketAddr, bytes: usize);
+
+    /// Whether the player at `address` is in.
+    fn is_player(&self, address: SocketAddr) -> bool;
+}
+
+impl Door for Session {
+    fn receive(&mut self, from: SocketAddr, packet: Packet, now: Instant) -> Option<Packet> {
+        Self::receive(self, from, packet, now)
+    }
+
+    fn record_received(&mut self, from: SocketAddr, bytes: usize) {
+        Self::record_received(self, from, bytes);
+    }
+
+    fn is_player(&self, address: SocketAddr) -> bool {
+        Self::is_player(self, address)
+    }
+}
+
 /// A joined player's channel, and the handshake reply, kept to resend if it was lost.
 #[derive(Debug)]
 struct Peer {
@@ -95,7 +122,7 @@ impl Gate {
     /// Handles one datagram from `from`, and returns the bytes to send back, if any.
     pub fn receive(
         &mut self,
-        session: &mut Session,
+        session: &mut impl Door,
         from: SocketAddr,
         data: &[u8],
         now: Instant,
@@ -163,7 +190,7 @@ impl Gate {
     /// Answers a `Hello` from `from`, which gave `cookie` and plays `game`.
     fn hello(
         &mut self,
-        session: &mut Session,
+        session: &mut impl Door,
         from: SocketAddr,
         cookie: u64,
         game: u8,
@@ -207,7 +234,8 @@ impl Gate {
             self.record_failure(guesser, now);
             return Some(Packet::Rejected(RejectReason::WrongPassword).encode());
         };
-        // The game goes on to the session, which admits only those playing the same one.
+        // The game goes on to the session, which admits only those playing the same one, or
+        // to a server's sessions, which have one for each game.
         let join = Packet::Hello {
             cookie: 0,
             game,
@@ -262,7 +290,7 @@ impl Gate {
     }
 
     /// Drops the channels of players the session no longer has, and anything else gone stale.
-    pub fn forget_departed(&mut self, session: &Session, now: Instant) {
+    pub fn forget_departed(&mut self, session: &impl Door, now: Instant) {
         self.peers.retain(|address, _| session.is_player(*address));
         self.limits.forget_idle(now);
         self.failures

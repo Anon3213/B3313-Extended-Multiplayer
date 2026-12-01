@@ -14,7 +14,7 @@ use b3313_protocol::PROTOCOL_VERSION;
 use b3313_protocol::secure::ServerKey;
 use b3313_server::address::listen_error;
 use b3313_server::bans::BanList;
-use b3313_server::{Command, Config, Event, Kind, Stopped, serve_with_console};
+use b3313_server::{Command, Config, Kind, Order, Report, Stopped, serve_with_console};
 use console::Names;
 use output::Output;
 use reaching::Reaching;
@@ -115,7 +115,7 @@ struct Shared {
     source: Arc<Source>,
     /// Where the server listens, which a restart keeps: it keeps its socket.
     listen: SocketAddr,
-    commands: Sender<Command>,
+    commands: Sender<Order>,
 }
 
 /// Restarts the server with its settings read again, as the panel's Restart does: checked
@@ -163,7 +163,7 @@ fn prepare_restart(shared: &Shared) -> Result<String, String> {
     *lock(&shared.pending) = Some(loaded);
     shared
         .commands
-        .send(Command::Restart)
+        .send(Command::Restart.into())
         .map_err(|_| "the server has stopped".to_owned())?;
     Ok(said.join(" "))
 }
@@ -235,7 +235,7 @@ fn serve_until_stopped(source: Source) -> Result<(), Box<dyn Error>> {
         listen,
         commands,
     };
-    tell_start(&shared, &loaded.key_file);
+    tell_start(&shared, &loaded.key_file, loaded.config.keep_progress);
     let mut config = loaded.config;
     ask_router(&shared, config.standalone.open_port);
     signals::listen();
@@ -254,11 +254,11 @@ fn serve_until_stopped(source: Source) -> Result<(), Box<dyn Error>> {
     let stopped = loop {
         lock(&shared.names).clear();
         let current = config.clone();
-        let log = |event: Event| {
-            lock(&shared.names).follow(&event);
-            let kept = lock(&shared.bans).update(&event);
+        let log = |report: Report| {
+            lock(&shared.names).follow(&report);
+            let kept = lock(&shared.bans).update(&report.event);
             let mut out = lock(&shared.out);
-            out.event(&event);
+            out.report(&report);
             // After the event, so a ban file that cannot be written shows with the ban.
             if let Err(why) = kept {
                 out.note(Kind::Problem, &why);
@@ -289,7 +289,7 @@ fn serve_until_stopped(source: Source) -> Result<(), Box<dyn Error>> {
 
 /// What the server's owner is told as it starts: what runs where, who can join, the join code,
 /// and where its key and bans are kept.
-fn tell_start(shared: &Shared, key_file: &std::path::Path) {
+fn tell_start(shared: &Shared, key_file: &std::path::Path, keeps_progress: bool) {
     let reaching = lock(&shared.reaching).describe();
     let settings = shared.source.file.as_ref().map_or_else(
         || "No settings file: every setting has its default.".to_owned(),
@@ -299,6 +299,13 @@ fn tell_start(shared: &Shared, key_file: &std::path::Path) {
         Some(path) => format!("bans are kept in {}", path.display()),
         None => "bans last until it stops (no ban_file)".to_owned(),
     };
+    let progress = if keeps_progress {
+        "What each version's players get together is kept in a file beside the key; `reset` \
+         empties it."
+    } else {
+        "What each version's players get together lasts until the server stops (keep_progress \
+         is no)."
+    };
     let commands = if std::io::stdin().is_terminal() {
         "Type help for the commands."
     } else {
@@ -306,8 +313,9 @@ fn tell_start(shared: &Shared, key_file: &std::path::Path) {
     };
     let text = format!(
         "B3313 Extended Multiplayer server {VERSION} (protocol {PROTOCOL_VERSION}), listening \
-         on {}.\n{reaching}\n{settings} This server's key is kept in {}: show that file to \
-         nobody. Its {bans}.\n{commands}",
+         on {}.\nEach version of the game has a session of its own here, made when its first \
+         player joins.\n{reaching}\n{settings} This server's key is kept in {}: show that file \
+         to nobody. Its {bans}. {progress}\n{commands}",
         shared.listen,
         key_file.display()
     );

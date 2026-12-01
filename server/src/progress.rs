@@ -5,7 +5,8 @@
 //! server's owner, the host or a moderator can kick or ban a player who hands everyone stars.
 
 use crate::limits::Bucket;
-use b3313_protocol::Progress;
+use b3313_protocol::{PROGRESS_SIZE, Progress};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Progress a player may add at once: a star, then its door, say, and a switch, with room to spare.
@@ -51,6 +52,16 @@ pub struct SessionProgress {
 }
 
 impl SessionProgress {
+    /// A session that begins with what an earlier one's players got, as a kept save has it.
+    #[must_use]
+    pub fn kept(progress: Progress) -> Self {
+        Self {
+            // Counted as news if there is any, so that whoever joins is sent it.
+            version: u64::from(!progress.is_empty()),
+            progress,
+        }
+    }
+
     /// Takes a player's report of what their game got during the session: as much of it as
     /// their allowance has room for. The bridge reports the rest again, so it is taken as the
     /// allowance comes back, and none of it is refused for good.
@@ -84,11 +95,133 @@ impl SessionProgress {
     }
 }
 
+/// The name of the file a game's session progress is kept in, in the folder a server keeps
+/// them in: one a game, by the game's word.
+#[must_use]
+pub fn kept_file_name(game: u8) -> String {
+    format!("progress-{}.save", b3313_protocol::game::word(game))
+}
+
+/// What a kept save says above its one line of progress.
+fn kept_heading(game: u8) -> String {
+    format!(
+        "# B3313 Extended Multiplayer: what the players of {} got together on this server\n\
+         # (stars, keys, switches and doors), which whoever joins is given. The server writes\n\
+         # this file; `reset` at its console empties it.\n",
+        b3313_protocol::game::describe(game)
+    )
+}
+
+/// Reads a kept save: the progress in it, or none if there is no such file yet.
+///
+/// # Errors
+/// Fails, with a line for the server's owner, if the file is there and cannot be read or is
+/// not a save: it is then left as it is, and nothing is written over it.
+pub fn read_kept(path: &Path) -> Result<Option<Progress>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let not_a_save = || format!("{} is not a save of shared progress", path.display());
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .ok_or_else(not_a_save)?;
+    let mut bytes = [0; PROGRESS_SIZE];
+    if line.len() != 2 * PROGRESS_SIZE || !line.is_ascii() {
+        return Err(not_a_save());
+    }
+    for (byte, digits) in bytes.iter_mut().zip(line.as_bytes().chunks(2)) {
+        let digits = std::str::from_utf8(digits).map_err(|_| not_a_save())?;
+        *byte = u8::from_str_radix(digits, 16).map_err(|_| not_a_save())?;
+    }
+    Ok(Some(Progress::from_bytes(bytes)))
+}
+
+/// Writes `progress` as the kept save of `game`'s session at `path`, whole or not at all.
+///
+/// # Errors
+/// Fails if the file cannot be written or put in place.
+pub fn write_kept(path: &Path, game: u8, progress: &Progress) -> std::io::Result<()> {
+    use std::fmt::Write as _;
+    let mut text = kept_heading(game);
+    for byte in progress.bytes() {
+        // Writing to a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+    }
+    text.push('\n');
+    crate::saving::replace_file_bytes(path, text.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ALLOWANCE, Allowance, Outcome, REFILL_INTERVAL, SessionProgress};
+    use super::{
+        ALLOWANCE, Allowance, Outcome, REFILL_INTERVAL, SessionProgress, kept_file_name, read_kept,
+        write_kept,
+    };
     use b3313_protocol::{PROGRESS_SIZE, Progress};
     use std::time::Instant;
+
+    /// A file of this test run's own, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let file = format!("b3313-progress-{}-{name}", std::process::id());
+            Self(std::env::temp_dir().join(file))
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_kept_save_reads_back_as_written_and_a_missing_one_is_no_progress() -> Result<(), String> {
+        let scratch = Scratch::new("round-trip");
+        assert_eq!(read_kept(&scratch.0)?, None);
+
+        let got = stars(37);
+        write_kept(&scratch.0, 2, &got).map_err(|error| error.to_string())?;
+        assert_eq!(read_kept(&scratch.0)?, Some(got));
+        // A session that begins with it sends it to whoever joins; an empty one has no news.
+        assert_eq!(SessionProgress::kept(got).version(), 1);
+        assert_eq!(SessionProgress::kept(Progress::default()).version(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_is_no_save_is_refused_and_left_alone() -> Result<(), String> {
+        let scratch = Scratch::new("damaged");
+        for damaged in [
+            "",
+            "# only a comment\n",
+            "abc\n",
+            &"zz".repeat(PROGRESS_SIZE),
+        ] {
+            std::fs::write(&scratch.0, damaged).map_err(|error| error.to_string())?;
+            let read = read_kept(&scratch.0);
+            assert!(
+                read.as_ref().is_err_and(|why| why.contains("not a save")),
+                "{damaged:?}: {read:?}"
+            );
+            let left = std::fs::read_to_string(&scratch.0).map_err(|error| error.to_string())?;
+            assert_eq!(left, damaged);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn each_game_keeps_its_save_in_a_file_of_its_own() {
+        let names: Vec<String> = (0..=3).map(kept_file_name).collect();
+        for (index, name) in names.iter().enumerate() {
+            assert!(names.iter().skip(index + 1).all(|other| other != name));
+        }
+    }
 
     /// A report with the first `stars` stars of the star bytes.
     fn stars(stars: usize) -> Progress {

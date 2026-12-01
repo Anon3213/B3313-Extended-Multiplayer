@@ -21,7 +21,7 @@ use b3313_server::address::{Reach, local_network_ip, place_to_give, port_to_open
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::console::with_numbers;
 use b3313_server::port_map::{self, PortMap};
-use b3313_server::{Command, Config, Kind};
+use b3313_server::{Command, Config, Kind, Order};
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -283,6 +283,7 @@ pub fn host(address: Option<SocketAddr>, flags: &Flags, stop: &AtomicBool) -> Re
     }
     let bans = BanList::new(config.ban_file.clone(), config.bans.clone());
     config.key = host::server_key(&config, files::folder().as_deref())?;
+    config.progress_folder = host::progress_folder(&config, files::folder().as_deref());
     let password = config.password.clone();
     let standalone = config.standalone.clone();
     let host = Host::start(&listen.to_string(), config)?;
@@ -489,14 +490,15 @@ fn start_bots(request: &Request, flags: &Flags, me: &str) -> Vec<BotGame> {
 /// session prints, and keeps its ban file up to date.
 fn server_notice(notice: host::Notice, bans: Option<&mut BanList>) {
     match notice {
-        host::Notice::Event(event) => {
+        host::Notice::Report(report) => {
+            let event = &report.event;
             if let Some(bans) = bans
-                && let Err(why) = bans.update(&event)
+                && let Err(why) = bans.update(event)
             {
                 println!("[server] {why}");
             }
-            if !event.is_routine() && Kind::of(&event) != Kind::Chat {
-                for line in event.to_string().lines() {
+            if !event.is_routine() && Kind::of(event) != Kind::Chat {
+                for line in report.to_string().lines() {
                     println!("[server] {line}");
                 }
             }
@@ -508,13 +510,17 @@ fn server_notice(notice: host::Notice, bans: Option<&mut BanList>) {
 
 /// Carries out a console command typed after a `!`.
 fn console(host: &Host, typed: &str, reporter: &Reporter) {
-    let parsed = with_numbers(typed, reporter.names()).and_then(|line| Command::parse(&line));
-    match parsed {
+    // The players this program knows are those of its own session, whose game the server
+    // knows and it does not: named with no game, the server takes them for the one session
+    // that has players, and asks for the game's word if several have.
+    let own = reporter.names().map(|(player, name)| (None, player, name));
+    let parsed = with_numbers(typed, own).and_then(|line| Order::parse(&line));
+    match parsed.as_ref().map(|order| &order.command) {
         Ok(Command::Restart) => {
             println!("[server] Stop and start b3313-bridge host to restart its server.");
         }
         Ok(Command::Invite) => println!("[server] The join code was given as hosting began."),
-        Ok(command) => host.send(command),
+        Ok(_) => parsed.into_iter().for_each(|order| host.send(order)),
         Err(message) => println!("[server] {message}"),
     }
 }

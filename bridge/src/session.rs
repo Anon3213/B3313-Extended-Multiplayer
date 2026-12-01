@@ -1212,7 +1212,7 @@ mod tests {
 
             // The server's owner restarts it: it says so and stops, and another takes its place.
             commands
-                .send(Command::Restart)
+                .send(Command::Restart.into())
                 .map_err(|_| io::Error::other("the first server has gone"))?;
             let told = play_on(&mut link, &mailbox, |_, _| false)?;
             assert_eq!(told, Some(RemoveReason::Restarting));

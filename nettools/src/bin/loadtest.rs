@@ -10,7 +10,7 @@ use b3313_nettools::motion::{MotionMeter, MotionReport, moving_state};
 use b3313_nettools::options::Options;
 use b3313_protocol::metrics::{LinkReport, REPORT_INTERVAL};
 use b3313_protocol::{MAX_PLAYERS, PROGRESS_SIZE, Progress, WORLD_INPUTS_SIZE};
-use b3313_server::{Config, Event, StopOnDrop, serve};
+use b3313_server::{Config, Event, Report, StopOnDrop, serve};
 use std::error::Error;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -20,12 +20,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "Usage: b3313-loadtest [--clients N] [--areas N] [--seconds S] \
-[--server ADDRESS:PORT]
+[--server ADDRESS:PORT [--game N]]
 
 Without --server, it starts its own server on this PC. Point --server at b3313-netsim to measure \
 a bad connection. --areas spreads the clients over that many areas of one level, as players \
 exploring apart would be. Reports cover the first 10 seconds, so runs last at least that long. \
-A --server with a password needs it in B3313_PASSWORD, as the bridge does.";
+A --server with a password needs it in B3313_PASSWORD, as the bridge does. --game is the \
+number of the version of B3313 the clients say they play (1 to 3), which puts them in that \
+version's session of the server; without it they say none.";
 
 /// One client's results: its link, and, for the observing client, how evenly others were drawn.
 type ClientResult = (LinkReport, Option<MotionReport>);
@@ -35,6 +37,9 @@ type ClientResult = (LinkReport, Option<MotionReport>);
 struct Target {
     server: SocketAddr,
     password: String,
+    /// The version of B3313 the clients say they play, which decides the session a server
+    /// puts them in, or 0 for none.
+    game: u8,
 }
 
 /// How often a client without the session's world offers its own, as the bridge does.
@@ -59,8 +64,8 @@ fn simulate_client(
     area: u8,
     observe: bool,
 ) -> io::Result<ClientResult> {
-    // No game: a simulated bridge joins a session whichever one it plays.
-    let mut connection = Connection::join(target.server, &target.password, 0)?;
+    // With no game said, a simulated bridge joins the session of the games not known.
+    let mut connection = Connection::join(target.server, &target.password, target.game)?;
     let start = Instant::now();
     let mut interpolator = Interpolator::default();
     let mut motion = MotionMeter::new(start, area);
@@ -140,13 +145,15 @@ fn with_own_server(
     thread::scope(|scope| {
         let serving = scope.spawn(|| {
             let mut events = Vec::new();
-            let record = |event| events.push(event);
+            // Its clients say no game, so all are in one session, whose events these are.
+            let record = |report: Report| events.push(report.event);
             serve(&socket, Config::default(), &stop, record).map(|()| events)
         });
         let stopping = StopOnDrop(&stop);
         let target = Target {
             server,
             password: String::new(),
+            game: 0,
         };
         let clients = simulate_clients(&target, count, areas, until);
         drop(stopping);
@@ -234,7 +241,7 @@ fn print_server(events: &[Event]) {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let names = ["clients", "areas", "seconds", "server"];
+    let names = ["clients", "areas", "seconds", "server", "game"];
     let options = Options::parse(std::env::args().skip(1), &names)?;
     if !options.positional.is_empty() {
         return Err(USAGE.into());
@@ -258,10 +265,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         // As a bridge does: for "localhost" Windows gives the IPv6 address first, where a
         // server listening on IPv4 is not.
         let server = resolve(&server)?;
+        let game: u8 = options.get("game", 0)?;
         println!("{clients} clients in {areas} areas for {seconds} s against {server}");
         let target = Target {
             server,
             password: std::env::var("B3313_PASSWORD").unwrap_or_default(),
+            game,
         };
         print_clients(&simulate_clients(&target, clients, areas, until)?);
     } else {

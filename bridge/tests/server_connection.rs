@@ -8,7 +8,7 @@ use b3313_protocol::{
     ChatLine, HitKind, Message, Name, Outfit, PLAYER_STATE_SIZE, PlayerId, PlayerUpdate,
     RemoveReason,
 };
-use b3313_server::{Command, Config, StopOnDrop, serve, serve_with_console};
+use b3313_server::{Command, Config, Order, StopOnDrop, serve, serve_with_console};
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::AtomicBool;
@@ -125,20 +125,52 @@ fn a_datagram_too_long_to_be_a_packet_is_dropped() -> io::Result<()> {
 }
 
 #[test]
-fn a_bridge_whose_game_is_another_version_is_told_which_the_session_plays() -> io::Result<()> {
+fn bridges_of_different_versions_join_one_server_and_play_apart() -> io::Result<()> {
     with_server(|server| {
-        let _first = Connection::join(server, "", 2)?;
-        let Err(error) = Connection::join(server, "", 1) else {
+        let mut first = Connection::join(server, "", 2)?;
+        let mut other_game = Connection::join(server, "", 1)?;
+        // Each is the first of a session of their own.
+        assert_eq!(first.player(), other_game.player());
+
+        // All in one place: the first is shown the one who plays its game, and not the other.
+        let mut same_game = Connection::join(server, "", 2)?;
+        first.send_state(standing_at(0.0))?;
+        other_game.send_state(standing_at(7.0))?;
+        same_game.send_state(standing_at(3.0))?;
+        let seen = first_snapshot(&mut first, Duration::from_secs(2))?;
+        let seen: Vec<_> = seen.unwrap_or_default();
+        let players: Vec<_> = seen.iter().map(|update| update.player).collect();
+        assert_eq!(players, [same_game.player()]);
+        assert_eq!(
+            seen.first().map(|update| update.state),
+            Some(standing_at(3.0))
+        );
+        // And the one of the other game, alone in its session, is shown nobody.
+        assert_eq!(
+            first_snapshot(&mut other_game, Duration::from_millis(300))?,
+            None
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn a_bridge_whose_game_the_server_does_not_know_is_told_which_one_its_session_plays()
+-> io::Result<()> {
+    with_server(|server| {
+        // The games a server does not know share a session, which plays one at a time.
+        let _first = Connection::join(server, "", 200)?;
+        let Err(error) = Connection::join(server, "", 201) else {
             return Err(io::Error::other("joined a session playing another game"));
         };
-        // Both games by name, the session's first.
+        // Both games, the session's first.
         let told = error.to_string();
-        let session = told.find("B3313 1.0.2 hotfix 3,");
-        let own = told.find("B3313 Unabandoned A2 Anniversary Edition");
+        let session = told.find("number 200");
+        let own = told.find("number 201");
         assert!(session.is_some() && session < own, "{told}");
 
-        // The same game, and one that is not known, are let in.
-        Connection::join(server, "", 2)?;
+        // The same game, and one that says no game, are let in.
+        Connection::join(server, "", 200)?;
         Connection::join(server, "", 0).map(|_| ())
     })
 }
@@ -262,7 +294,7 @@ fn a_hit_sent_over_and_over_reaches_its_target_once() -> io::Result<()> {
 
 /// Runs `test` against a server that takes console commands, as `with_server` does.
 fn with_console_server(
-    test: impl FnOnce(std::net::SocketAddr, &mpsc::Sender<Command>) -> io::Result<()>,
+    test: impl FnOnce(std::net::SocketAddr, &mpsc::Sender<Order>) -> io::Result<()>,
 ) -> io::Result<()> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     let server = socket.local_addr()?;
@@ -517,7 +549,7 @@ fn a_kicked_bridge_is_told_and_the_others_stay() -> io::Result<()> {
         let mut stayer = Connection::join(server, "", 0)?;
         let mut kicked = Connection::join(server, "", 0)?;
         commands
-            .send(Command::Kick(kicked.player()))
+            .send(Command::Kick(kicked.player()).into())
             .map_err(io::Error::other)?;
 
         assert_eq!(removal(&mut kicked)?, Some(RemoveReason::Kicked));
@@ -543,7 +575,7 @@ fn banning_an_address_removes_everyone_playing_from_it() -> io::Result<()> {
         let mut first = Connection::join(server, "", 0)?;
         let mut second = Connection::join(server, "", 0)?;
         commands
-            .send(Command::BanAddress(Ipv4Addr::LOCALHOST.into()))
+            .send(Command::BanAddress(Ipv4Addr::LOCALHOST.into()).into())
             .map_err(io::Error::other)?;
 
         assert_eq!(removal(&mut first)?, Some(RemoveReason::Banned));

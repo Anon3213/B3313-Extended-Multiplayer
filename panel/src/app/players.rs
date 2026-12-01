@@ -9,7 +9,7 @@ use super::play_page::{role_icon, role_meaning};
 use super::server::server_buttons;
 use super::{Panel, Selected, page_frame};
 use crate::columns::{self, Widths};
-use crate::dashboard::{Dashboard, Kind, PlayerColumn, PlayerRow};
+use crate::dashboard::{Dashboard, Kind, PlayerColumn, PlayerRow, Seat};
 use crate::format::{byte_rate, clock, millis, scale_millis, scale_percent};
 use crate::icons::{IconName, icon};
 use crate::page_layout::ArrangedPage;
@@ -18,7 +18,7 @@ use crate::widgets::{
     Button, COLUMN_HANDLE_WIDTH, FocusRing as _, OneLine as _, Stat, Tip, Tone, Trend, badge,
     banner, card, card_header, sort_heading, stat_tile,
 };
-use b3313_protocol::{PlayerId, Role};
+use b3313_protocol::Role;
 use b3313_server::health::{self, Health};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, FontWeight, SharedString, Window, div,
@@ -83,7 +83,7 @@ const WORLD_MEANING: &str =
 /// leaves them out too.
 fn pick_activity(dashboard: &Dashboard, selected: Selected) -> Vec<usize> {
     dashboard
-        .player_log(selected.id, selected.joined_at)
+        .player_log(selected.seat, selected.joined_at)
         .rev()
         .filter(|(_, entry)| entry.kind != Kind::Report)
         .take(ACTIVITY)
@@ -162,8 +162,9 @@ impl Panel {
                 .child(hint(&theme, text))
                 .into_any_element();
         }
-        let owner = self.dashboard.world_from();
         let you = self.own_player();
+        // Which version a player plays is marked only while players of several are here.
+        let several_games = self.dashboard.games_playing().len() > 1;
         let (rows, actions): (Vec<AnyElement>, Vec<AnyElement>) = self
             .dashboard
             .sorted_players(self.player_sort)
@@ -171,13 +172,15 @@ impl Panel {
             .map(|row| {
                 let name = self.shown_text(&player_name(row));
                 let shown = (row, name, self.shown_address(row.address));
+                let seat = row.seat();
                 let look = RowLook {
-                    world_owner: owner == Some(row.id),
+                    world_owner: self.dashboard.world_from(row.game) == Some(seat),
+                    game: several_games.then(|| seat.game_word()),
                     compact: self.preferences.compact,
                     icons,
                 };
                 (
-                    player_row(&theme, shown, (look, you == Some(row.id)), widths, cx),
+                    player_row(&theme, shown, (look, you == Some(seat)), widths, cx),
                     row_actions(&theme, row, look, cx),
                 )
             })
@@ -288,8 +291,8 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = *cx.global::<Theme>();
-        let id = selected.id;
-        let number = id.get();
+        let id = selected.seat;
+        let number = id.player.get();
         // Still the same player only if their number was not given to someone who joined since.
         let row = self
             .dashboard
@@ -323,9 +326,10 @@ impl Panel {
                 if self.own_player() == Some(id) {
                     who.push("you");
                 }
-                if self.dashboard.world_from() == Some(id) {
+                if self.dashboard.world_from(id.game) == Some(id) {
                     who.push("their game gave the session its world");
                 }
+                who.push(b3313_protocol::game::name(id.game).unwrap_or("a version not known"));
                 let who = who.iter().map(|mark| format!("{mark} · "));
                 format!(
                     "{}{} · connected {} · Esc for all players",
@@ -407,7 +411,7 @@ impl Panel {
             (
                 "copy-player-details",
                 "Details",
-                player_details(row, self.dashboard.world_from() == Some(row.id)),
+                player_details(row, self.dashboard.world_from(row.game) == Some(row.seat())),
                 format!("Player {number}'s details copied"),
             ),
         ];
@@ -457,9 +461,10 @@ fn player_details(row: &PlayerRow, world: bool) -> String {
         ""
     };
     format!(
-        "Player {}\nAddress: {}\nConnected for {}\nPacket loss: {loss} · Longest gap: {gap} · \
-         Traffic in: {received}\nFlags: {}{world}",
+        "Player {} of {}\nAddress: {}\nConnected for {}\nPacket loss: {loss} · Longest gap: \
+         {gap} · Traffic in: {received}\nFlags: {}{world}",
         row.id.get(),
+        b3313_protocol::game::describe(row.game),
         row.address,
         clock(row.joined.elapsed()),
         row.flags,
@@ -555,7 +560,7 @@ fn link_tiles(theme: &Theme, row: &PlayerRow, cx: &App) -> AnyElement {
 }
 
 /// Makes a player a moderator, or an ordinary player again; nothing for the host, who is neither.
-fn moderator_button(id: PlayerId, role: Role, cx: &mut Context<Panel>) -> Option<AnyElement> {
+fn moderator_button(id: Seat, role: Role, cx: &mut Context<Panel>) -> Option<AnyElement> {
     let (label, tip, moderator) = match role {
         Role::Host => return None,
         Role::Player => (
@@ -584,28 +589,25 @@ fn moderator_button(id: PlayerId, role: Role, cx: &mut Context<Panel>) -> Option
 /// Kick and Ban for one player: small in a table row, and as their icons alone where the row
 /// has no room for the words.
 pub(super) fn moderation_buttons(
-    id: PlayerId,
+    id: Seat,
     small: bool,
     icons: bool,
     cx: &mut Context<Panel>,
 ) -> Vec<AnyElement> {
-    let number = id.get();
     let size = |button: Button| {
         let button = button.icon_only(icons);
         if small { button.small() } else { button }
     };
     vec![
+        size(Button::new(SharedString::from(id.element("kick")), "Kick").icon(IconName::UserX))
+            .tooltip("Removes them now; they can join again")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.kick(id);
+                cx.notify();
+            }))
+            .into_any_element(),
         size(
-            Button::new(SharedString::from(format!("kick-{number}")), "Kick").icon(IconName::UserX),
-        )
-        .tooltip("Removes them now; they can join again")
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.kick(id);
-            cx.notify();
-        }))
-        .into_any_element(),
-        size(
-            Button::new(SharedString::from(format!("ban-{number}")), "Ban")
+            Button::new(SharedString::from(id.element("ban")), "Ban")
                 .icon(IconName::Ban)
                 .tone(Tone::Danger),
         )
@@ -632,10 +634,45 @@ pub(super) fn player_name(row: &PlayerRow) -> String {
 struct RowLook {
     /// Their game gave the session its world.
     world_owner: bool,
+    /// The word of the version they play, where it is to be marked: while players of
+    /// several versions are here.
+    game: Option<&'static str>,
     /// Tighter rows, as the preferences ask.
     compact: bool,
     /// Kick and Ban as icons alone, for want of room.
     icons: bool,
+}
+
+/// The mark beside a player's name that says which version they play, by its `word`.
+fn game_badge(
+    theme: &Theme,
+    seat: Seat,
+    word: &'static str,
+    version: &str,
+    cx: &mut Context<Panel>,
+) -> AnyElement {
+    badge(word, theme.text_muted, theme.hover)
+        .id(SharedString::from(seat.element("game")))
+        .tip(
+            format!(
+                "Plays {version}. Each version has a session of its own on this server, with \
+                 its own player numbers, host and chat."
+            ),
+            cx,
+        )
+        .into_any_element()
+}
+
+/// The mark beside the name of this PC's own player.
+fn you_badge(theme: &Theme, seat: Seat, cx: &mut Context<Panel>) -> AnyElement {
+    badge("you", theme.text_muted, theme.hover)
+        .id(SharedString::from(seat.element("you")))
+        .tip(
+            "Your own player, joined from this panel. You are also this server's owner, which \
+             is not a role in the session: see the server chat.",
+            cx,
+        )
+        .into_any_element()
 }
 
 /// A player's row. `name` and `address` are the row's as the screen may show them, and
@@ -650,26 +687,24 @@ fn player_row(
     let wide = |column| column_of(width_of(widths, column));
     let RowLook {
         world_owner,
+        game,
         compact,
         ..
     } = look;
-    let id = row.id;
-    let number = id.get();
+    let seat = row.seat();
+    let number = row.id.get();
     let role = match row.role {
         Role::Player => String::new(),
         role => format!(" · {}", role_meaning(role)),
     };
-    let you = is_you.then(|| {
-        badge("you", theme.text_muted, theme.hover)
-            .id(SharedString::from(format!("you-{number}")))
-            .tip(
-                "Your own player, joined from this panel. You are also this server's owner, \
-                 which is not a role in the session: see the server chat.",
-                cx,
-            )
-    });
+    let version = b3313_protocol::game::describe(row.game);
+    let game = game.map(|word| game_badge(theme, seat, word, &version, cx));
+    let marks = game
+        .into_iter()
+        .chain(is_you.then(|| you_badge(theme, seat, cx)));
+    let marks: Vec<AnyElement> = marks.collect();
     let selected = Selected {
-        id,
+        seat,
         joined_at: row.joined_at,
     };
     let (gap, loss, traffic) = link_cells(theme, row, cx);
@@ -679,12 +714,12 @@ fn player_row(
         badge(row.flags.to_string(), theme.warning, theme.warning_soft)
     };
     let flags = div()
-        .id(SharedString::from(format!("flags-{number}")))
+        .id(SharedString::from(seat.element("flags")))
         .tip(FLAGS_MEANING, cx)
         .child(flags);
     let accent = theme.accent;
     div()
-        .id(SharedString::from(format!("player-{number}")))
+        .id(SharedString::from(seat.element("player")))
         .flex()
         .items_center()
         .h(scaled(row_height(compact)))
@@ -709,18 +744,18 @@ fn player_row(
                 .children(role_icon(theme, row.role))
                 .child(
                     div()
-                        .id(SharedString::from(format!("name-{number}")))
-                        .tip(format!("{name} · player {number}{role}"), cx)
+                        .id(SharedString::from(seat.element("name")))
+                        .tip(format!("{name} · player {number}{role} · {version}"), cx)
                         .min_w_0()
                         .one_line()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(name),
                 )
-                .children(you)
+                .children(marks)
                 .when(world_owner, |cell| {
                     cell.child(
                         div()
-                            .id(SharedString::from(format!("world-{number}")))
+                            .id(SharedString::from(seat.element("world")))
                             .tip(WORLD_MEANING, cx)
                             .flex_none()
                             .child(icon(IconName::Globe, 13., theme.accent)),
@@ -729,7 +764,7 @@ fn player_row(
         )
         .child(
             div()
-                .id(SharedString::from(format!("address-{number}")))
+                .id(SharedString::from(seat.element("address")))
                 .tip(address.clone(), cx)
                 .flex_1()
                 .min_w_0()
@@ -759,9 +794,9 @@ fn row_actions(
     look: RowLook,
     cx: &mut Context<Panel>,
 ) -> AnyElement {
-    let number = row.id.get();
+    let seat = row.seat();
     let selected = Selected {
-        id: row.id,
+        seat,
         joined_at: row.joined_at,
     };
     div()
@@ -774,10 +809,10 @@ fn row_actions(
         .pr_4()
         .border_t_1()
         .border_color(theme.border)
-        .children(moderation_buttons(row.id, true, look.icons, cx))
+        .children(moderation_buttons(seat, true, look.icons, cx))
         .child(
             column_of(f32::from(OPEN))
-                .id(SharedString::from(format!("open-{number}")))
+                .id(SharedString::from(seat.element("open")))
                 .tip("Their details: link charts and what they did", cx)
                 .flex()
                 .justify_end()
@@ -802,7 +837,7 @@ fn link_cells(
     row: &PlayerRow,
     cx: &App,
 ) -> (impl IntoElement, impl IntoElement, String) {
-    let number = row.id.get();
+    let who = row.seat();
     let link = row.link.as_ref();
     // The server measures no round trips (bridges ping it, not the reverse), but it does see
     // the longest wait between a player's updates, which is what makes them stutter for others.
@@ -811,14 +846,14 @@ fn link_cells(
         .map(|link| link.gaps.max);
     let gap = measured(
         theme,
-        (format!("gap-{number}"), health::update_gap_scale()),
+        (who.element("gap"), health::update_gap_scale()),
         measured_gap.map_or_else(|| "—".to_owned(), millis),
         measured_gap.map_or(Health::Good, health::update_gap),
         cx,
     );
     let loss = measured(
         theme,
-        (format!("loss-{number}"), health::packet_loss_scale()),
+        (who.element("loss"), health::packet_loss_scale()),
         link.map_or_else(
             || "—".to_owned(),
             |link| format!("{:.1}%", link.losses.rate() * 100.0),
@@ -974,7 +1009,7 @@ fn header_row(
 #[cfg(test)]
 mod tests {
     use super::{ACTIVITY, Selected, pick_activity};
-    use crate::dashboard::{Dashboard, Kind};
+    use crate::dashboard::{Dashboard, Kind, Seat};
     use b3313_protocol::metrics::{LinkReport, Losses, Timings, Traffic};
     use b3313_protocol::{HitKind, PlayerId};
     use b3313_server::Event;
@@ -1007,8 +1042,12 @@ mod tests {
         dashboard.apply(&Event::Link(luigi, Box::new(link)), now);
         dashboard.note(Kind::Problem, "about nobody".to_owned(), now);
         dashboard.apply(&hit, now);
+        // The game of the one session a test's events are of.
         let selected = Selected {
-            id: luigi,
+            seat: Seat {
+                game: 0,
+                player: luigi,
+            },
             joined_at: Duration::ZERO,
         };
         assert_eq!(pick_activity(&dashboard, selected), [4, 0]);

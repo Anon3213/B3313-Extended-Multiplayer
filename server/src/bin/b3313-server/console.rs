@@ -4,25 +4,35 @@
 use crate::{Shared, lock, restart};
 use b3313_protocol::PlayerId;
 use b3313_server::console::{self, HELP};
-use b3313_server::{Command, Event, Kind};
+use b3313_server::{Command, Event, Kind, Order, Report};
 use std::io::{BufRead as _, IsTerminal as _};
 
-/// The names players are listed under, for naming them in commands. Kept from what the session
-/// reports, as the panel keeps its players' table.
+/// The names players are listed under, each with the game of their session and their number
+/// in it, for naming them in commands. Kept from what the sessions report, as the panel keeps
+/// its players' table.
 #[derive(Default)]
-pub struct Names(Vec<(PlayerId, String)>);
+pub struct Names(Vec<(u8, PlayerId, String)>);
 
 impl Names {
-    pub fn follow(&mut self, event: &Event) {
-        match event {
+    pub fn follow(&mut self, report: &Report) {
+        let Some(game) = report.game else {
+            return;
+        };
+        let mut forget = |player: &PlayerId| {
+            self.0
+                .retain(|(in_game, other, _)| (*in_game, other) != (game, player));
+        };
+        match &report.event {
             Event::Named(player, name) => {
-                self.0.retain(|(other, _)| other != player);
-                self.0.push((*player, name.as_str().to_owned()));
+                forget(player);
+                self.0.push((game, *player, name.as_str().to_owned()));
             }
             Event::Joined(player, _)
             | Event::Left(player)
             | Event::TimedOut(player)
-            | Event::Kicked(player) => self.0.retain(|(other, _)| other != player),
+            | Event::Kicked(player) => forget(player),
+            // Of a game's session: everyone in it is out.
+            Event::Ended => self.0.retain(|(in_game, ..)| *in_game != game),
             _ => {}
         }
     }
@@ -49,11 +59,11 @@ pub fn read(shared: &Shared) {
             let players = names
                 .0
                 .iter()
-                .map(|(player, name)| (*player, name.as_str()));
+                .map(|(game, player, name)| (Some(*game), *player, name.as_str()));
             console::with_numbers(line, players)
         };
-        let command = match numbered.and_then(|line| Command::parse(&line)) {
-            Ok(command) => command,
+        let order = match numbered.and_then(|line| Order::parse(&line)) {
+            Ok(order) => order,
             Err(message) if message == HELP => {
                 let help = format!("{HELP}\n{}", crate::signals::HOW_TO_STOP);
                 lock(&shared.out).note(Kind::Report, &help);
@@ -64,14 +74,16 @@ pub fn read(shared: &Shared) {
                 continue;
             }
         };
-        match command {
+        // The two this program carries out itself are the whole server's, whatever game the
+        // line began with.
+        match order.command {
             Command::Invite => {
                 let text = lock(&shared.reaching).describe();
                 lock(&shared.out).note(Kind::Report, &text);
             }
             Command::Restart => restart(shared),
-            command => {
-                if shared.commands.send(command).is_err() {
+            _ => {
+                if shared.commands.send(order).is_err() {
                     return;
                 }
             }

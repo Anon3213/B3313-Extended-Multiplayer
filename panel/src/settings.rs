@@ -15,6 +15,8 @@ pub enum FieldKind {
     /// Masked unless the user shows it.
     Password,
     Path,
+    /// On or off, which a settings file writes as yes or no: a switch, not a field to type in.
+    Switch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +63,11 @@ pub const GROUPS: [Group; 6] = [
                 key: "password",
                 label: "Password",
                 kind: FieldKind::Password,
+            },
+            Field {
+                key: "keep_progress",
+                label: "Keep shared progress",
+                kind: FieldKind::Switch,
             },
         ],
     },

@@ -5,6 +5,38 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
+## Not yet released
+
+It plays with 0.4.1 to 0.4.10: what the programs tell each other did not change, and nor did
+the game. Only a server of this version has what follows; a game of any of those versions
+can join it.
+
+- **Every version of B3313 on one server at once.** A server has a session for each version
+  of the game, where it had one session whose first player decided the version and kept
+  players of the others out. You join the session for your game, with its own players, player
+  numbers, host and chat, and never see those of another version. The player limit is each
+  session's.
+- **Shared progress can be kept.** With **Keep shared progress** on (under **Session** on the
+  panel's **Server settings**; `keep_progress = yes` for `b3313-server`), what each version's
+  players collect together is kept in a file beside the server's key and given to that
+  version's players again after the server stops and starts. Off, as it is unless you turn it
+  on, it lasts until the server stops, as before.
+- **The server's owner can empty shared progress**: `reset` at the console or in the panel's
+  Server chat, or **Empty shared progress…** on **Server settings**. It ends the session for
+  whoever is in it, who can join again at once, and takes nothing from anyone's own save.
+- **The server owner's commands say which session they mean** by the version's word before
+  them, as `a2ae kick 3` or `v102h3 list`; the words are `a2ae`, `v102h3` and `v102h3ua`.
+  Without one, `list`, `status`, `say` and `reset` are for every session, and a command that
+  names a player asks for the word only while players of several versions are there. Lines of
+  the log about a session begin with its word, as `a2ae: Player 3 joined`.
+- **A host's `/end` ends their own session.** The server stops with it only if nobody is
+  playing in another session, which on a server with one version in play is as it was. The
+  owner's `end` stops the server, and `a2ae end` ends that one session.
+- A session everyone has left no longer loses its progress when a player of another version
+  joins the server: each version's is its own.
+- `b3313-loadtest --game <number>` has its simulated players say a version, to try a
+  server's sessions.
+
 ## 0.4.10
 
 It plays with 0.4.1 to 0.4.9: what the programs tell each other did not change, and nor did

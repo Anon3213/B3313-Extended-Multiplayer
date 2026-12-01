@@ -137,12 +137,14 @@ impl Kind {
             | Event::Named(..)
             // Nothing is wrong but the version of the game they chose.
             | Event::WrongGame { .. }
-            | Event::Ended => Self::Session,
+            | Event::Ended
+            | Event::ProgressKept(_) => Self::Session,
             Event::Kicked(_)
             | Event::Banned(..)
             | Event::AddressBanned(_)
             | Event::Unbanned(_)
-            | Event::RoleChanged(..) => Self::Moderation,
+            | Event::RoleChanged(..)
+            | Event::ProgressReset => Self::Moderation,
             Event::Flagged(..)
             | Event::CoinsRefused(_)
             | Event::ProgressRefused(..)
@@ -158,7 +160,7 @@ impl Kind {
             | Event::Players(_)
             | Event::Status(_)
             | Event::Bans(_) => Self::Report,
-            Event::CommandFailed(_) => Self::Problem,
+            Event::CommandFailed(_) | Event::ProgressNotKept(_) => Self::Problem,
         }
     }
 }

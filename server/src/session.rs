@@ -225,6 +225,24 @@ impl Session {
         }
     }
 
+    /// A session that begins with `progress`, which the players of an earlier one got: a
+    /// server's kept save.
+    #[must_use]
+    pub fn with_progress(config: Config, progress: Progress) -> Self {
+        Self {
+            config,
+            progress: SessionProgress::kept(progress),
+            ..Self::default()
+        }
+    }
+
+    /// What the session's players got so far, and a number that is another whenever that
+    /// grows, for whoever keeps it in a file.
+    #[must_use]
+    pub const fn progress(&self) -> (&Progress, u64) {
+        (self.progress.progress(), self.progress.version())
+    }
+
     /// Returns what happened since the last call.
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
@@ -728,13 +746,25 @@ impl Session {
 
     /// Says something to everyone from the server's owner, at its console or in the panel.
     pub fn say_as_server(&mut self, text: &Message) {
+        self.hear_server(text);
+        self.events.push(Self::said_by_server(text));
+    }
+
+    /// Shows everyone a line of the server owner's, reporting nothing: for a line said in
+    /// every session of a server at once, which is reported once.
+    pub fn hear_server(&mut self, text: &Message) {
         self.people
             .announce(&format!("[{SERVER_NAME}] {}", text.as_str()));
-        self.events.push(Event::Chat {
+    }
+
+    /// What is reported of a line the server's owner said.
+    #[must_use]
+    pub fn said_by_server(text: &Message) -> Event {
+        Event::Chat {
             from: None,
             name: SERVER_NAME.to_owned(),
             text: text.clone(),
-        });
+        }
     }
 
     /// Where the player numbered `player` is in the order of joining, if one is here.
