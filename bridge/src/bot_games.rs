@@ -139,7 +139,8 @@ impl BotGame {
                 self.has_bot = false;
                 self.status = Status::Ended(reason);
             }
-            Notice::SaveNotCopied | Notice::Event(_) => {}
+            // A bot's game has no save of the player's either way, and is closed with it.
+            Notice::SaveNotCopied | Notice::ServerSave | Notice::Event(_) => {}
         }
     }
 

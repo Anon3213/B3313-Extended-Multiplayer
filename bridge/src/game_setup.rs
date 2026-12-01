@@ -303,6 +303,22 @@ impl Game {
     }
 }
 
+/// The number the game of the ROM `rom` tells its bridge, and a server, that it is, as
+/// `b3313_protocol::game` numbers them: known before the game runs for a ROM this program's
+/// patches make, and 0, for no game known, of any other, whose game says it once it runs.
+#[must_use]
+pub fn number_of(rom: &[u8]) -> u8 {
+    let hash = sha256_hex(rom);
+    let built = GAMES
+        .iter()
+        .find(|game| game.multiplayer_sha256.trim() == hash);
+    let number = built.and_then(|built| {
+        let mut numbered = b3313_protocol::game::GAMES.iter();
+        numbered.find_map(|&(number, name)| (name == built.name).then_some(number))
+    });
+    number.unwrap_or(0)
+}
+
 /// The game whose ROM the panel keeps at `rom`, if it is one the panel built.
 #[must_use]
 pub fn built_at(rom: &Path) -> Option<&'static Game> {
@@ -377,6 +393,21 @@ mod tests {
         GAMES, OS_PI_START_DMA, SHIFT_MARKER, SHIFT_MARKER_OFFSET, SetupError, apply_bps,
         build_rom, to_big_endian, unshift,
     };
+
+    #[test]
+    fn every_game_built_here_has_the_number_a_server_knows_it_by_and_no_other_rom_has_one() {
+        // A server is asked about a game by its number before the game runs: a game built
+        // here that had none would be asked about as a game not known, and wrongly told
+        // that no save is the server's.
+        for built in &GAMES {
+            let numbered = b3313_protocol::game::GAMES
+                .iter()
+                .any(|&(number, name)| name == built.name && number != 0);
+            assert!(numbered, "{} has no number", built.name);
+        }
+        assert_eq!(super::number_of(b"a ROM of the player's own choosing"), 0);
+        assert_eq!(super::number_of(&[]), 0);
+    }
 
     fn number(mut value: usize) -> Vec<u8> {
         let mut out = Vec::new();

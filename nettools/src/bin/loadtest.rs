@@ -3,13 +3,13 @@
 //! Each simulated client runs the bridge's own `Connection` at the bridge's rate, so the numbers
 //! are the ones real bridges would cause, minus the game.
 
-use b3313_bridge::client::{Connection, resolve};
+use b3313_bridge::client::{Connection, JOIN_TIMEOUT, Playing, resolve};
 use b3313_bridge::interpolation::Interpolator;
 use b3313_bridge::pacing::{FRAME_INTERVAL, SEND_INTERVAL, Schedule};
 use b3313_nettools::motion::{MotionMeter, MotionReport, moving_state};
 use b3313_nettools::options::Options;
 use b3313_protocol::metrics::{LinkReport, REPORT_INTERVAL};
-use b3313_protocol::{MAX_PLAYERS, PROGRESS_SIZE, Progress, WORLD_INPUTS_SIZE};
+use b3313_protocol::{Claim, MAX_PLAYERS, PROGRESS_SIZE, Progress, WORLD_INPUTS_SIZE};
 use b3313_server::{Config, Event, Report, StopOnDrop, serve};
 use std::error::Error;
 use std::io;
@@ -64,8 +64,19 @@ fn simulate_client(
     area: u8,
     observe: bool,
 ) -> io::Result<ClientResult> {
-    // With no game said, a simulated bridge joins the session of the games not known.
-    let mut connection = Connection::join(target.server, &target.password, target.game)?;
+    // As a bridge does: asks the server which save its session wants played, and joins saying
+    // that its game plays that one. With no game said, it joins the session of the games not
+    // known.
+    let (server, password) = ((target.server, None), target.password.as_str());
+    // Nothing gives a simulated client up but the server's silence.
+    let mut go_on = || true;
+    let terms = Connection::ask(server, password, target.game, JOIN_TIMEOUT, &mut go_on)?;
+    let playing = Playing {
+        game: target.game,
+        claim: Claim::of(terms),
+    };
+    let mut connection =
+        Connection::join_unless(server, password, playing, JOIN_TIMEOUT, &mut go_on)?;
     let start = Instant::now();
     let mut interpolator = Interpolator::default();
     let mut motion = MotionMeter::new(start, area);

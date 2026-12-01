@@ -6,6 +6,7 @@
 
 use crate::limits::Bucket;
 use b3313_protocol::{PROGRESS_SIZE, Progress};
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -102,64 +103,103 @@ pub fn kept_file_name(game: u8) -> String {
     format!("progress-{}.save", b3313_protocol::game::word(game))
 }
 
-/// What a kept save says above its one line of progress.
+/// A session's save as a server keeps it in a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptSave {
+    /// The save's number, which no save of this server had before and which is another once
+    /// the save has been emptied. A server that owns the save its players play asks that
+    /// their games were started with the save of this number (`b3313_protocol::Terms`), so
+    /// that a game still holding what an emptied save had is not let back in with it. Never 0.
+    pub number: u64,
+    pub progress: Progress,
+}
+
+impl KeptSave {
+    /// A save with nothing in it yet, under a new number: drawn at random, so that a server
+    /// set up anew never comes to a number a player's game was once started with.
+    #[must_use]
+    pub fn empty() -> Self {
+        // The standard library's randomly keyed hasher, new to every call, as for the
+        // gate's cookies; any bit set keeps it from 0, which is no save's number.
+        let number = RandomState::new().build_hasher().finish() | 1;
+        Self {
+            number,
+            progress: Progress::default(),
+        }
+    }
+}
+
+/// What a kept save says above its two lines.
 fn kept_heading(game: u8) -> String {
     format!(
         "# B3313 Extended Multiplayer: what the players of {} got together on this server\n\
-         # (stars, keys, switches and doors), which whoever joins is given. The server writes\n\
-         # this file; `reset` at its console empties it.\n",
+         # (stars, keys, switches and doors), which whoever joins is given, and the number of\n\
+         # this save. The server writes this file; `reset` at its console empties it.\n",
         b3313_protocol::game::describe(game)
     )
 }
 
-/// Reads a kept save: the progress in it, or none if there is no such file yet.
+const NUMBER_WORD: &str = "number ";
+const PROGRESS_WORD: &str = "progress ";
+
+/// Reads a kept save, or none if there is no such file yet.
 ///
 /// # Errors
 /// Fails, with a line for the server's owner, if the file is there and cannot be read or is
 /// not a save: it is then left as it is, and nothing is written over it.
-pub fn read_kept(path: &Path) -> Result<Option<Progress>, String> {
+pub fn read_kept(path: &Path) -> Result<Option<KeptSave>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
     let not_a_save = || format!("{} is not a save of shared progress", path.display());
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
+    let line_of = |word: &str| {
+        let mut lines = text.lines().map(str::trim);
+        lines.find_map(|line| line.strip_prefix(word).map(str::trim))
+    };
+    let number = line_of(NUMBER_WORD)
+        .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+        .filter(|number| *number != 0)
         .ok_or_else(not_a_save)?;
+    let digits = line_of(PROGRESS_WORD).ok_or_else(not_a_save)?;
     let mut bytes = [0; PROGRESS_SIZE];
-    if line.len() != 2 * PROGRESS_SIZE || !line.is_ascii() {
+    if digits.len() != 2 * PROGRESS_SIZE || !digits.is_ascii() {
         return Err(not_a_save());
     }
-    for (byte, digits) in bytes.iter_mut().zip(line.as_bytes().chunks(2)) {
-        let digits = std::str::from_utf8(digits).map_err(|_| not_a_save())?;
-        *byte = u8::from_str_radix(digits, 16).map_err(|_| not_a_save())?;
+    for (byte, pair) in bytes.iter_mut().zip(digits.as_bytes().chunks(2)) {
+        let pair = std::str::from_utf8(pair).map_err(|_| not_a_save())?;
+        *byte = u8::from_str_radix(pair, 16).map_err(|_| not_a_save())?;
     }
-    Ok(Some(Progress::from_bytes(bytes)))
+    let progress = Progress::from_bytes(bytes);
+    Ok(Some(KeptSave { number, progress }))
 }
 
-/// Writes `progress` as the kept save of `game`'s session at `path`, whole or not at all.
+/// Writes `save` as the kept save of `game`'s session at `path`, whole or not at all, making
+/// the folder it is in if that is not there.
 ///
 /// # Errors
 /// Fails if the file cannot be written or put in place.
-pub fn write_kept(path: &Path, game: u8, progress: &Progress) -> std::io::Result<()> {
+pub fn write_kept(path: &Path, game: u8, save: &KeptSave) -> std::io::Result<()> {
     use std::fmt::Write as _;
     let mut text = kept_heading(game);
-    for byte in progress.bytes() {
-        // Writing to a String cannot fail.
+    // Writing to a String cannot fail.
+    let _ = write!(text, "{NUMBER_WORD}{:016x}\n{PROGRESS_WORD}", save.number);
+    for byte in save.progress.bytes() {
         let _ = write!(text, "{byte:02x}");
     }
     text.push('\n');
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
     crate::saving::replace_file_bytes(path, text.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ALLOWANCE, Allowance, Outcome, REFILL_INTERVAL, SessionProgress, kept_file_name, read_kept,
-        write_kept,
+        ALLOWANCE, Allowance, KeptSave, Outcome, REFILL_INTERVAL, SessionProgress, kept_file_name,
+        read_kept, write_kept,
     };
     use b3313_protocol::{PROGRESS_SIZE, Progress};
     use std::time::Instant;
@@ -185,23 +225,40 @@ mod tests {
         let scratch = Scratch::new("round-trip");
         assert_eq!(read_kept(&scratch.0)?, None);
 
-        let got = stars(37);
+        let got = KeptSave {
+            number: 0x00AB_CDEF_0123_4567,
+            progress: stars(37),
+        };
         write_kept(&scratch.0, 2, &got).map_err(|error| error.to_string())?;
         assert_eq!(read_kept(&scratch.0)?, Some(got));
         // A session that begins with it sends it to whoever joins; an empty one has no news.
-        assert_eq!(SessionProgress::kept(got).version(), 1);
+        assert_eq!(SessionProgress::kept(got.progress).version(), 1);
         assert_eq!(SessionProgress::kept(Progress::default()).version(), 0);
         Ok(())
     }
 
     #[test]
+    fn a_new_save_is_empty_and_has_a_number_no_other_has() {
+        let (first, second) = (KeptSave::empty(), KeptSave::empty());
+        assert!(first.progress.is_empty() && second.progress.is_empty());
+        assert_ne!(first.number, second.number);
+        assert!(first.number != 0 && second.number != 0);
+    }
+
+    #[test]
     fn a_file_that_is_no_save_is_refused_and_left_alone() -> Result<(), String> {
         let scratch = Scratch::new("damaged");
+        let progress = format!("progress {}\n", "00".repeat(PROGRESS_SIZE));
         for damaged in [
             "",
             "# only a comment\n",
             "abc\n",
             &"zz".repeat(PROGRESS_SIZE),
+            // A save without its number, with no number's number, and without its progress.
+            progress.as_str(),
+            &format!("number 0\n{progress}"),
+            "number 1f\n",
+            &format!("number 1f\nprogress {}\n", "zz".repeat(PROGRESS_SIZE)),
         ] {
             std::fs::write(&scratch.0, damaged).map_err(|error| error.to_string())?;
             let read = read_kept(&scratch.0);

@@ -15,9 +15,47 @@ pub enum FieldKind {
     /// Masked unless the user shows it.
     Password,
     Path,
-    /// On or off, which a settings file writes as yes or no: a switch, not a field to type in.
-    Switch,
+    /// One of a few words, each chosen with a button: not a field to type in.
+    Choice(&'static [Choice]),
 }
+
+/// One of the words a setting may be, as the editor offers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// The word a settings file has for it.
+    pub value: &'static str,
+    pub label: &'static str,
+    /// What choosing it does, said under the buttons while it is the one chosen, and on hover.
+    pub meaning: &'static str,
+}
+
+/// What a server does with what each version's players get together: the setting `progress`,
+/// by the words `b3313_server::config::Keeping` has for it, which a test holds these to.
+const PROGRESS: [Choice; 3] = [
+    Choice {
+        value: "forget",
+        label: "Forgotten when the server stops",
+        meaning: "What each version's players get together (stars, keys, switches and doors) is \
+                  added to each player's own save, and given to whoever joins. The server \
+                  forgets it when it stops.",
+    },
+    Choice {
+        value: "keep",
+        label: "Kept by the server",
+        meaning: "As above, and the server also keeps it in a file beside its key, one for each \
+                  version, so whoever joins is still given it after the server stops and starts \
+                  again.",
+    },
+    Choice {
+        value: "own",
+        label: "The server's own save",
+        meaning: "The save played here is this server's. Each player's game is started with a \
+                  save of the server's that begins empty and is filled in as they join, and is \
+                  closed when they leave; their own save is never touched. Emptying it starts \
+                  everyone from nothing. Players need a version of this program newer than \
+                  0.4.10: an older one is told to update.",
+    },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
@@ -65,9 +103,9 @@ pub const GROUPS: [Group; 6] = [
                 kind: FieldKind::Password,
             },
             Field {
-                key: "keep_progress",
-                label: "Keep shared progress",
-                kind: FieldKind::Switch,
+                key: "progress",
+                label: "Shared progress",
+                kind: FieldKind::Choice(&PROGRESS),
             },
         ],
     },
@@ -248,10 +286,34 @@ impl SettingsForm {
 
 #[cfg(test)]
 mod tests {
-    use super::{GROUPS, SettingsForm, help};
+    use super::{FieldKind, GROUPS, SettingsForm, help};
     use b3313_server::Config;
-    use b3313_server::config::SETTINGS;
+    use b3313_server::config::{Keeping, SETTINGS};
     use std::path::PathBuf;
+
+    #[test]
+    fn a_choice_offers_every_word_its_setting_takes_and_no_other() {
+        let fields = GROUPS.iter().flat_map(|group| group.fields);
+        let choices: Vec<_> = fields
+            .filter_map(|field| match field.kind {
+                FieldKind::Choice(choices) => Some((field.key, choices)),
+                _ => None,
+            })
+            .collect();
+        let [("progress", offered)] = choices.as_slice() else {
+            unreachable!("the choices are {choices:?}");
+        };
+        let offered: Vec<&str> = offered.iter().map(|choice| choice.value).collect();
+        assert_eq!(offered, Keeping::ALL.map(Keeping::word));
+        // Each is a value the settings take, and a new form shows the default as chosen.
+        for word in &offered {
+            let mut form = SettingsForm::new(&Config::default());
+            form.set("progress", word);
+            assert!(form.config().is_ok(), "{word}");
+        }
+        let form = SettingsForm::new(&Config::default());
+        assert_eq!(form.value("progress"), Keeping::default().word());
+    }
 
     #[test]
     fn the_editor_shows_every_setting_once() {

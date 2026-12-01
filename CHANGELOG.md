@@ -7,23 +7,35 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 
 ## Not yet released
 
-It plays with 0.4.1 to 0.4.10: what the programs tell each other did not change, and nor did
-the game. Only a server of this version has what follows; a game of any of those versions
-can join it.
+It plays with 0.4.1 to 0.4.10, in both directions, but for one thing: a server set to keep
+the save its players play (below) takes only this version and later, and tells an older one
+to update. The game did not change. Only a server of this version has what follows.
 
 - **Every version of B3313 on one server at once.** A server has a session for each version
   of the game, where it had one session whose first player decided the version and kept
   players of the others out. You join the session for your game, with its own players, player
   numbers, host and chat, and never see those of another version. The player limit is each
   session's.
-- **Shared progress can be kept.** With **Keep shared progress** on (under **Session** on the
-  panel's **Server settings**; `keep_progress = yes` for `b3313-server`), what each version's
-  players collect together is kept in a file beside the server's key and given to that
-  version's players again after the server stops and starts. Off, as it is unless you turn it
-  on, it lasts until the server stops, as before.
+- **A server's owner chooses what becomes of shared progress**, under **Shared progress** on
+  the panel's **Server settings**, or with `progress` for `b3313-server`:
+  - **Forgotten when the server stops** (`forget`), as it always was, and still unless you
+    choose another.
+  - **Kept by the server** (`keep`): what each version's players collect together is also
+    kept in a file beside the server's key, and given to that version's players again after
+    the server stops and starts.
+  - **The server's own save** (`own`): the save played is the server's, and players' own
+    saves are never opened. Each player's game is started with a save of the server's that
+    begins empty and is filled in as they join, and is closed when they leave. For a public
+    server, so that a visitor's save is left as it was.
+- **Joining a server that keeps its own save.** The panel and `b3313-bridge play` ask the
+  server before they start the game, start it with the server's save, say so, and close the
+  game when the session is over. A game already running is not joined with there: you are
+  asked to close it first. A wrong password or an unreachable server is now said before the
+  game starts, not after.
 - **The server's owner can empty shared progress**: `reset` at the console or in the panel's
   Server chat, or **Empty shared progress…** on **Server settings**. It ends the session for
-  whoever is in it, who can join again at once, and takes nothing from anyone's own save.
+  whoever is in it, who can join again at once. Where players play their own saves it takes
+  nothing from them; where the save is the server's, everyone starts from nothing.
 - **The server owner's commands say which session they mean** by the version's word before
   them, as `a2ae kick 3` or `v102h3 list`; the words are `a2ae`, `v102h3` and `v102h3ua`.
   Without one, `list`, `status`, `say` and `reset` are for every session, and a command that
@@ -35,7 +47,7 @@ can join it.
 - A session everyone has left no longer loses its progress when a player of another version
   joins the server: each version's is its own.
 - `b3313-loadtest --game <number>` has its simulated players say a version, to try a
-  server's sessions.
+  server's sessions; they ask a server which save it wants played, as a player's program does.
 - The library the encrypted handshake is built on, `snow`, is its newest release, 0.10.3,
   after a flaw was reported in the one before (RUSTSEC-2026-0626). These programs were not
   open to it, as they never use a handshake again once it has failed. Programs of before

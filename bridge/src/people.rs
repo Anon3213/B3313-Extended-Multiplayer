@@ -814,6 +814,7 @@ mod tests {
                 minimap: true,
                 map_key: None,
                 bot_port: None,
+                save: None,
             };
             let mut people = People::new(&options);
             let mut connection = Connection::join(server, "", 0)?;

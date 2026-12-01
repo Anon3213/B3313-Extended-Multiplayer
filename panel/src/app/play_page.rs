@@ -495,6 +495,7 @@ impl Panel {
                  none; one you started yourself may keep its save elsewhere"
                     .to_owned(),
             ),
+            Notice::ServerSave => self.play.note(crate::join::SERVER_SAVE.to_owned()),
             Notice::Event(Event::WaitingForGame) => self.play.state = PlayState::WaitingForGame,
             Notice::Event(Event::Joining) => self.play.state = PlayState::Joining,
             Notice::Event(Event::Reconnecting(limit)) => {

@@ -4,8 +4,8 @@
 
 use crate::assist::{Assist, BotNotice};
 use crate::client::{
-    Connection, JOIN_TIMEOUT, ShownPlayers, apply_snapshot, clear_all, player_for, resolve_within,
-    slot_for,
+    Connection, JOIN_TIMEOUT, Playing, ShownPlayers, apply_snapshot, clear_all, player_for,
+    resolve_within, slot_for,
 };
 use crate::interpolation::Interpolator;
 use crate::keyboard::{Keyboard, SystemKeys};
@@ -21,7 +21,9 @@ use crate::ram::{N64Ram, ProcessMemory, Search, attach};
 use crate::text::{self, ChatSize};
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
-use b3313_protocol::{HitKind, Hurt, Outfit, PlayerId, RemoveReason, RosterEntry, WorldInputs};
+use b3313_protocol::{
+    Claim, HitKind, Hurt, Outfit, PlayerId, RemoveReason, RosterEntry, Terms, WorldInputs,
+};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,6 +114,21 @@ pub struct Options {
     /// The port on 127.0.0.1 a bot may connect to, to play this game (`crate::bots`); none
     /// opens none.
     pub bot_port: Option<u16>,
+    /// The save of the server's own that the game was started with, by its number, where the
+    /// server keeps the save its players play (`Connection::ask`); none where the game plays
+    /// the player's own. Said at every join, as the server lets in only a game that plays
+    /// the save its session wants.
+    pub save: Option<u64>,
+}
+
+impl Options {
+    /// What the bridge joins with, its game being the version numbered `game`.
+    const fn playing(&self, game: u8) -> Playing {
+        Playing {
+            game,
+            claim: Claim::of(Terms { save: self.save }),
+        }
+    }
 }
 
 /// What a session reports as it goes.
@@ -293,7 +310,7 @@ pub fn run(
     let joined = Connection::join_unless(
         (options.server, options.server_key),
         &options.password,
-        mailbox.game()?,
+        options.playing(mailbox.game()?),
         JOIN_TIMEOUT,
         &mut || !stop.load(Ordering::Relaxed),
     );
@@ -531,7 +548,7 @@ fn rejoin<M: ProcessMemory>(
         let attempt = Connection::join_unless(
             (server, Some(server_key)),
             &options.password,
-            game,
+            options.playing(game),
             REJOIN_ATTEMPT.min(deadline.saturating_duration_since(Instant::now())),
             &mut || {
                 if stop.load(Ordering::Relaxed) {
@@ -1040,6 +1057,7 @@ pub(crate) mod testing {
             minimap: true,
             map_key: Some(crate::typing::DEFAULT_MAP_KEY),
             bot_port: None,
+            save: None,
         }
     }
 
@@ -1130,6 +1148,23 @@ mod tests {
             key: Some(key),
             ..Config::default()
         })
+    }
+
+    #[test]
+    fn a_session_says_at_every_join_which_save_its_game_was_started_with() {
+        use crate::client::Playing;
+        use b3313_protocol::Claim;
+        let server = (Ipv4Addr::LOCALHOST, 1).into();
+        // The player's own, unless the game was started for a server that keeps its own.
+        let own = options(server);
+        let claim = Claim::OwnSave;
+        assert_eq!(own.playing(2), Playing { game: 2, claim });
+        let servers = Options {
+            save: Some(7),
+            ..options(server)
+        };
+        let claim = Claim::ServerSave(7);
+        assert_eq!(servers.playing(3), Playing { game: 3, claim });
     }
 
     #[test]

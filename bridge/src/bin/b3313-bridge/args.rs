@@ -13,7 +13,9 @@ Usage:
   b3313-bridge play [<server address or join code>] [options]
       Joins a server with that game, as the panel's Join does: backs up your save, starts
       Parallel Launcher's RetroArch with the panel's changes unless one is running, and joins.
-      With no server, the last one the panel joined, with its saved password.
+      With no server, the last one the panel joined, with its saved password. On a server
+      that keeps the save its players play, the game is started with that save, your own is
+      left alone, and the game is closed when you leave: close one already running first.
   b3313-bridge host [<address:port>] [--config <settings file>] [options]
       Hosts a session in this program and joins it as its host. 127.0.0.1:41313 unless given:
       0.0.0.0:41313 lets in other machines. Lines typed after a ! are the server's console

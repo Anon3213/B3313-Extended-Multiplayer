@@ -1,13 +1,14 @@
 //! The server's settings, grouped, each with what it does and why a value is refused.
 
+use super::preferences_page::choice;
 use super::{
     NOT_SAVED, NewConfig, OpenConfig, Panel, SaveConfig, SaveConfigAs, display_name, page_frame,
 };
 use crate::icons::{IconName, icon};
 use crate::page_layout::ArrangedPage;
-use crate::settings::{Field, FieldKind, GROUPS, help};
+use crate::settings::{Choice, Field, FieldKind, GROUPS, help};
 use crate::theme::{MONO, Theme, scaled};
-use crate::widgets::{Button, FocusRing as _, Tip, Tone, card, card_header, switch};
+use crate::widgets::{Button, FocusRing as _, Tip, Tone, card, card_header};
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*};
 
 impl Panel {
@@ -194,17 +195,30 @@ impl Panel {
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_password(key, cx)))
     }
 
-    /// A setting that is on or off, as a switch with what it does beside it. Under the one
-    /// for keeping shared progress, the button that empties it.
-    fn render_switch(&self, theme: &Theme, field: &Field, cx: &mut Context<Self>) -> AnyElement {
+    /// A setting that is one of a few words, as a button for each with what the chosen one
+    /// does said beneath. Under the one for shared progress, the button that empties it.
+    fn render_choice(
+        &self,
+        theme: &Theme,
+        (field, choices): (&Field, &'static [Choice]),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let key = field.key;
-        let is_on = |panel: &Self| panel.form.value(key) == "yes";
-        let toggle = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            let turned = if is_on(this) { "no" } else { "yes" };
-            this.form.set(key, turned);
-            this.refresh_validation(cx);
+        let chosen = choices
+            .iter()
+            .find(|choice| choice.value == self.form.value(key));
+        let buttons = choices.iter().map(|option| {
+            let value = option.value;
+            let select = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                this.form.set(key, value);
+                this.refresh_validation(cx);
+            });
+            let id = SharedString::from(format!("{key}-{value}"));
+            let is_chosen = chosen.is_some_and(|chosen| chosen.value == value);
+            choice(id, option.label, is_chosen, option.meaning, select)
         });
-        let empty = (key == "keep_progress").then(|| {
+        let buttons: Vec<AnyElement> = buttons.collect();
+        let empty = (key == "progress").then(|| {
             Button::new("empty-progress", "Empty shared progress…")
                 .small()
                 .tone(Tone::Danger)
@@ -222,21 +236,22 @@ impl Panel {
             .py_3()
             .border_t_1()
             .border_color(theme.border)
-            .child(div().w_full().child(switch(
-                theme,
-                SharedString::from(key),
-                field.label,
-                &help(key),
-                is_on(self),
-                toggle,
-            )))
+            .child(div().font_weight(FontWeight::MEDIUM).child(field.label))
+            .child(div().flex().flex_wrap().gap_2().children(buttons))
+            .child(
+                div()
+                    .text_size(scaled(12.))
+                    .text_color(theme.text_muted)
+                    // A word the file had that is none of these is said by the form's check.
+                    .child(chosen.map_or("", |chosen| chosen.meaning)),
+            )
             .children(empty)
             .into_any_element()
     }
 
     fn render_field(&self, theme: &Theme, field: &Field, cx: &mut Context<Self>) -> AnyElement {
-        if field.kind == FieldKind::Switch {
-            return self.render_switch(theme, field, cx);
+        if let FieldKind::Choice(choices) = field.kind {
+            return self.render_choice(theme, (field, choices), cx);
         }
         let input = self
             .fields
@@ -264,7 +279,7 @@ impl Panel {
                         .into_any_element(),
                 )
             }
-            FieldKind::Path | FieldKind::Switch => None,
+            FieldKind::Path | FieldKind::Choice(_) => None,
         };
         let width = if field.kind == FieldKind::Path {
             420.

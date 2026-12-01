@@ -149,6 +149,20 @@ that:
   `~/.local/share/b3313-extended-multiplayer` on Linux), so you can undo a session. It keeps
   the last 30, and makes no new one when your save is as the last copy has it.
 
+Some servers keep the save their players play, and your own is then left out of it
+altogether. The panel asks the server as you join, and says so on the **Play** page:
+
+- The game is started with a save of the server's, which begins empty and is filled in with
+  what the server has as you join. Your own save is never opened, so nothing is added to it and
+  it needs no copy.
+- What you collect there is the server's. Its owner can empty it, and everyone then starts from
+  nothing.
+- The game closes when you leave the session, as there is nothing of yours in it to play on
+  with. If a game is already running when you join, the panel asks you to close it first, as
+  that one was started with another save.
+- Such a server needs a version of this program newer than 0.4.10. An older one tells you the
+  server runs a newer version, and to update.
+
 ### If the connection drops
 
 If the server goes quiet, or its owner restarts it, your game keeps running on its own and
@@ -268,6 +282,7 @@ your PC, open **Show what changes** under **Game** on the **Play** page.
 | Your hotkeys on keys you type with do nothing | Otherwise typing a chat message would trigger them (for example, P pauses and ~ resets). This applies only while typing in the game is on in **Preferences** |
 | RetroArch takes no commands over the network | It would accept them from any PC on your network |
 | RetroArch doesn't save its settings when it closes | So none of these changes reaches your own settings |
+| On a server that keeps the save its players play, the game is started with a save of that server's, kept in a folder of the panel's and begun empty, and the game is closed when you leave the session | Your own save is then never opened: nothing the server's players got is added to it, and nothing is taken from it. See [Your save file](#your-save-file) |
 | On a Linux desktop with Wayland, the game opens as an X11 window, through XWayland | Wayland lets no program read the keys typed into another's window. Through XWayland, the panel can read the keys you type the chat with in the game |
 
 If you start the emulator yourself instead, none of this is done, and you should chat from the

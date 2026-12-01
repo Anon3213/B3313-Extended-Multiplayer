@@ -9,6 +9,7 @@ use std::time::Duration;
 pub mod chat;
 pub mod game;
 pub mod invite;
+pub mod joining;
 pub mod metrics;
 pub mod objects;
 pub mod progress;
@@ -19,6 +20,7 @@ pub use chat::{
     ChatLine, MAX_HOST_PASSWORD_LENGTH, MAX_LINES_PER_PACKET, MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH,
     Message, Name, Outfit, Role, RosterEntry,
 };
+pub use joining::{Claim, Standing, Terms};
 pub use progress::{PROGRESS_SIZE, Progress};
 
 pub use objects::{MAX_OBJECT_ID, OBJECT_STATE_SIZE, ObjectSet, ObjectState};
@@ -123,6 +125,7 @@ const KIND_SAY: u8 = 28;
 const KIND_SAID: u8 = 29;
 const KIND_ACKS: u8 = 30;
 const KIND_WEAR: u8 = 31;
+const KIND_TERMS: u8 = 32;
 /// In an `Introduce`, the outfit number that stands for none chosen.
 const NO_OUTFIT: u8 = u8::MAX;
 /// In a `Said` line, the player number that stands for the server itself.
@@ -376,10 +379,29 @@ pub enum RejectReason {
     /// The client's game is another version of B3313 than the session plays, which is the one
     /// numbered here; see `game`.
     WrongGame(u8),
+    /// The client's game plays another save than the session wants played (`joining`): its
+    /// player's own where the server keeps the save, or a save of the server's since emptied.
+    /// Only ever sent to a program that says which save its game plays, so none of before
+    /// meets it.
+    OtherSave,
 }
 
 /// On the wire, the code of `RejectReason::WrongGame`, which alone has a byte after it.
 const REJECT_WRONG_GAME: u8 = 4;
+
+/// What a server answers a program too old to play a save that is the server's own, in place
+/// of the handshake's reply: a rejection marked with the protocol version after this one.
+/// Such a program knows no word for "you are too old for this server" but that mark, at which
+/// it tells its player the server runs a newer version and to update, which is what they need
+/// to hear. No program that says which save it plays (`Claim`) is ever sent this.
+#[must_use]
+pub fn newer_program_needed() -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    out.push(PROTOCOL_VERSION + 1);
+    out.push(KIND_REJECTED);
+    RejectReason::WrongVersion.encode(&mut out);
+    out
+}
 
 impl RejectReason {
     /// Writes the reason as it is on the wire: its code, and the session's game after the one
@@ -390,6 +412,7 @@ impl RejectReason {
             Self::WrongVersion => out.push(2),
             Self::WrongPassword => out.push(3),
             Self::WrongGame(game) => out.extend_from_slice(&[REJECT_WRONG_GAME, game]),
+            Self::OtherSave => out.push(5),
         }
     }
 }
@@ -437,10 +460,14 @@ pub enum Packet {
         cookie: u64,
         salt: secure::Salt,
     },
-    /// The server's handshake reply, whose payload is the encoded `Welcome` or `Rejected`.
+    /// The server's handshake reply, whose payload is the encoded `Welcome` or `Rejected`, or
+    /// the `Terms` for a client that asked them.
     Accept {
         handshake: Vec<u8>,
     },
+    /// Inside an `Accept`, to a client that asked (`Claim::Ask`) and is not let in by it:
+    /// what the session of its game asks of whoever joins.
+    Terms(Terms),
     /// Every packet after the handshake, encrypted and authenticated under `nonce`.
     Sealed {
         nonce: u64,
@@ -605,6 +632,7 @@ impl Packet {
                 out.extend_from_slice(sealed);
             }
             Self::Welcome { player } => out.extend_from_slice(&[KIND_WELCOME, player.0]),
+            Self::Terms(terms) => out.extend_from_slice(&terms.encode(KIND_TERMS)),
             Self::Rejected(reason) => {
                 out.push(KIND_REJECTED);
                 reason.encode(&mut out);
@@ -757,6 +785,7 @@ impl Packet {
                 player: reader.player()?,
             },
             KIND_REJECTED => Self::Rejected(reader.reject_reason()?),
+            KIND_TERMS => Self::Terms(Terms::decode(reader.array()?)),
             KIND_STATE => Self::State {
                 sequence: u32::from_be_bytes(reader.array()?),
                 state: reader.array()?,
@@ -1086,6 +1115,7 @@ impl Reader<'_> {
             2 => Ok(RejectReason::WrongVersion),
             3 => Ok(RejectReason::WrongPassword),
             REJECT_WRONG_GAME => Ok(RejectReason::WrongGame(self.byte()?)),
+            5 => Ok(RejectReason::OtherSave),
             _ => Err(DecodeError::Malformed),
         }
     }
@@ -1296,7 +1326,7 @@ mod tests {
         MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, Message, Name, OBJECT_STATE_SIZE, ObjectSet,
         ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, PlayerId,
         PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason, Role, RosterEntry, Stream,
-        WORLD_INPUTS_SIZE, Whereabouts, WorldInputs, is_newer_id,
+        Terms, WORLD_INPUTS_SIZE, Whereabouts, WorldInputs, is_newer_id,
     };
 
     fn message(text: &str) -> Message {
@@ -1452,6 +1482,7 @@ mod tests {
             Packet::Rejected(RejectReason::WrongVersion),
             Packet::Rejected(RejectReason::WrongPassword),
             Packet::Rejected(RejectReason::WrongGame(3)),
+            Packet::Rejected(RejectReason::OtherSave),
             Packet::Removed(RemoveReason::Kicked),
             Packet::Removed(RemoveReason::Banned),
             Packet::Removed(RemoveReason::Ended),
@@ -1723,6 +1754,30 @@ mod tests {
     }
 
     #[test]
+    fn a_servers_terms_read_back_with_a_save_of_its_own_or_none() {
+        for save in [None, Some(1), Some(0x0102_0304_0506_0708), Some(u64::MAX)] {
+            let terms = Packet::Terms(Terms { save });
+            assert_eq!(Packet::decode(&terms.encode()), Ok(terms));
+        }
+        // Cut short, they are no packet.
+        let whole = Packet::Terms(Terms { save: Some(7) }).encode();
+        let short = whole.get(..whole.len() - 1).unwrap_or_default();
+        assert_eq!(Packet::decode(short), Err(DecodeError::Malformed));
+    }
+
+    #[test]
+    fn a_program_too_old_for_a_servers_save_reads_its_answer_as_a_newer_version() {
+        let answer = super::newer_program_needed();
+        // What a program of this protocol makes of it, which is all one of before can.
+        assert_eq!(
+            Packet::decode(&answer),
+            Err(DecodeError::WrongVersion(super::PROTOCOL_VERSION + 1))
+        );
+        // No larger than the Hello it answers, as nothing sent to one who is not let in is.
+        assert!(answer.len() <= super::HELLO_MIN_SIZE);
+    }
+
+    #[test]
     fn foreign_and_future_packets_are_told_apart() {
         assert_eq!(Packet::decode(b"GET / HTTP/1.1"), Err(DecodeError::NotOurs));
         assert_eq!(Packet::decode(b""), Err(DecodeError::NotOurs));
@@ -1775,7 +1830,7 @@ mod tests {
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x03\x05"),
+            Packet::decode(b"B3NP\x1C\x03\x06"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(Packet::decode(b"B3NP\x1C\x63"), Err(DecodeError::Malformed));

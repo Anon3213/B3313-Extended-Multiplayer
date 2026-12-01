@@ -404,6 +404,7 @@ fn run_session(
                 Notice::GameStarted(pid) => {
                     println!("Started the game in Parallel Launcher's RetroArch (process {pid}).");
                 }
+                Notice::ServerSave => println!("{}", b3313_bridge::join::SERVER_SAVE),
                 Notice::Ended {
                     headline,
                     reason,

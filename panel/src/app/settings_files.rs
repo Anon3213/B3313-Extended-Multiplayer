@@ -23,8 +23,8 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Vec<(&'static str, Entity<TextInput>)> {
         let mut fields = Vec::new();
-        // A switch is drawn from the form itself, with nothing typed.
-        let typed = |field: &&crate::settings::Field| field.kind != FieldKind::Switch;
+        // A choice is drawn from the form itself, with nothing typed.
+        let typed = |field: &&crate::settings::Field| !matches!(field.kind, FieldKind::Choice(_));
         for field in GROUPS.iter().flat_map(|group| group.fields).filter(typed) {
             let key = field.key;
             let input = cx.new(|cx| {

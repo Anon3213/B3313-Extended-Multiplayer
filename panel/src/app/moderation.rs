@@ -126,7 +126,9 @@ impl Panel {
         let detail = "What players got together on this server (stars, keys, switches and \
             doors) is forgotten, and its kept saves are emptied. Anyone playing is told their \
             session has ended, and can join again. Nothing is taken from any player's own \
-            save. To empty one version's alone, type its word and reset in the Server chat, \
+            save: where the save played is the server's own, everyone then starts from \
+            nothing; otherwise players keep what they have, and it is no longer given to \
+            others. To empty one version's alone, type its word and reset in the Server chat, \
             as /a2ae reset.";
         Self::confirm(window, cx, question, detail, "Empty", |this, _, cx| {
             if let Some(running) = &this.running {

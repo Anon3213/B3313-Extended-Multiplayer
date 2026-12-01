@@ -7,17 +7,21 @@
 //! second of them while a first is being played, as a server's one session used to. Each
 //! session is a `Session` as ever, with its own players, numbers, host and chat.
 //!
-//! A session's progress can be kept in a file (`Config::keep_progress`), read when the session
-//! is made and written as it grows.
+//! A session's progress can be kept in a file (`Config::progress`), read when the session is
+//! made and written as it grows. A server may go further and own the save its players play:
+//! the file is then all there is of it, players' games are started with a save apart from
+//! their own, and a session takes only games started with its save as it now is, by the
+//! save's number (`terms`).
 
+use crate::config::Keeping;
 use crate::console::{Command, Order};
 use crate::event::{Event, Report};
 use crate::gate::Door;
-use crate::progress::{kept_file_name, read_kept, write_kept};
+use crate::progress::{KeptSave, kept_file_name, read_kept, write_kept};
 use crate::{Config, Session};
-use b3313_protocol::{Packet, PlayerId, game};
+use b3313_protocol::{Packet, PlayerId, Terms, game};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// A kept save is written at most this often: progress comes a star at a time, and each write
@@ -31,6 +35,8 @@ const OTHER: u8 = 0;
 #[derive(Debug)]
 struct Kept {
     path: PathBuf,
+    /// The save's number, which the file has too.
+    number: u64,
     /// The session's progress number as the file has it.
     written: u64,
     /// When the file was last written, or tried.
@@ -113,7 +119,45 @@ impl Sessions {
     /// games not known are no one game, whose stars would be another's.
     fn kept_path(&self, game: u8) -> Option<PathBuf> {
         let folder = self.config.progress_folder.as_ref()?;
-        (self.config.keep_progress && game != OTHER).then(|| folder.join(kept_file_name(game)))
+        let is_kept = self.config.progress != Keeping::Forget && game != OTHER;
+        is_kept.then(|| folder.join(kept_file_name(game)))
+    }
+
+    fn not_kept(&mut self, game: u8, why: String) {
+        self.reports
+            .push(Report::of_game(game, Event::ProgressNotKept(why)));
+    }
+
+    /// The kept save of `game` at `path` as a session is to begin with it: what the file
+    /// holds, or a new save where there is no file yet. None, and said, if the file cannot
+    /// be read, which is then left as it is, nothing written over it.
+    ///
+    /// A new save of a server that owns the save its players play is written at once: its
+    /// number is asked of every player's game before anyone has got anything, and must be
+    /// the same after the server stops and starts.
+    fn open_save(&mut self, game: u8, path: &Path) -> Option<KeptSave> {
+        let found = match read_kept(path) {
+            Ok(found) => found,
+            Err(why) => {
+                self.not_kept(game, why);
+                return None;
+            }
+        };
+        if let Some(save) = found {
+            if !save.progress.is_empty() {
+                let kept = Event::ProgressKept(save.progress.count());
+                self.reports.push(Report::of_game(game, kept));
+            }
+            return Some(save);
+        }
+        let save = KeptSave::empty();
+        if self.config.progress == Keeping::Own
+            && let Err(error) = write_kept(path, game, &save)
+        {
+            self.not_kept(game, format!("cannot write {}: {error}", path.display()));
+            return None;
+        }
+        Some(save)
     }
 
     /// The place of `game`'s session among those running, made now if it was not there.
@@ -122,29 +166,20 @@ impl Sessions {
             return index;
         }
         let config = self.config.clone();
-        let (session, kept) = match self.kept_path(game).map(|path| (read_kept(&path), path)) {
-            None => (Session::with_config(config), None),
-            Some((Ok(found), path)) => {
-                let progress = found.unwrap_or_default();
-                if !progress.is_empty() {
-                    let kept = Event::ProgressKept(progress.count());
-                    self.reports.push(Report::of_game(game, kept));
-                }
-                let session = Session::with_progress(config, progress);
-                let written = session.progress().1;
+        let path = self.kept_path(game);
+        let save = path.as_deref().and_then(|path| self.open_save(game, path));
+        let (session, kept) = match (save, path) {
+            (Some(save), Some(path)) => {
+                let session = Session::with_progress(config, save.progress);
                 let kept = Kept {
                     path,
-                    written,
+                    number: save.number,
+                    written: session.progress().1,
                     at: None,
                 };
                 (session, Some(kept))
             }
-            // Left as it is: nothing is written over a file that could not be read.
-            Some((Err(why), _)) => {
-                let not_kept = Event::ProgressNotKept(why);
-                self.reports.push(Report::of_game(game, not_kept));
-                (Session::with_config(config), None)
-            }
+            _ => (Session::with_config(config), None),
         };
         self.running.push(Running {
             game,
@@ -152,6 +187,22 @@ impl Sessions {
             kept,
         });
         self.running.len() - 1
+    }
+
+    /// What `game`'s session asks of whoever joins it: that their game was started with the
+    /// session's save as it now is, where the server owns the save, and nothing where
+    /// players play their own. The session is made to say so, as its save is.
+    pub fn terms(&mut self, game: u8) -> Terms {
+        if self.config.progress != Keeping::Own {
+            return Terms::default();
+        }
+        let index = self.ensure(session_of(game));
+        let kept = self.running.get(index).and_then(|run| run.kept.as_ref());
+        // No save that could be kept is no save to ask for: players then play their own, as
+        // the server's owner has been told.
+        Terms {
+            save: kept.map(|kept| kept.number),
+        }
     }
 
     /// Writes the save of the session at `index`, if it is kept and has grown. A save that
@@ -165,11 +216,11 @@ impl Sessions {
             return;
         };
         kept.at = Some(now);
-        let folder = kept.path.parent().map(std::fs::create_dir_all);
-        let wrote = folder
-            .unwrap_or(Ok(()))
-            .and_then(|()| write_kept(&kept.path, run.game, progress));
-        match wrote {
+        let save = KeptSave {
+            number: kept.number,
+            progress: *progress,
+        };
+        match write_kept(&kept.path, run.game, &save) {
             Ok(()) => kept.written = version,
             Err(error) => {
                 let why = format!("cannot write {}: {error}", kept.path.display());
@@ -280,6 +331,25 @@ impl Sessions {
         players.map(|(_, address)| address).collect()
     }
 
+    /// Empties the kept save of `game` at `path`, and says whether there was one. A save
+    /// the server owns is begun anew under another number, so that no game started with
+    /// the old one is let back in with what it holds; any other is removed.
+    fn empty_save(&mut self, game: u8, path: &Path) -> bool {
+        let emptied = match (self.config.progress, read_kept(path)) {
+            (_, Ok(None)) => return false,
+            // Left as it is, as when a session begins: what is in it may not be a save.
+            (_, Err(why)) => Err(why),
+            (Keeping::Own, Ok(Some(_))) => write_kept(path, game, &KeptSave::empty())
+                .map_err(|error| format!("cannot write {}: {error}", path.display())),
+            (Keeping::Keep | Keeping::Forget, Ok(Some(_))) => std::fs::remove_file(path)
+                .map_err(|error| format!("cannot remove {}: {error}", path.display())),
+        };
+        if let Err(why) = emptied {
+            self.not_kept(game, why);
+        }
+        true
+    }
+
     /// Empties the shared progress of `game`'s session, or of every session with none named:
     /// in memory, by forgetting the session, and in its kept save. Returns the addresses of
     /// those who were in a session emptied, whose session has ended with it.
@@ -293,17 +363,10 @@ impl Sessions {
         let mut emptied = false;
         for game in games {
             let running = self.running.iter().position(|run| run.game == game);
-            let removed = self.kept_path(game).map(std::fs::remove_file);
-            let had_file = match removed {
-                Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
-                    let why = format!("the kept save could not be removed: {error}");
-                    self.reports
-                        .push(Report::of_game(game, Event::ProgressNotKept(why)));
-                    true
-                }
-                Some(Ok(())) => true,
-                _ => false,
-            };
+            let path = self.kept_path(game);
+            let had_file = path
+                .as_deref()
+                .is_some_and(|path| self.empty_save(game, path));
             if running.is_none() && !had_file {
                 continue;
             }
@@ -424,16 +487,30 @@ impl Door for Sessions {
     fn is_player(&self, address: SocketAddr) -> bool {
         self.index_of(address).is_some()
     }
+
+    fn terms(&mut self, game: u8) -> Terms {
+        Self::terms(self, game)
+    }
+
+    fn turned_away(&mut self, from: SocketAddr, game: u8, outdated: bool) {
+        let refused = Event::SaveNotPlayed {
+            address: from,
+            outdated,
+        };
+        self.reports
+            .push(Report::of_game(session_of(game), refused));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{SAVE_INTERVAL, Sessions};
     use crate::Config;
+    use crate::config::Keeping;
     use crate::console::Command;
     use crate::event::{Event, Report};
     use crate::gate::Door as _;
-    use crate::progress::kept_file_name;
+    use crate::progress::{kept_file_name, read_kept};
     use b3313_protocol::{PROGRESS_SIZE, Packet, PlayerId, Progress, RejectReason};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
@@ -482,15 +559,95 @@ mod tests {
         /// Settings that keep saves here.
         fn keeping(&self) -> Config {
             Config {
-                keep_progress: true,
+                progress: Keeping::Keep,
                 progress_folder: Some(self.0.clone()),
                 ..Config::default()
+            }
+        }
+
+        /// Settings of a server whose saves, kept here, are the ones its players play.
+        fn owning(&self) -> Config {
+            Config {
+                progress: Keeping::Own,
+                ..self.keeping()
             }
         }
 
         fn save_of(&self, game: u8) -> PathBuf {
             self.0.join(kept_file_name(game))
         }
+    }
+
+    #[test]
+    fn a_server_that_owns_the_save_asks_for_it_by_a_number_that_lasts_until_it_is_emptied()
+    -> Result<(), String> {
+        let folder = Folder::new("own");
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.owning());
+        // Asked before anyone has joined or got anything: the save is begun, and kept at
+        // once, to be the same save after the server stops and starts.
+        let save = sessions
+            .terms(2)
+            .save
+            .ok_or("the save is not the server's")?;
+        assert_eq!(sessions.terms(2).save, Some(save), "the same each time");
+        assert_ne!(sessions.terms(3).save, Some(save), "each game has its own");
+        let kept = read_kept(&folder.save_of(2))?.ok_or("not kept")?;
+        assert_eq!((kept.number, kept.progress), (save, Progress::default()));
+        // The games not known are no one game: no save is asked of them, as none is kept.
+        assert_eq!(sessions.terms(0).save, None);
+        assert_eq!(sessions.terms(200).save, None);
+
+        join(&mut sessions, 1, 2, now);
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(4))), now);
+        sessions.tick(now);
+        drop(sessions);
+        let mut again = Sessions::new(folder.owning());
+        assert_eq!(again.terms(2).save, Some(save), "the same after a restart");
+        let kept = read_kept(&folder.save_of(2))?.ok_or("not kept")?;
+        assert_eq!((kept.number, kept.progress), (save, stars(4)));
+
+        // Emptied, it is another save: a game started with the old one holds what it had.
+        join(&mut again, 2, 2, now);
+        assert_eq!(again.reset(Some(2)), [client(2)]);
+        let emptied = again.terms(2).save.ok_or("no save after the reset")?;
+        assert_ne!(emptied, save);
+        let kept = read_kept(&folder.save_of(2))?.ok_or("not kept")?;
+        assert_eq!((kept.number, kept.progress), (emptied, Progress::default()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_server_asks_for_no_save_unless_it_owns_one_it_can_keep() {
+        let folder = Folder::new("asks-none");
+        let unplaced = Config {
+            progress_folder: None,
+            ..folder.owning()
+        };
+        for config in [Config::default(), folder.keeping(), unplaced] {
+            let mut sessions = Sessions::new(config);
+            assert_eq!(sessions.terms(2).save, None);
+        }
+        assert!(!folder.0.exists(), "and nothing is made by the asking");
+    }
+
+    #[test]
+    fn a_save_the_server_owns_that_cannot_be_read_is_left_and_no_save_is_asked_for()
+    -> Result<(), std::io::Error> {
+        let folder = Folder::new("own-damaged");
+        std::fs::create_dir_all(&folder.0)?;
+        std::fs::write(folder.save_of(2), "not a save")?;
+        let mut sessions = Sessions::new(folder.owning());
+        assert_eq!(sessions.terms(2).save, None);
+        let events = events_of(&mut sessions, Some(2));
+        assert!(
+            matches!(events.as_slice(), [Event::ProgressNotKept(why)] if why.contains("not a save")),
+            "{events:?}"
+        );
+        // Nor does emptying it write over what may be something else.
+        sessions.reset(Some(2));
+        assert_eq!(std::fs::read_to_string(folder.save_of(2))?, "not a save");
+        Ok(())
     }
 
     impl Drop for Folder {
@@ -619,7 +776,7 @@ mod tests {
         let folder = Folder::new("not-kept");
         let now = Instant::now();
         let unasked = Config {
-            keep_progress: false,
+            progress: Keeping::Forget,
             ..folder.keeping()
         };
         let unplaced = Config {

@@ -138,7 +138,8 @@ impl Kind {
             // Nothing is wrong but the version of the game they chose.
             | Event::WrongGame { .. }
             | Event::Ended
-            | Event::ProgressKept(_) => Self::Session,
+            | Event::ProgressKept(_)
+            | Event::SaveNotPlayed { .. } => Self::Session,
             Event::Kicked(_)
             | Event::Banned(..)
             | Event::AddressBanned(_)

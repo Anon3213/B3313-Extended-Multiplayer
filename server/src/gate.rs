@@ -9,7 +9,10 @@ use crate::Session;
 use crate::config::Config;
 use crate::limits::{Limits, holder_of};
 use b3313_protocol::secure::{Channel, Key, Responder, Salt, SecureError, ServerKey, derive_key};
-use b3313_protocol::{DecodeError, Packet, RejectReason, is_unsealed_kind};
+use b3313_protocol::{
+    Claim, DecodeError, Packet, RejectReason, Standing, Terms, is_unsealed_kind,
+    newer_program_needed,
+};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::net::{IpAddr, SocketAddr};
@@ -35,9 +38,23 @@ pub trait Door {
 
     /// Whether the player at `address` is in.
     fn is_player(&self, address: SocketAddr) -> bool;
+
+    /// What the session of `game` asks of whoever joins it, of the save their game plays.
+    fn terms(&mut self, game: u8) -> Terms;
+
+    /// Takes note that someone at `from`, playing `game`, was not let in for the save their
+    /// game plays: `outdated` if their program is too old to play any but the player's own.
+    fn turned_away(&mut self, from: SocketAddr, game: u8, outdated: bool);
 }
 
+/// A session by itself keeps no save of its own, and asks nothing: its players play theirs.
 impl Door for Session {
+    fn terms(&mut self, _: u8) -> Terms {
+        Terms::default()
+    }
+
+    fn turned_away(&mut self, _: SocketAddr, _: u8, _: bool) {}
+
     fn receive(&mut self, from: SocketAddr, packet: Packet, now: Instant) -> Option<Packet> {
         Self::receive(self, from, packet, now)
     }
@@ -154,7 +171,8 @@ impl Gate {
                 session.record_received(from, data.len());
                 // Handshake packets travel only unsealed, and admission only through the gate.
                 let inner = Packet::decode(&inner).ok()?;
-                if is_unsealed_kind(&inner) || matches!(inner, Packet::Welcome { .. }) {
+                let of_the_handshake = matches!(inner, Packet::Welcome { .. } | Packet::Terms(_));
+                if is_unsealed_kind(&inner) || of_the_handshake {
                     return None;
                 }
                 let reply = session.receive(from, inner, now)?;
@@ -230,19 +248,38 @@ impl Gate {
             self.rate_limited += 1;
             return None;
         }
-        let Ok(responder) = Responder::accept(&self.key, &self.identity, handshake) else {
+        let Ok((responder, said)) = Responder::accept(&self.key, &self.identity, handshake) else {
             self.record_failure(guesser, now);
             return Some(Packet::Rejected(RejectReason::WrongPassword).encode());
         };
-        // The game goes on to the session, which admits only those playing the same one, or
-        // to a server's sessions, which have one for each game.
-        let join = Packet::Hello {
-            cookie: 0,
-            game,
-            handshake: Vec::new(),
+        // What the session of their game asks of the save a game plays, and how they stand
+        // with it by what they say of theirs.
+        let (claim, terms) = (Claim::decode(&said), session.terms(game));
+        let admission = match claim.standing(terms) {
+            // Not joining yet: told the terms, to start their game by them, and not let in.
+            _ if claim == Claim::Ask => Packet::Terms(terms),
+            Standing::Fits => {
+                // The game goes on to the session, which admits only those playing the same
+                // one, or to a server's sessions, which have one for each game. A Welcome
+                // comes back, or why not: the session is full, or plays another game.
+                let join = Packet::Hello {
+                    cookie: 0,
+                    game,
+                    handshake: Vec::new(),
+                };
+                session.receive(from, join, now)?
+            }
+            Standing::OtherSave => {
+                session.turned_away(from, game, false);
+                Packet::Rejected(RejectReason::OtherSave)
+            }
+            // A program of before knows no such reason, and none inside the handshake that
+            // would have it tell its player to update: it is answered in place of it.
+            Standing::Outdated => {
+                session.turned_away(from, game, true);
+                return Some(newer_program_needed());
+            }
         };
-        // A Welcome, or why not: the session is full, or plays another game.
-        let admission = session.receive(from, join, now)?;
         let (channel, accept) = responder.finish(&admission.encode()).ok()?;
         if matches!(admission, Packet::Welcome { .. }) {
             let peer = Peer {
@@ -352,11 +389,13 @@ impl Gate {
 
 #[cfg(test)]
 mod tests {
-    use super::{COOKIE_PERIOD, Gate, LOCKOUT, MAX_FAILURES};
+    use super::{COOKIE_PERIOD, Door, Gate, LOCKOUT, MAX_FAILURES};
+    use crate::config::Keeping;
     use crate::limits::STRANGERS_PER_SECOND;
-    use crate::{Config, Session};
+    use crate::sessions::Sessions;
+    use crate::{Config, Event, Session};
     use b3313_protocol::secure::{Channel, Initiator, PublicKey, ServerKey, derive_key};
-    use b3313_protocol::{PLAYER_STATE_SIZE, Packet, PlayerId, RejectReason};
+    use b3313_protocol::{Claim, PLAYER_STATE_SIZE, Packet, PlayerId, RejectReason, Terms};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
 
@@ -427,21 +466,203 @@ mod tests {
         (password, playing): (&str, u8),
         now: Instant,
     ) -> Result<(Packet, Channel, PublicKey), Option<Packet>> {
-        let (cookie, salt) = challenge(gate, session, from, now);
+        // As a program of before, which says nothing of the save its game plays.
+        let saying = (playing, Claim::Legacy);
+        join_saying(gate, session, from, (password, saying), now)
+    }
+
+    /// Joins the session of a game at `door`, saying `claim` of the save the game plays, and
+    /// returns what the handshake's reply carried, or else what came in its place.
+    fn join_saying(
+        gate: &mut Gate,
+        door: &mut impl Door,
+        from: SocketAddr,
+        (password, (playing, claim)): (&str, (u8, Claim)),
+        now: Instant,
+    ) -> Result<(Packet, Channel, PublicKey), Option<Packet>> {
+        let asked = Packet::Hello {
+            cookie: 0,
+            game: playing,
+            handshake: vec![],
+        };
+        let challenged = decode(gate.receive(door, from, &asked.encode(), now));
+        let Some(Packet::Challenge { cookie, salt }) = challenged else {
+            return Err(challenged);
+        };
         let key = derive_key(password, &salt).map_err(|_| None)?;
-        let (initiator, handshake) = Initiator::start(&key).map_err(|_| None)?;
+        let (initiator, handshake) = Initiator::start(&key, &claim.encode()).map_err(|_| None)?;
         let hello = Packet::Hello {
             cookie,
             game: playing,
             handshake,
         };
-        let reply = decode(gate.receive(session, from, &hello.encode(), now));
+        let reply = decode(gate.receive(door, from, &hello.encode(), now));
         let Some(Packet::Accept { handshake }) = reply else {
             return Err(reply);
         };
         let (channel, payload, met) = initiator.finish(&handshake).map_err(|_| None)?;
         let answer = Packet::decode(&payload).map_err(|_| None)?;
         Ok((answer, channel, met))
+    }
+
+    /// A server's sessions that own the save their players play, kept in a folder of the
+    /// test's own, which is removed when this is dropped.
+    struct Owning {
+        sessions: Sessions,
+        folder: std::path::PathBuf,
+    }
+
+    impl Owning {
+        fn new(name: &str) -> Self {
+            let folder = format!("b3313-gate-{}-{name}", std::process::id());
+            let folder = std::env::temp_dir().join(folder);
+            let _ = std::fs::remove_dir_all(&folder);
+            let config = Config {
+                progress: Keeping::Own,
+                progress_folder: Some(folder.clone()),
+                ..Config::default()
+            };
+            Self {
+                sessions: Sessions::new(config),
+                folder,
+            }
+        }
+    }
+
+    impl Drop for Owning {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    #[test]
+    fn one_who_asks_is_told_the_terms_and_not_let_in() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut owning = Owning::new("ask");
+        let asking = ("", (2, Claim::Ask));
+        let told = join_saying(&mut gate, &mut owning.sessions, client(1), asking, now);
+        let Ok((Packet::Terms(terms), ..)) = told else {
+            return Err(format!("not told the terms: {told:?}").into());
+        };
+        assert!(terms.save.is_some(), "the save is the server's");
+        assert!(
+            !owning.sessions.is_player(client(1)),
+            "asking joins nothing"
+        );
+        assert!(
+            gate.seal(client(1), &Packet::Bye).is_none(),
+            "nor is a channel kept"
+        );
+        // The same again, as the save is the same; and another game's is another save.
+        let again = join_saying(&mut gate, &mut owning.sessions, client(2), asking, now);
+        assert!(matches!(again, Ok((Packet::Terms(same), ..)) if same == terms));
+        let other = ("", (3, Claim::Ask));
+        let other = join_saying(&mut gate, &mut owning.sessions, client(3), other, now);
+        assert!(matches!(other, Ok((Packet::Terms(theirs), ..)) if theirs != terms));
+
+        // Where players play their own saves, nothing is asked of them.
+        let mut session = Session::new();
+        let told = join_saying(&mut gate, &mut session, client(4), asking, now);
+        assert!(matches!(told, Ok((Packet::Terms(none), ..)) if none == Terms::default()));
+        assert!(!session.is_player(client(4)));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_game_started_with_the_servers_save_joins_where_the_save_is_the_servers() -> TestResult
+    {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut owning = Owning::new("own");
+        let save = owning.sessions.terms(2).save.ok_or("no save")?;
+        let mut join = |port: u16, claim: Claim| {
+            let saying = ("", (2, claim));
+            let joined = join_saying(&mut gate, &mut owning.sessions, client(port), saying, now);
+            joined.map(|(answer, ..)| answer)
+        };
+
+        let own = join(1, Claim::OwnSave);
+        assert_eq!(own, Ok(Packet::Rejected(RejectReason::OtherSave)));
+        let stale = join(2, Claim::ServerSave(save ^ 2));
+        assert_eq!(stale, Ok(Packet::Rejected(RejectReason::OtherSave)));
+        let joined = join(3, Claim::ServerSave(save));
+        assert!(matches!(joined, Ok(Packet::Welcome { .. })), "{joined:?}");
+        assert!(owning.sessions.is_player(client(3)));
+        assert!(!owning.sessions.is_player(client(1)) && !owning.sessions.is_player(client(2)));
+
+        // Each one turned away is said to the server's owner, as nobody else can tell them.
+        let reports = owning.sessions.take_reports();
+        let turned_away = |port: u16| {
+            reports.iter().any(|report| {
+                let refused = Event::SaveNotPlayed {
+                    address: client(port),
+                    outdated: false,
+                };
+                report.game == Some(2) && report.event == refused
+            })
+        };
+        assert!(
+            turned_away(1) && turned_away(2) && !turned_away(3),
+            "{reports:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_program_too_old_for_the_servers_save_is_told_to_update_and_one_of_any_age_plays_its_own()
+    -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut owning = Owning::new("outdated");
+        // What such a program sends, which is what every program sent before: nothing said.
+        let (cookie, salt) = {
+            let asked = Packet::Hello {
+                cookie: 0,
+                game: 2,
+                handshake: vec![],
+            };
+            let reply = gate.receive(&mut owning.sessions, client(1), &asked.encode(), now);
+            match decode(reply) {
+                Some(Packet::Challenge { cookie, salt }) => (cookie, salt),
+                other => return Err(format!("no challenge: {other:?}").into()),
+            }
+        };
+        let (_, handshake) = Initiator::start(&derive_key("", &salt)?, &[])?;
+        let hello = Packet::Hello {
+            cookie,
+            game: 2,
+            handshake,
+        };
+        let answer = gate.receive(&mut owning.sessions, client(1), &hello.encode(), now);
+        assert_eq!(answer, Some(b3313_protocol::newer_program_needed()));
+        assert!(!owning.sessions.is_player(client(1)));
+        let reports = owning.sessions.take_reports();
+        let said = Event::SaveNotPlayed {
+            address: client(1),
+            outdated: true,
+        };
+        assert!(
+            reports.iter().any(|report| report.event == said),
+            "{reports:?}"
+        );
+
+        // Where players play their own saves it joins as ever, and so does one that says so;
+        // but not a game started with some server's save, whose progress would be lost.
+        let mut session = Session::new();
+        let mut join = |port: u16, claim: Claim| {
+            let saying = ("", (2, claim));
+            join_saying(&mut gate, &mut session, client(port), saying, now)
+                .map(|(answer, ..)| answer)
+        };
+        assert!(matches!(join(2, Claim::Legacy), Ok(Packet::Welcome { .. })));
+        assert!(matches!(
+            join(3, Claim::OwnSave),
+            Ok(Packet::Welcome { .. })
+        ));
+        let lost = join(4, Claim::ServerSave(9));
+        assert_eq!(lost, Ok(Packet::Rejected(RejectReason::OtherSave)));
+        Ok(())
     }
 
     /// The key a client meets at a server run with `config`.
@@ -714,7 +935,7 @@ mod tests {
         );
 
         let key = derive_key("", &salt)?;
-        let (_, handshake) = Initiator::start(&key)?;
+        let (_, handshake) = Initiator::start(&key, &[])?;
         let returned = Packet::Hello {
             cookie,
             game: 0,
@@ -758,7 +979,7 @@ mod tests {
         let mut session = Session::new();
         let (cookie, salt) = challenge(&mut gate, &mut session, client(1), now);
         let key = derive_key("", &salt)?;
-        let (_, handshake) = Initiator::start(&key)?;
+        let (_, handshake) = Initiator::start(&key, &[])?;
         let hello = |cookie| Packet::Hello {
             cookie,
             game: 0,

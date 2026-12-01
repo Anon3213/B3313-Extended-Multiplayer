@@ -195,29 +195,52 @@ v102h3: Player 0 left
 The panel's **Players** page lists the players of every session together, and marks each
 with its version's word while players of more than one version are there.
 
-### Keeping shared progress
+### Shared progress
 
-What a session's players collect together (stars, keys, switches and doors) is added to every
-player's own save, and given to whoever joins. By default the server forgets it when it
-stops.
+What a session's players collect together (stars, keys, switches and doors) is shared: given
+to everyone in the session, and to whoever joins. You choose what becomes of it under
+**Shared progress** on the panel's **Server settings**, or with `progress` in
+`b3313-server`'s settings:
 
-To keep it, turn on **Keep shared progress** under **Session** on the panel's **Server
-settings**, or set `keep_progress = yes` in `b3313-server`'s settings. The server then keeps
-each version's progress in a file beside its key (`progress-a2ae.save`,
-`progress-v102h3.save`, `progress-v102h3ua.save`) and gives it to that version's players
-again after it stops and starts.
+| Panel | `progress =` | Where it lives | What players' own saves get |
+|---|---|---|---|
+| **Forgotten when the server stops** | `forget` | In the server's memory, until it stops | Everything shared, added for good |
+| **Kept by the server** | `keep` | Also in a file beside the server's key, so it is still given out after the server stops and starts | Everything shared, added for good |
+| **The server's own save** | `own` | Only in that file: the server's save is the one played | Nothing: they are never opened |
 
-To empty it:
+The first is how a server always worked, and is the default. It suits a group that plays
+together and wants to keep what it collects.
 
-- In the panel, select **Empty shared progress…** under that switch. It empties every
+**Kept by the server** suits the same group across many evenings. The files are
+`progress-a2ae.save`, `progress-v102h3.save` and `progress-v102h3ua.save`, one for each
+version.
+
+**The server's own save** suits a public server that strangers drop into: a visitor's own
+save is left exactly as it was. With it:
+
+- Each player's program asks the server before it starts the game, and starts it with a save
+  of the server's that begins empty. The server fills it in as they join.
+- What players collect is the server's alone. It is in nobody's own save, and does not follow
+  a player to another server.
+- A player's game is closed when they leave the session, and one already running when they
+  join must be closed first, as it was started with another save.
+- Players need a version of this program newer than 0.4.10. An older one is told that the
+  server runs a newer version, and to update; the log says each time it happens.
+
+To empty the shared progress:
+
+- In the panel, select **Empty shared progress…** under those buttons. It empties every
   version's, whether the server is running or not.
 - At `b3313-server`'s console, or after a `/` in the panel's **Server chat**, type `reset` for
   every version, or a version's word first for one alone, as `v102h3 reset`.
 
 Emptying ends the session for whoever is in it, and they can join again straight away. It has
-to: a game left in the session would hand the old progress back. It takes nothing from any
-player's own save, so players who were there keep what they collected, but it is no longer
-given to others.
+to: a game left in the session would hand the old progress back.
+
+- Where players play their own saves (`forget` and `keep`), it takes nothing from them:
+  players who were there keep what they collected, but it is no longer given to others.
+- Where the save is the server's (`own`), everyone starts from nothing. A game still open
+  from before the save was emptied is not let back in until it is started again.
 
 ## Moderating a session
 
@@ -253,7 +276,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `say <message>` | Sends a message to everyone as `[Server]` |
-| `reset` | Empties the shared progress, kept or not, and ends the session for whoever is in it (see [Keeping shared progress](#keeping-shared-progress)) |
+| `reset` | Empties the shared progress, kept or not, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
 | `restart` | Reads the settings file again and restarts the server with them; players' games join again by themselves. The server keeps running as it was if the settings have a mistake |
 | `end` | Ends every session and stops the server (installed as a Linux service, the service starts it afresh) |

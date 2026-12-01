@@ -3,13 +3,15 @@
 //!
 //! The caller reads back what the session reports; neither side waits on the other.
 
-use crate::client::{WrongServer, is_wrong_password, resolve, wrong_server};
+use crate::client::{
+    Connection, JOIN_TIMEOUT, WrongServer, is_wrong_password, resolve, wrong_server,
+};
 use crate::emulator::Install;
 use crate::game_setup::{self, Built, Game};
 use crate::session::{self, Event, Input, Options};
 use crate::text::ChatSize;
-use b3313_protocol::Outfit;
 use b3313_protocol::secure::{PublicKey, split_join_code};
+use b3313_protocol::{Outfit, Terms};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -32,6 +34,9 @@ pub enum Notice {
     /// The session started the game in the emulator, as it does when none was running it,
     /// under this process ID.
     GameStarted(u32),
+    /// The server keeps the save its players play: the game is started with that save, the
+    /// player's own is not opened, and the game is closed when the session is over.
+    ServerSave,
     /// The session ended, saying what happened in a few words for the sidebar and why in a
     /// sentence for the player, with what the system said of it when there is more to know.
     Ended {
@@ -55,9 +60,11 @@ mod headline {
     pub const LEFT: &str = "Left";
     pub const SAVE_NOT_COPIED: &str = "Save not copied";
     pub const EMULATOR_NOT_STARTED: &str = "Emulator not started";
+    pub const CLOSE_THE_GAME: &str = "Close the game first";
 
     #[cfg(test)]
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 11] = [
+        CLOSE_THE_GAME,
         PANEL_FAULT,
         DID_NOT_JOIN,
         WRONG_PASSWORD,
@@ -71,8 +78,29 @@ mod headline {
     ];
 }
 
-/// Why a session did not start: what happened in a few words, and why in a sentence.
-type Failure = (&'static str, String);
+/// Why a session did not start: what happened in a few words, why in a sentence, and what
+/// more there is to know of it, if anything.
+type Failure = (&'static str, String, Option<String>);
+
+/// What a session is run with, once the game is ready for it.
+struct Ready {
+    options: Options,
+    /// The emulator to close when the session is over: one started for a server that keeps
+    /// the save its players play, whose game has nothing of the player's own to go on with.
+    close: Option<u32>,
+}
+
+/// What a player is told as they join a server that keeps the save its players play
+/// (`Notice::ServerSave`), by either program that joins.
+pub const SERVER_SAVE: &str = "This server keeps the save its players play. The game is started \
+    with that save, which begins empty and is filled in as you join; your own save is not \
+    touched. The game closes when you leave the session.";
+
+/// What a player is told who joins a server that keeps the save its players play while a
+/// game is already running, which was not started with that save.
+const CLOSE_THE_GAME: &str = "This server keeps the save its players play, apart from your own, \
+    so the game has to be started with it. Close the emulator that is running and join again: \
+    the game is then started with the server's save, and your own is not touched.";
 
 #[derive(Debug)]
 pub struct Bridge {
@@ -210,14 +238,22 @@ fn play(
     let report = |event| {
         let _ = notify.send(Notice::Event(event));
     };
-    let options = request.options(stop, notify);
+    let ready = request.ready(stop, notify);
     preparing.store(false, Ordering::Relaxed);
-    let (headline, reason, detail) = match options {
-        Ok(options) => match session::run(&options, stop, typed, report) {
-            Ok(end) => (end.headline(), end.describe(), end.detail()),
-            Err(error) => not_joined(&error),
-        },
-        Err((headline, reason)) => (headline, reason, None),
+    let (headline, reason, detail) = match ready {
+        Ok(Ready { options, close }) => {
+            let ended = match session::run(&options, stop, typed, report) {
+                Ok(end) => (end.headline(), end.describe(), end.detail()),
+                Err(error) => not_joined(&error),
+            };
+            // A game started with a server's save has nothing to go on with: what it holds
+            // is the server's, and played on alone it would seem to be the player's own.
+            if let Some(pid) = close {
+                let _ = crate::emulator::close(pid);
+            }
+            ended
+        }
+        Err(failure) => failure,
     };
     let _ = notify.send(Notice::Ended {
         headline,
@@ -426,8 +462,9 @@ impl Request {
     }
 
     /// The emulator to join with: the one named, or one started now with the ROM, and
-    /// whether it was started now.
-    fn emulator(&self) -> Result<(u32, bool), String> {
+    /// whether it was started now. `server_save` says the game is to be started with a save
+    /// of the server's, in place of the player's own.
+    fn emulator(&self, server_save: bool) -> Result<(u32, bool), String> {
         if let Some(pid) = self.pid {
             return Ok((pid, false));
         }
@@ -436,10 +473,11 @@ impl Request {
              any game in it once, or start the multiplayer ROM yourself.",
         )?;
         let started = if self.bot_of.is_some() {
-            install.start_bot(&self.rom)
+            install.start_bot(&self.rom, server_save)
         } else {
             // The emulator's hotkeys on typing keys go for the minimap's key too.
-            install.start(&self.rom, self.chat_key.is_some() || self.map_key.is_some())
+            let typing = self.chat_key.is_some() || self.map_key.is_some();
+            install.start(&self.rom, typing, server_save)
         };
         started
             .map(|pid| (pid, true))
@@ -457,9 +495,32 @@ impl Request {
             .map_err(|error| format!("Could not copy your save aside before joining: {error}."))
     }
 
-    /// What the session needs, read and looked up; or why that failed.
-    fn options(self, stop: &AtomicBool, notify: &Sender<Notice>) -> Result<Options, Failure> {
-        let failed = |headline: &'static str| move |reason: String| (headline, reason);
+    /// Asks the server what its session asks of the save a game of `rom` plays, before the
+    /// game is started: a server may keep the save its players play, and the game is then
+    /// started with that one. What would keep the player from joining, as a wrong password,
+    /// is learned here too, with no game started for it.
+    fn ask(
+        &self,
+        server: (SocketAddr, Option<PublicKey>),
+        rom: &[u8],
+        stop: &AtomicBool,
+    ) -> Result<Terms, Failure> {
+        let game = game_setup::number_of(rom);
+        let mut go_on = || !stop.load(Ordering::Relaxed);
+        let asked = Connection::ask(server, &self.password, game, JOIN_TIMEOUT, &mut go_on);
+        asked.map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                left()
+            } else {
+                not_joined(&error)
+            }
+        })
+    }
+
+    /// What the session needs, read and looked up, with the game ready for it; or why that
+    /// failed.
+    fn ready(self, stop: &AtomicBool, notify: &Sender<Notice>) -> Result<Ready, Failure> {
+        let failed = |headline: &'static str| move |reason: String| (headline, reason, None);
         // Before the emulator is started, which a mistyped name or key should not do.
         let (name, key) = read_server(&self.server).map_err(failed(headline::NOT_A_KEY))?;
         let server = resolve(name)
@@ -475,9 +536,21 @@ impl Request {
         // Looking the name up and building the game take a while: a player who left
         // meanwhile is not to have the game start in front of them.
         if stop.load(Ordering::Relaxed) {
-            return Err((headline::LEFT, "You left the session.".to_owned()));
+            return Err(left());
         }
-        if self.bot_of.is_none() {
+        let own = self
+            .hosting
+            .clone()
+            .filter(|hosting| is_own_server(server, key, hosting));
+        // This panel's own server is known by the key the panel runs it with, whatever key
+        // was kept for its address: one kept from before the server was set up anew would
+        // refuse its own owner.
+        let server_key = own.as_ref().map(|hosting| hosting.key).or(key);
+        let terms = self.ask((server, server_key), &rom, stop)?;
+        let server_save = plays_servers_save(terms, self.pid)?;
+        if server_save {
+            let _ = notify.send(Notice::ServerSave);
+        } else if self.bot_of.is_none() {
             let copied = self
                 .back_up_save()
                 .map_err(failed(headline::SAVE_NOT_COPIED))?;
@@ -486,34 +559,30 @@ impl Request {
                 let _ = notify.send(Notice::SaveNotCopied);
             }
         }
-        // Copying the save takes a moment too.
+        // Asking the server and copying the save take a moment too.
         if stop.load(Ordering::SeqCst) {
-            return Err((headline::LEFT, "You left the session.".to_owned()));
+            return Err(left());
         }
         let (pid, started) = self
-            .emulator()
+            .emulator(server_save)
             .map_err(failed(headline::EMULATOR_NOT_STARTED))?;
+        // Closed when the session is over, if it holds a server's save.
+        let close = (started && server_save).then_some(pid);
         if started {
             let _ = notify.send(Notice::GameStarted(pid));
             // Pairs with the fence in `BotGame::stop` between its stop and its drain.
             std::sync::atomic::fence(Ordering::SeqCst);
             // A bot game stopped while its emulator was starting, which can take seconds:
             // stopped before that notice, nobody hears it to close the emulator, so it is
-            // closed here; stopped after, whoever stopped it hears it and closes it too.
-            if self.bot_of.is_some() && stop.load(Ordering::SeqCst) {
+            // closed here; stopped after, whoever stopped it hears it and closes it too. So
+            // is a game with a server's save, which nobody else closes.
+            if (self.bot_of.is_some() || close.is_some()) && stop.load(Ordering::SeqCst) {
                 let _ = crate::emulator::close(pid);
-                return Err((headline::LEFT, "You left the session.".to_owned()));
+                return Err(left());
             }
         }
-        let own = self
-            .hosting
-            .filter(|hosting| is_own_server(server, key, hosting));
-        // This panel's own server is known by the key the panel runs it with, whatever key
-        // was kept for its address: one kept from before the server was set up anew would
-        // refuse its own owner.
-        let server_key = own.as_ref().map(|hosting| hosting.key).or(key);
         let host_password = host_password_for(own, self.host_password);
-        Ok(Options {
+        let options = Options {
             rom,
             pid,
             server,
@@ -531,17 +600,43 @@ impl Request {
             minimap: self.minimap,
             map_key: self.map_key,
             bot_port: self.bot_port,
-        })
+            save: terms.save,
+        };
+        Ok(Ready { options, close })
     }
+}
+
+/// Whether the game is to be started with a save of the server's, by the `terms` its session
+/// asks, in place of the player's own, which is then neither copied aside nor opened.
+///
+/// # Errors
+/// Fails if it is and a game is already `running`: that one was started with another save,
+/// most likely the player's own, which is not to be played there.
+fn plays_servers_save(terms: Terms, running: Option<u32>) -> Result<bool, Failure> {
+    match (terms.save, running) {
+        (None, _) => Ok(false),
+        (Some(_), None) => Ok(true),
+        (Some(_), Some(_)) => {
+            let reason = CLOSE_THE_GAME.to_owned();
+            Err((headline::CLOSE_THE_GAME, reason, None))
+        }
+    }
+}
+
+/// What ends a session the player left before it began.
+fn left() -> Failure {
+    (headline::LEFT, "You left the session.".to_owned(), None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         Hosting, copy_rom, current_rom, headline, host_password_for, is_own_server, not_joined,
+        plays_servers_save,
     };
     use crate::game_setup::{Built, GAMES, Game};
     use crate::session::HEADLINE_MOST;
+    use b3313_protocol::Terms;
     use b3313_protocol::secure::{SecureError, ServerKey};
     use std::io;
     use std::net::SocketAddr;
@@ -661,6 +756,28 @@ mod tests {
     fn address(text: &str) -> SocketAddr {
         text.parse()
             .unwrap_or_else(|_| unreachable!("the test's address"))
+    }
+
+    #[test]
+    fn a_servers_save_is_played_only_by_a_game_started_for_it() {
+        let own = Terms::default();
+        let servers = Terms { save: Some(7) };
+        // Where players play their own, a game is joined with as it is, running or not.
+        assert_eq!(plays_servers_save(own, None), Ok(false));
+        assert_eq!(plays_servers_save(own, Some(41)), Ok(false));
+        // Where the save is the server's, the game is started with it.
+        assert_eq!(plays_servers_save(servers, None), Ok(true));
+        // And one already running, which was not, is not joined with: the player is told to
+        // close it, and why, so that their own save is never played there.
+        let running = plays_servers_save(servers, Some(41));
+        let Err((headline, reason, _)) = running else {
+            unreachable!("a game with some other save was to be joined with");
+        };
+        assert_eq!(headline, headline::CLOSE_THE_GAME);
+        assert!(
+            reason.contains("Close the emulator") && reason.contains("not touched"),
+            "{reason}"
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use b3313_server::Config;
 use b3313_server::bans::{BanList, read_ban_file};
+use b3313_server::config::Keeping;
 use b3313_server::key_file::{self, beside, load_or_create};
 use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
@@ -33,6 +34,29 @@ fn progress_folder(key_file: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .to_owned()
+}
+
+/// What the server's owner is told of what becomes of the progress players get together,
+/// kept in `folder` if it is kept: as the server starts, and by `--check`.
+pub fn progress_said(keeping: Keeping, folder: &Path) -> String {
+    match keeping {
+        Keeping::Forget => "What each version's players get together is added to their own \
+                            saves, and forgotten by the server when it stops (progress = forget)."
+            .to_owned(),
+        Keeping::Keep => format!(
+            "What each version's players get together is added to their own saves, and kept in \
+             {}, a file for each version, to give to whoever joins (progress = keep); `reset` \
+             empties it.",
+            folder.display()
+        ),
+        Keeping::Own => format!(
+            "The saves played here are this server's own, kept in {}, a file for each version \
+             (progress = own): players' games are started with them, their own saves are not \
+             touched, and their programs must be newer than version 0.4.10. `reset` starts \
+             everyone from nothing.",
+            folder.display()
+        ),
+    }
 }
 
 /// The settings read, with what they name opened.
@@ -127,20 +151,9 @@ impl Source {
              {host}.\nBans are {bans}.\nIts key is {key}.",
             config.standalone.listen, config.max_players
         );
-        let progress = if config.keep_progress {
-            let folder = progress_folder(&key_file);
-            let folder = std::path::absolute(&folder).unwrap_or(folder);
-            format!(
-                "kept in {}, a file for each version of the game",
-                folder.display()
-            )
-        } else {
-            "kept until the server stops (keep_progress is no)".to_owned()
-        };
-        let _ = write!(
-            text,
-            "\nWhat each version's players got together is {progress}."
-        );
+        let folder = progress_folder(&key_file);
+        let folder = std::path::absolute(&folder).unwrap_or(folder);
+        let _ = write!(text, "\n{}", progress_said(config.progress, &folder));
         if let Some(log) = &config.standalone.log_file {
             let _ = write!(text, "\nIts log is added to {}.", log.display());
         }

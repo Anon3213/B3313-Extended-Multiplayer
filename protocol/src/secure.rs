@@ -224,7 +224,7 @@ impl ServerKey {
     /// curve's arithmetic stays `snow`'s.
     fn from_private(private: [u8; KEY_SIZE]) -> Result<Self, SecureError> {
         let psk = [0; 32];
-        let (initiator, hello) = Initiator::start(&psk)?;
+        let (initiator, hello) = Initiator::start(&psk, &[])?;
         let mut state = builder(&psk)?
             .local_private_key(&private)?
             .build_responder()?;
@@ -264,14 +264,17 @@ impl ServerKey {
 pub struct Initiator(HandshakeState);
 
 impl Initiator {
-    /// Starts a handshake, returning the first message to send.
+    /// Starts a handshake, returning the first message to send, which carries `payload`
+    /// under the password's key: what the client says of the save its game plays
+    /// (`joining::Claim`), or nothing.
     ///
     /// # Errors
-    /// Fails if Noise cannot set up, which only a broken build would cause.
-    pub fn start(key: &Key) -> Result<(Self, Vec<u8>), SecureError> {
+    /// Fails if Noise cannot set up, which only a broken build would cause, or the payload is
+    /// too large for one message.
+    pub fn start(key: &Key, payload: &[u8]) -> Result<(Self, Vec<u8>), SecureError> {
         let mut state = builder(key)?.build_initiator()?;
         let mut message = vec![0; HANDSHAKE_BUFFER];
-        let length = state.write_message(&[], &mut message)?;
+        let length = state.write_message(payload, &mut message)?;
         message.truncate(length);
         Ok((Self(state), message))
     }
@@ -302,17 +305,24 @@ impl Initiator {
 pub struct Responder(HandshakeState);
 
 impl Responder {
-    /// Reads a client's first handshake message, as the server whose key is `server`.
+    /// Reads a client's first handshake message, as the server whose key is `server`, and
+    /// returns what the message carried with it: nothing, from a client of before any said
+    /// anything there.
     ///
     /// # Errors
     /// Fails if the message is malformed or was made with another key, as with a wrong password.
-    pub fn accept(key: &Key, server: &ServerKey, message: &[u8]) -> Result<Self, SecureError> {
+    pub fn accept(
+        key: &Key,
+        server: &ServerKey,
+        message: &[u8],
+    ) -> Result<(Self, Vec<u8>), SecureError> {
         let mut state = builder(key)?
             .local_private_key(&server.private)?
             .build_responder()?;
         let mut payload = vec![0; HANDSHAKE_BUFFER];
-        state.read_message(message, &mut payload)?;
-        Ok(Self(state))
+        let length = state.read_message(message, &mut payload)?;
+        payload.truncate(length);
+        Ok((Self(state), payload))
     }
 
     /// Completes the handshake, returning the channel and the reply carrying `payload`.
@@ -436,18 +446,43 @@ mod tests {
 
     /// A handshake between two keys, as a client and server with these passwords would run it.
     fn connect(client: &Key, server: &Key) -> Result<(Channel, Channel, Vec<u8>), SecureError> {
-        let (initiator, hello) = Initiator::start(client)?;
-        let responder = Responder::accept(server, &ServerKey::generate()?, &hello)?;
+        let (initiator, hello) = Initiator::start(client, &[])?;
+        let (responder, _) = Responder::accept(server, &ServerKey::generate()?, &hello)?;
         let (server_channel, reply) = responder.finish(b"welcome")?;
         let (client_channel, payload, _) = initiator.finish(&reply)?;
         Ok((client_channel, server_channel, payload))
     }
 
+    #[test]
+    fn the_first_message_carries_what_the_client_says_and_nothing_from_one_of_before()
+    -> Result<(), SecureError> {
+        let key = derive_key("hunter2", &SALT)?;
+        let server = ServerKey::generate()?;
+        // A client of before any said anything there, and one that does.
+        for said in [&b""[..], b"\x03\x00\x00\x00\x00\x00\x00\x00\x07"] {
+            let (initiator, hello) = Initiator::start(&key, said)?;
+            let (responder, heard) = Responder::accept(&key, &server, &hello)?;
+            assert_eq!(heard, said);
+            // The handshake goes on as it did.
+            let (_, reply) = responder.finish(b"welcome")?;
+            let (_, payload, met) = initiator.finish(&reply)?;
+            assert_eq!(
+                (payload.as_slice(), met),
+                (&b"welcome"[..], server.public())
+            );
+        }
+        // Under the password's key: with another, it is not read at all.
+        let wrong = derive_key("hunter3", &SALT)?;
+        let (_, hello) = Initiator::start(&wrong, b"\x01")?;
+        assert!(Responder::accept(&key, &server, &hello).is_err());
+        Ok(())
+    }
+
     /// The key a client meets at a server that has `server`, both with one password.
     fn key_met(server: &ServerKey) -> Result<PublicKey, SecureError> {
         let key = derive_key("hunter2", &SALT)?;
-        let (initiator, hello) = Initiator::start(&key)?;
-        let (_, reply) = Responder::accept(&key, server, &hello)?.finish(b"")?;
+        let (initiator, hello) = Initiator::start(&key, &[])?;
+        let (_, reply) = Responder::accept(&key, server, &hello)?.0.finish(b"")?;
         let (_, _, met) = initiator.finish(&reply)?;
         Ok(met)
     }
@@ -527,7 +562,7 @@ mod tests {
     fn a_wrong_password_is_caught_by_the_first_message() -> Result<(), SecureError> {
         let right = derive_key("hunter2", &SALT)?;
         let wrong = derive_key("hunter3", &SALT)?;
-        let (_, hello) = Initiator::start(&wrong)?;
+        let (_, hello) = Initiator::start(&wrong, &[])?;
         assert!(Responder::accept(&right, &ServerKey::generate()?, &hello).is_err());
         // The salt matters as much as the password.
         assert_ne!(derive_key("hunter2", &[8; 16])?, right);

@@ -8,11 +8,11 @@ use crate::ram::ProcessMemory;
 use b3313_protocol::metrics::{LinkMeter, LinkReport};
 use b3313_protocol::secure::{Channel, Initiator, PublicKey, Salt, derive_key};
 use b3313_protocol::{
-    Ack, ChatLine, Coin, DecodeError, Hit, HitKind, Hurt, Inbox, Interaction, MAX_COIN_VALUE,
-    MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET, MAX_INTERACTIONS_PER_PACKET,
-    Message, Name, ObjectState, Outbox, Outfit, PROTOCOL_VERSION, Packet, PlayerId, PlayerState,
-    PlayerUpdate, Progress, RejectReason, RemoveReason, RosterEntry, Stream, Whereabouts,
-    WorldInputs, game, is_oversized_datagram,
+    Ack, ChatLine, Claim, Coin, DecodeError, Hit, HitKind, Hurt, Inbox, Interaction,
+    MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET,
+    MAX_INTERACTIONS_PER_PACKET, Message, Name, ObjectState, Outbox, Outfit, PROTOCOL_VERSION,
+    Packet, PlayerId, PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason, RosterEntry,
+    Stream, Terms, Whereabouts, WorldInputs, game, is_oversized_datagram,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -320,6 +320,74 @@ fn wrong_game(session: u8, own: u8) -> String {
     )
 }
 
+/// Why a join was refused by the server: its session wants another save played than the game
+/// has (`b3313_protocol::joining`). The server keeps the save its players play and the game
+/// was not started with it as it now is, as after its owner emptied it; or the game was
+/// started with a server's save and the session's players play their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OtherSave;
+
+impl fmt::Display for OtherSave {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "the game was not started with the save this server's session plays, which may \
+             have been emptied or changed by its owner since; join again, and the game is \
+             started with the right one",
+        )
+    }
+}
+
+impl std::error::Error for OtherSave {}
+
+/// Whether `error` is the server refusing the save the game plays.
+#[must_use]
+pub fn is_other_save(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<OtherSave>)
+}
+
+/// What a bridge joins with: the version of its game, and what it says of the save the game
+/// plays. A game's number alone is a bridge whose game plays the player's own save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Playing {
+    /// The version of B3313 the game is, as `b3313_protocol::game` numbers them, or 0 if it
+    /// is not known.
+    pub game: u8,
+    pub claim: Claim,
+}
+
+impl From<u8> for Playing {
+    fn from(game: u8) -> Self {
+        Self {
+            game,
+            claim: Claim::OwnSave,
+        }
+    }
+}
+
+/// A handshake carried through: the socket it was made on, the channel it made, what the
+/// server's reply carried, and the server's key, which the reply proved.
+struct Shaken {
+    socket: UdpSocket,
+    channel: Channel,
+    payload: Vec<u8>,
+    met: PublicKey,
+}
+
+/// Why the server's reply did not let a player of `game` in, as the join's error.
+fn refusal(reason: RejectReason, game: u8) -> io::Error {
+    match reason {
+        RejectReason::Full => io::Error::other("the session is full"),
+        RejectReason::WrongGame(session) => io::Error::other(wrong_game(session, game)),
+        RejectReason::OtherSave => io::Error::other(OtherSave),
+        // Said outside the handshake, never in its reply.
+        RejectReason::WrongVersion | RejectReason::WrongPassword => {
+            io::Error::other("the server's answer made no sense")
+        }
+    }
+}
+
 fn is_quiet(error: &io::Error) -> bool {
     // An earlier send to a closed port is reported on the next receive or send: as
     // `ConnectionReset` on Windows, and as `ConnectionRefused` on Linux, whose connected UDP
@@ -373,15 +441,88 @@ impl Connection {
     /// is known to every player, so only the key says that this is the server meant.
     ///
     /// # Errors
-    /// As `join_within`; one given up for `go_on` is `io::ErrorKind::Interrupted`, and a
-    /// server with another key than the one given is told by `wrong_server`.
+    /// As `join_within`; one given up for `go_on` is `io::ErrorKind::Interrupted`, a server
+    /// with another key than the one given is told by `wrong_server`, and one that wants
+    /// another save played than the game has by `is_other_save`.
     pub fn join_unless(
+        (server, key): (SocketAddr, Option<PublicKey>),
+        password: &str,
+        playing: impl Into<Playing>,
+        limit: Duration,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Self> {
+        let playing = playing.into();
+        let shaken = Self::shake_hands(server, password, playing, limit, go_on)?;
+        match Packet::decode(&shaken.payload) {
+            Ok(Packet::Welcome { player }) => {
+                let met = shaken.met;
+                let mut joined = Self::joined(shaken.socket, player, shaken.channel, met)?;
+                match key {
+                    Some(expected) if expected != met => {
+                        // It has this player down as joined: free the place.
+                        joined.leave();
+                        let wrong = WrongServer { expected, met };
+                        Err(io::Error::new(io::ErrorKind::InvalidData, wrong))
+                    }
+                    _ => Ok(joined),
+                }
+            }
+            Ok(Packet::Rejected(reason)) => Err(refusal(reason, playing.game)),
+            _ => Err(io::Error::other("the server's answer made no sense")),
+        }
+    }
+
+    /// Asks the server what its session of `game` asks of whoever joins (`Terms`), without
+    /// joining: before the game is started, as a server may want it started with a save of
+    /// the server's own. The server is given as to `join_unless`, and the asking given up
+    /// as a join is.
+    ///
+    /// A server of before any could be asked takes the asking for a join, and lets the asker
+    /// in: left at once, that is the answer that it asks nothing, as none of those do.
+    ///
+    /// # Errors
+    /// As `join_unless`: what would keep the player from joining keeps them from asking.
+    pub fn ask(
         (server, key): (SocketAddr, Option<PublicKey>),
         password: &str,
         game: u8,
         limit: Duration,
         go_on: &mut dyn FnMut() -> bool,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Terms> {
+        let asking = Playing {
+            game,
+            claim: Claim::Ask,
+        };
+        let shaken = Self::shake_hands(server, password, asking, limit, go_on)?;
+        let met = shaken.met;
+        let terms = match Packet::decode(&shaken.payload) {
+            Ok(Packet::Terms(terms)) => terms,
+            Ok(Packet::Welcome { player }) => {
+                Self::joined(shaken.socket, player, shaken.channel, met)?.leave();
+                Terms::default()
+            }
+            Ok(Packet::Rejected(reason)) => return Err(refusal(reason, game)),
+            _ => return Err(io::Error::other("the server's answer made no sense")),
+        };
+        match key {
+            Some(expected) if expected != met => {
+                let wrong = WrongServer { expected, met };
+                Err(io::Error::new(io::ErrorKind::InvalidData, wrong))
+            }
+            _ => Ok(terms),
+        }
+    }
+
+    /// Carries the handshake through with the server at `server`, saying what `playing`
+    /// has to say, and returns what came of it for `join_unless` or `ask` to read.
+    fn shake_hands(
+        server: SocketAddr,
+        password: &str,
+        playing: Playing,
+        limit: Duration,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Shaken> {
+        let Playing { game, claim } = playing;
         let local: SocketAddr = if server.is_ipv4() {
             (Ipv4Addr::UNSPECIFIED, 0).into()
         } else {
@@ -436,7 +577,7 @@ impl Connection {
                         // Argon2 runs here, once: tens of milliseconds by design.
                         let key = derive_key(password, &salt).map_err(io::Error::other)?;
                         let (initiator, message) =
-                            Initiator::start(&key).map_err(io::Error::other)?;
+                            Initiator::start(&key, &claim.encode()).map_err(io::Error::other)?;
                         handshake = Some((salt, initiator, message));
                     }
                 }
@@ -447,27 +588,12 @@ impl Connection {
                     let (channel, payload, met) = initiator.finish(&reply).map_err(|_| {
                         io::Error::other("the server's handshake did not check out")
                     })?;
-                    return match Packet::decode(&payload) {
-                        Ok(Packet::Welcome { player }) => {
-                            let mut joined = Self::joined(socket, player, channel, met)?;
-                            match key {
-                                Some(expected) if expected != met => {
-                                    // It has this player down as joined: free the place.
-                                    joined.leave();
-                                    let wrong = WrongServer { expected, met };
-                                    Err(io::Error::new(io::ErrorKind::InvalidData, wrong))
-                                }
-                                _ => Ok(joined),
-                            }
-                        }
-                        Ok(Packet::Rejected(RejectReason::Full)) => {
-                            Err(io::Error::other("the session is full"))
-                        }
-                        Ok(Packet::Rejected(RejectReason::WrongGame(session))) => {
-                            Err(io::Error::other(wrong_game(session, game)))
-                        }
-                        _ => Err(io::Error::other("the server's answer made no sense")),
-                    };
+                    return Ok(Shaken {
+                        socket,
+                        channel,
+                        payload,
+                        met,
+                    });
                 }
                 Ok(Packet::Rejected(RejectReason::WrongPassword)) => {
                     return Err(io::Error::new(

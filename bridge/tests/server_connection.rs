@@ -1,13 +1,14 @@
 //! The bridge's connection code against a real server on a loopback socket.
 
-use b3313_bridge::client::{Connection, wrong_server};
+use b3313_bridge::client::{Connection, Playing, is_other_save, wrong_server};
 use b3313_bridge::mailbox::RingCoin;
 use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{
-    ChatLine, HitKind, Message, Name, Outfit, PLAYER_STATE_SIZE, PlayerId, PlayerUpdate,
-    RemoveReason,
+    ChatLine, Claim, HitKind, Message, Name, Outfit, PLAYER_STATE_SIZE, PlayerId, PlayerUpdate,
+    RemoveReason, Terms,
 };
+use b3313_server::config::Keeping;
 use b3313_server::{Command, Config, Order, StopOnDrop, serve, serve_with_console};
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
@@ -296,6 +297,14 @@ fn a_hit_sent_over_and_over_reaches_its_target_once() -> io::Result<()> {
 fn with_console_server(
     test: impl FnOnce(std::net::SocketAddr, &mpsc::Sender<Order>) -> io::Result<()>,
 ) -> io::Result<()> {
+    with_configured_console_server(Config::default(), test)
+}
+
+/// As `with_console_server`, with the server's settings given.
+fn with_configured_console_server(
+    config: Config,
+    test: impl FnOnce(std::net::SocketAddr, &mpsc::Sender<Order>) -> io::Result<()>,
+) -> io::Result<()> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     let server = socket.local_addr()?;
     let stop = AtomicBool::new(false);
@@ -303,7 +312,6 @@ fn with_console_server(
     thread::scope(|scope| {
         let (socket, stop) = (&socket, &stop);
         // The command receiver moves to the server's thread; only the sender stays here.
-        let config = Config::default();
         let serving =
             scope.spawn(move || serve_with_console(socket, config, stop, &received, |_| {}));
         let stopping = StopOnDrop(stop);
@@ -612,6 +620,126 @@ fn a_bridge_with_nothing_to_send_stays_in_the_session() -> io::Result<()> {
         // menu has no Mario.
         assert_eq!(shown, Some(0));
         assert!(idle.is_server_alive(Instant::now()));
+        Ok(())
+    })
+}
+
+/// A server that keeps the save its players play, in a folder of the test's own, which is
+/// removed once `test` has run.
+fn with_server_that_owns_its_save(
+    name: &str,
+    test: impl FnOnce(std::net::SocketAddr, &mpsc::Sender<Order>) -> io::Result<()>,
+) -> io::Result<()> {
+    let folder = std::env::temp_dir().join(format!("b3313-own-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let config = Config {
+        progress: Keeping::Own,
+        progress_folder: Some(folder.clone()),
+        ..Config::default()
+    };
+    let outcome = with_configured_console_server(config, test);
+    let _ = std::fs::remove_dir_all(&folder);
+    outcome
+}
+
+/// Asks the server what its session of `game` asks of whoever joins.
+fn ask(server: std::net::SocketAddr, game: u8) -> io::Result<Terms> {
+    Connection::ask(
+        (server, None),
+        "",
+        game,
+        Duration::from_secs(5),
+        &mut || true,
+    )
+}
+
+/// Joins the server's session of `game`, saying `claim` of the save the game plays.
+fn join_saying(server: std::net::SocketAddr, game: u8, claim: Claim) -> io::Result<Connection> {
+    let playing = Playing { game, claim };
+    let limit = Duration::from_secs(5);
+    Connection::join_unless((server, None), "", playing, limit, &mut || true)
+}
+
+/// The number of the first to join a session.
+fn first_player() -> io::Result<PlayerId> {
+    PlayerId::new(0).ok_or_else(|| io::Error::other("0 is a player's number"))
+}
+
+#[test]
+fn a_bridge_that_asks_is_told_what_save_to_start_its_game_with_and_holds_no_place() -> io::Result<()>
+{
+    // Where players play their own saves, nothing is asked of them, and the asker is not in.
+    with_server(|server| {
+        assert_eq!(ask(server, 2)?, Terms::default());
+        let first = Connection::join(server, "", 2)?;
+        assert_eq!(first.player(), first_player()?);
+        Ok(())
+    })?;
+    with_server_that_owns_its_save("ask", |server, _| {
+        let terms = ask(server, 2)?;
+        assert!(terms.save.is_some(), "the save is the server's");
+        assert_eq!(ask(server, 2)?, terms, "the same to whoever asks");
+        assert_ne!(ask(server, 3)?, terms, "each version has a save of its own");
+        // A version the server does not know has no save kept for it.
+        assert_eq!(ask(server, 200)?, Terms::default());
+        let first = join_saying(server, 2, Claim::of(terms))?;
+        assert_eq!(first.player(), first_player()?);
+        Ok(())
+    })
+}
+
+#[test]
+fn only_a_game_started_with_the_servers_save_plays_where_the_save_is_the_servers() -> io::Result<()>
+{
+    with_server_that_owns_its_save("join", |server, commands| {
+        let terms = ask(server, 2)?;
+        let _playing = join_saying(server, 2, Claim::of(terms))?;
+
+        // A game that plays its player's own save is told why not, in words for the player.
+        let Err(refused) = Connection::join(server, "", 2) else {
+            return Err(io::Error::other("joined with the player's own save"));
+        };
+        assert!(is_other_save(&refused), "{refused}");
+        assert!(refused.to_string().contains("join again"), "{refused}");
+
+        // The save emptied, it is another: a game started with the old one is not let back
+        // in with what it holds, and one that asks anew is.
+        commands
+            .send(Order::of_game(2, Command::Reset))
+            .map_err(io::Error::other)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut emptied = terms;
+        while emptied == terms && Instant::now() < deadline {
+            emptied = ask(server, 2)?;
+        }
+        assert!(emptied.save.is_some() && emptied != terms, "{emptied:?}");
+        let stale = join_saying(server, 2, Claim::of(terms));
+        assert!(stale.is_err_and(|error| is_other_save(&error)));
+        join_saying(server, 2, Claim::of(emptied)).map(|_| ())
+    })
+}
+
+#[test]
+fn a_program_of_before_is_told_to_update_by_a_server_that_owns_its_save_and_joins_any_other()
+-> io::Result<()> {
+    // A program of before says nothing of the save its game plays.
+    with_server_that_owns_its_save("outdated", |server, _| {
+        let Err(refused) = join_saying(server, 2, Claim::Legacy) else {
+            return Err(io::Error::other("joined with a program too old"));
+        };
+        let told = refused.to_string();
+        assert!(
+            told.contains("newer version") && told.contains("update"),
+            "{told}"
+        );
+        Ok(())
+    })?;
+    with_server(|server| join_saying(server, 2, Claim::Legacy).map(|_| ()))?;
+    // And a game started with some server's save is kept out of a session whose players
+    // play their own, where what it got would never reach its player's save.
+    with_server(|server| {
+        let lost = join_saying(server, 2, Claim::ServerSave(7));
+        assert!(lost.is_err_and(|error| is_other_save(&error)));
         Ok(())
     })
 }

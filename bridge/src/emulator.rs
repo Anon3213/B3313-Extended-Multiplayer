@@ -327,6 +327,80 @@ fn typing_change(hotkeys: &[(&str, &str)]) -> Option<Change> {
     })
 }
 
+/// What is said of the save a game is started with on a server that keeps the save its
+/// players play: what, and why. The settings that do it name a folder, and are made only for
+/// such a game (`save_change`).
+const SERVER_SAVE: (&str, &str) = (
+    "On a server that keeps the save its players play, the game is started with a save of that \
+     server's, kept in a folder of the panel's and begun empty, and the game is closed when \
+     you leave the session.",
+    "Your own save is then never opened: nothing the server's players got is added to it, and \
+     nothing is taken from it. The server fills its save in as you join, and what you get \
+     there is the server's to keep, so there is nothing to play on with once you have left.",
+);
+
+/// The change that has a game keep its save in `folder`, in place of the player's own, or
+/// that says so of no game in particular, with no settings.
+fn save_change(folder: Option<&Path>) -> Change {
+    let (what, why) = SERVER_SAVE;
+    let settings = folder.map_or_else(Vec::new, |folder| {
+        // Straight into the folder, under the ROM's name, as `clear_saves` looks for it:
+        // not beside the ROM, nor in a folder of the core's or the content's name.
+        let lines = [
+            ("savefile_directory", folder.display().to_string()),
+            ("savefiles_in_content_dir", "false".to_owned()),
+            ("sort_savefiles_enable", "false".to_owned()),
+            ("sort_savefiles_by_content_enable", "false".to_owned()),
+        ];
+        lines.map(|(name, value)| (name.to_owned(), value)).into()
+    });
+    Change {
+        what: what.to_owned(),
+        why,
+        settings,
+    }
+}
+
+/// The folder a game of `rom` started now keeps its save in, if it is started for a server
+/// that keeps the save its players play: the panel's, with the saves of any game of this ROM
+/// before removed from it. None for a game that plays the player's own save, where the
+/// emulator keeps it.
+fn begin_save(rom: &Path, server_save: bool) -> io::Result<Option<PathBuf>> {
+    if !server_save {
+        return Ok(None);
+    }
+    let folder = server_saves(rom);
+    clear_saves(&folder, rom)?;
+    Ok(Some(folder))
+}
+
+/// Where the panel keeps the saves of games started for servers that keep their own: one
+/// folder for all, as each such save is begun empty every time (`clear_saves`).
+#[must_use]
+pub fn server_saves(rom: &Path) -> PathBuf {
+    panel_file(rom, "server-save")
+}
+
+/// Removes the saves of `rom` from `folder`, which is made if it is not there, so that a
+/// game started with it begins with an empty save. A server that keeps the save its players
+/// play gives a game all there is of it as the game joins; anything left here from a game
+/// before, of this server as it was or of another, would be played as if it were the
+/// server's. Only files named after the ROM, as the emulator names a game's saves, are
+/// touched.
+fn clear_saves(folder: &Path, rom: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let Some(game) = rom.file_stem() else {
+        return Ok(());
+    };
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.file_stem() == Some(game) && path.is_file() {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
 /// `fixed` as the changes they are.
 fn fixed_changes(fixed: &'static [FixedChange]) -> impl Iterator<Item = Change> {
     fixed.iter().map(|&(what, why, lines)| Change {
@@ -505,8 +579,16 @@ impl Install {
     /// # Errors
     /// Fails if the player's settings cannot be read.
     pub fn changes(&self, typing: bool) -> io::Result<Vec<Change>> {
+        self.changes_with(typing, None)
+    }
+
+    /// What starting a game changes, the game keeping its save in `save` if a folder is
+    /// given, in place of the player's own. With none, what is done about a server's save is
+    /// still said, as the player is shown these before any server is asked.
+    fn changes_with(&self, typing: bool, save: Option<&Path>) -> io::Result<Vec<Change>> {
         let mut changes = changes_to(&self.read_settings()?, typing);
         changes.extend(window_change());
+        changes.push(save_change(save));
         Ok(changes)
     }
 
@@ -520,20 +602,27 @@ impl Install {
     /// panel closes, as one started from Parallel Launcher is. `typing` says the player will
     /// type the chat in the game, so the emulator's hotkeys on typing keys are turned off.
     ///
+    /// With `server_save`, the game is started for a server that keeps the save its players
+    /// play: with a save in the panel's own folder, begun empty, in place of the player's.
+    ///
     /// # Errors
     /// Fails if the player's settings cannot be read, the settings laid over them cannot be
-    /// written, or `RetroArch` cannot be started.
-    pub fn start(&self, rom: &Path, typing: bool) -> io::Result<u32> {
-        self.launch(rom, &self.changes(typing)?, "game.retroarch.cfg")
+    /// written, the saves of a game before cannot be removed, or `RetroArch` cannot be
+    /// started.
+    pub fn start(&self, rom: &Path, typing: bool, server_save: bool) -> io::Result<u32> {
+        let save = self::begin_save(rom, server_save)?;
+        let changes = self.changes_with(typing, save.as_deref())?;
+        self.launch(rom, &changes, "game.retroarch.cfg")
     }
 
     /// Starts `rom` as a bot's game (`bot_changes_to`) and returns the emulator's process ID.
     /// Each bot's game has a ROM of its own, and its settings a file named after it, as
-    /// several start at once.
+    /// several start at once. `server_save` is as for `start`: a bot's save is its ROM's too.
     ///
     /// # Errors
     /// As `start`.
-    pub fn start_bot(&self, rom: &Path) -> io::Result<u32> {
+    pub fn start_bot(&self, rom: &Path, server_save: bool) -> io::Result<u32> {
+        let save = self::begin_save(rom, server_save)?;
         let settings = self.read_settings()?;
         let name = rom.file_stem().unwrap_or_default().to_string_lossy();
         // The player's core options, which a game reads from beside the emulator's settings
@@ -551,6 +640,7 @@ impl Install {
         write_creating_folder(&core_options, &bot_core_options(&theirs))?;
         let mut changes = bot_changes_to(&settings);
         changes.push(bot_picture_change(&core_options));
+        changes.extend(save.as_deref().map(|folder| save_change(Some(folder))));
         self.launch(rom, &changes, &format!("{name}.retroarch.cfg"))
     }
 
@@ -911,6 +1001,54 @@ mod tests {
             super::core_options_named("core_options_path = \"D:\\o.cfg\"\n"),
             Some("D:\\o.cfg")
         );
+    }
+
+    #[test]
+    fn a_game_for_a_servers_save_keeps_it_in_the_panels_folder_and_any_other_where_it_was() {
+        // What is said of it is said whichever game it is, as the player reads the changes
+        // before a server is asked; only a game for a server's save is given the settings.
+        let said = super::save_change(None);
+        assert!(!said.what.is_empty() && !said.why.is_empty());
+        assert_eq!(overrides(std::slice::from_ref(&said)), "");
+
+        let kept = super::save_change(Some(Path::new(r"C:\panel\server-save")));
+        assert_eq!((&kept.what, kept.why), (&said.what, said.why));
+        let written = overrides(&[kept]);
+        for needed in [
+            "savefile_directory = \"C:\\panel\\server-save\"",
+            // Straight into that folder, wherever the player's own settings sort saves.
+            "savefiles_in_content_dir = \"false\"",
+            "sort_savefiles_enable = \"false\"",
+            "sort_savefiles_by_content_enable = \"false\"",
+        ] {
+            assert!(written.contains(needed), "{needed} is missing");
+        }
+    }
+
+    #[test]
+    fn a_game_for_a_servers_save_begins_with_none_of_its_own_left_from_before()
+    -> std::io::Result<()> {
+        let work = scratch("server-save");
+        let folder = work.join("made").join("server-save");
+        let rom = Path::new("C:/games/game.z64");
+        // The folder is made, and a game that never ran there has nothing to remove.
+        super::clear_saves(&folder, rom)?;
+        assert!(folder.is_dir());
+
+        for name in ["game.srm", "game.eep", "bot game.srm", "notes.txt"] {
+            std::fs::write(folder.join(name), b"from before")?;
+        }
+        std::fs::create_dir_all(folder.join("game"))?;
+        super::clear_saves(&folder, rom)?;
+        let mut left: Vec<String> = std::fs::read_dir(&folder)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        left.sort();
+        let _ = std::fs::remove_dir_all(&work);
+        // Its own saves are gone; another game's, as a bot's beside it, and anything that is
+        // no save of this ROM's are left.
+        assert_eq!(left, ["bot game.srm", "game", "notes.txt"]);
+        Ok(())
     }
 
     /// A sample of an emulator's settings with the hotkeys it is to name, kept as files so

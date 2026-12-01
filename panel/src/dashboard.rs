@@ -343,8 +343,9 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::Status(_)
         | Event::Bans(_)
         | Event::CommandFailed(_)
-        // Whoever was refused for their game never became a player.
+        // Whoever was refused for their game, or the save it plays, never became a player.
         | Event::WrongGame { .. }
+        | Event::SaveNotPlayed { .. }
         | Event::Ended
         | Event::ProgressKept(_)
         | Event::ProgressNotKept(_)
@@ -478,6 +479,7 @@ impl Dashboard {
             | Event::Status(_)
             | Event::Bans(_)
             | Event::WrongGame { .. }
+            | Event::SaveNotPlayed { .. }
             | Event::ProgressKept(_)
             | Event::ProgressNotKept(_)
             | Event::ProgressReset => {}

@@ -93,11 +93,17 @@ pub const SETTINGS: [Setting; 14] = [
                folder when\nthe panel or `b3313-bridge host` runs the server.",
     },
     Setting {
-        key: "keep_progress",
-        help: "yes keeps what each game's players got together (stars, keys, switches and \
-               doors) in a file beside\nthe server's key, one a game, so it is still shared \
-               after the server stops and starts again; `reset`\nat the server's console \
-               empties it. no keeps it only until the server stops.",
+        key: "progress",
+        help: "What becomes of what each version's players get together (stars, keys, switches \
+               and doors).\nforget: it is added to each player's own save, and the server \
+               forgets it when it stops.\nkeep: the same, and the server keeps it in a file \
+               beside its key, one a version, so it is still\ngiven to whoever joins after \
+               the server stops and starts again.\nown: the server's save is the one played \
+               here. Each player's game is started with a save of the\nserver's that begins \
+               empty, and closed when they leave; their own save is never touched. It \
+               needs\nplayers' programs newer than version 0.4.10.\n`reset` at the server's \
+               console empties what keep or own has kept; under own, everyone then starts\n\
+               from nothing.",
     },
 ];
 
@@ -186,6 +192,43 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+/// What a server does with what each game's players get together: the setting `progress`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Keeping {
+    /// It is added to each player's own save, and forgotten when the server stops.
+    #[default]
+    Forget,
+    /// The same, and the server keeps it in a file, to give to whoever joins after it has
+    /// stopped and started again.
+    Keep,
+    /// The server's save is the one played: each player's game is started with a save of
+    /// the server's, never their own, and what the server keeps is all there is of it.
+    Own,
+}
+
+impl Keeping {
+    /// Every choice, in the order a settings file explains them.
+    pub const ALL: [Self; 3] = [Self::Forget, Self::Keep, Self::Own];
+
+    /// The word a settings file has for it.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Forget => "forget",
+            Self::Keep => "keep",
+            Self::Own => "own",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, String> {
+        let known = Self::ALL.into_iter();
+        let mut named = known.filter(|keeping| keeping.word().eq_ignore_ascii_case(value));
+        named
+            .next()
+            .ok_or_else(|| format!("progress is forget, keep or own, not {value}"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// Players admitted at once, up to the protocol's `MAX_PLAYERS`.
@@ -227,11 +270,11 @@ pub struct Config {
     /// (`key_file::load_or_create`). None has the server make one up that lasts until it
     /// stops, which suits tests: players' bridges would not join it again once restarted.
     pub key: Option<ServerKey>,
-    /// Whether each game's session progress is kept in a file, to be shared again after the
-    /// server stops and starts.
-    pub keep_progress: bool,
-    /// The folder those files are kept in, named by the program that runs the server, which
-    /// puts them beside its key. None keeps none, whatever `keep_progress` says.
+    /// What becomes of what each game's players get together.
+    pub progress: Keeping,
+    /// The folder each game's kept save is in, named by the program that runs the server,
+    /// which puts them beside its key. None keeps none, whatever `progress` says: the server
+    /// then forgets, and owns no save.
     pub progress_folder: Option<PathBuf>,
     /// What only `b3313-server` reads.
     pub standalone: Standalone,
@@ -264,7 +307,7 @@ impl Default for Config {
             bans: Vec::new(),
             key_file: None,
             key: None,
-            keep_progress: false,
+            progress: Keeping::Forget,
             progress_folder: None,
             standalone: Standalone::default(),
         }
@@ -387,7 +430,7 @@ impl Config {
                 .key_file
                 .as_ref()
                 .map_or_default(|path| path.display().to_string()),
-            "keep_progress" => yes_no(self.keep_progress).to_owned(),
+            "progress" => self.progress.word().to_owned(),
             "listen" => self.standalone.listen.to_string(),
             "invite_address" => self.standalone.invite_address.clone(),
             "open_port" => yes_no(self.standalone.open_port).to_owned(),
@@ -446,7 +489,7 @@ impl Config {
             "ban_file" => self.ban_file = None,
             "key_file" if !value.is_empty() => self.key_file = Some(PathBuf::from(value)),
             "key_file" => self.key_file = None,
-            "keep_progress" => self.keep_progress = yes_or_no(key, value)?,
+            "progress" => self.progress = Keeping::parse(value)?,
             "listen" => {
                 self.standalone.listen = value.parse().map_err(|_| {
                     format!("listen is an address and port, such as 0.0.0.0:41313, not {value}")
@@ -470,7 +513,7 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Standalone};
+    use super::{Config, Keeping, Standalone};
     use std::time::Duration;
 
     #[test]
@@ -537,7 +580,7 @@ mod tests {
             bans: Vec::new(),
             key_file: Some("my server.key".into()),
             key: None,
-            keep_progress: true,
+            progress: Keeping::Own,
             // Named by whoever runs the server, not by its settings file.
             progress_folder: None,
             standalone: Standalone {
@@ -549,6 +592,24 @@ mod tests {
             },
         };
         assert_eq!(Config::parse(&changed.format()), Ok(changed));
+    }
+
+    #[test]
+    fn what_becomes_of_progress_is_one_of_three_words() {
+        assert_eq!(Config::default().progress, Keeping::Forget);
+        for keeping in Keeping::ALL {
+            let line = format!("progress = {}", keeping.word());
+            let read = Config::parse(&line).map(|config| config.progress);
+            assert_eq!(read, Ok(keeping));
+        }
+        // In any case of its letters, as a person may type it.
+        let read = Config::parse("progress = Own").map(|config| config.progress);
+        assert_eq!(read, Ok(Keeping::Own));
+        let refused = Config::parse("progress = yes").err();
+        assert!(
+            refused.is_some_and(|error| error.message.contains("forget, keep or own")),
+            "a word of the setting it replaced is not taken for one of these"
+        );
     }
 
     #[test]

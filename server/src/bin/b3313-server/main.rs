@@ -235,7 +235,7 @@ fn serve_until_stopped(source: Source) -> Result<(), Box<dyn Error>> {
         listen,
         commands,
     };
-    tell_start(&shared, &loaded.key_file, loaded.config.keep_progress);
+    tell_start(&shared, &loaded.key_file, &loaded.config);
     let mut config = loaded.config;
     ask_router(&shared, config.standalone.open_port);
     signals::listen();
@@ -289,7 +289,7 @@ fn serve_until_stopped(source: Source) -> Result<(), Box<dyn Error>> {
 
 /// What the server's owner is told as it starts: what runs where, who can join, the join code,
 /// and where its key and bans are kept.
-fn tell_start(shared: &Shared, key_file: &std::path::Path, keeps_progress: bool) {
+fn tell_start(shared: &Shared, key_file: &std::path::Path, config: &Config) {
     let reaching = lock(&shared.reaching).describe();
     let settings = shared.source.file.as_ref().map_or_else(
         || "No settings file: every setting has its default.".to_owned(),
@@ -299,13 +299,8 @@ fn tell_start(shared: &Shared, key_file: &std::path::Path, keeps_progress: bool)
         Some(path) => format!("bans are kept in {}", path.display()),
         None => "bans last until it stops (no ban_file)".to_owned(),
     };
-    let progress = if keeps_progress {
-        "What each version's players get together is kept in a file beside the key; `reset` \
-         empties it."
-    } else {
-        "What each version's players get together lasts until the server stops (keep_progress \
-         is no)."
-    };
+    let kept_in = config.progress_folder.clone().unwrap_or_default();
+    let progress = settings::progress_said(config.progress, &kept_in);
     let commands = if std::io::stdin().is_terminal() {
         "Type help for the commands."
     } else {
@@ -315,7 +310,7 @@ fn tell_start(shared: &Shared, key_file: &std::path::Path, keeps_progress: bool)
         "B3313 Extended Multiplayer server {VERSION} (protocol {PROTOCOL_VERSION}), listening \
          on {}.\nEach version of the game has a session of its own here, made when its first \
          player joins.\n{reaching}\n{settings} This server's key is kept in {}: show that file \
-         to nobody. Its {bans}. {progress}\n{commands}",
+         to nobody. Its {bans}.\n{progress}\n{commands}",
         shared.listen,
         key_file.display()
     );
