@@ -13,8 +13,10 @@ workspace = true
 [dependencies]
 argon2 = "0.6.0"
 # Only the pure-Rust primitives of Noise_NXpsk0_25519_ChaChaPoly_BLAKE2s. The default features
-# also pull in `ring`, through `std`, which this project does not need.
-snow = { version = "0.10.0", default-features = false, features = [
+# also pull in `ring`, through `std`, which this project does not need. Not below 0.10.2, the
+# first of 0.10 with the fix for RUSTSEC-2026-0626 (a handshake state left changed by a
+# message it refused).
+snow = { version = "0.10.2", default-features = false, features = [
     "use-chacha20poly1305",
     "use-blake2",
     "use-curve25519",

@@ -36,6 +36,10 @@ can join it.
   joins the server: each version's is its own.
 - `b3313-loadtest --game <number>` has its simulated players say a version, to try a
   server's sessions.
+- The library the encrypted handshake is built on, `snow`, is its newest release, 0.10.3,
+  after a flaw was reported in the one before (RUSTSEC-2026-0626). These programs were not
+  open to it, as they never use a handshake again once it has failed. Programs of before
+  and after join each other all the same.
 
 ## 0.4.10
 
