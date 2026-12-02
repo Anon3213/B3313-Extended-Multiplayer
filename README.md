@@ -216,7 +216,7 @@ and you switch between them by choosing another patch.
 |---|---|---|---|
 | **Player** | Everyone who joins | — | Play and chat |
 | **Moderator** | A player the host appoints | Blue shield | Kick and ban ordinary players |
-| **Host** | The one player in charge of the session | Gold crown | Appoint moderators, remove anyone, pass on the host role, turn warps and bots off or on, end the session |
+| **Host** | The one player in charge of the session | Gold crown | Appoint moderators, remove anyone, pass on the host role, turn warps and bots off or on, start and end games, end the session |
 | **Server owner** | Whoever runs the server | `[Server]` in the chat | Everything, from outside the game |
 
 When you host from the panel and join your own server, you are both the server owner and the
@@ -241,6 +241,8 @@ Type these in the chat, in the game or on the **Play** page:
 | `/host <player>` | Host | Hands the host role to another player |
 | `/forbid warps`, `/allow warps` | Host | Turns off, or allows again, `/warp`, `/goto`, `/follow` and a bot's warps, for everyone in the session |
 | `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
+| `/hide [player] [30s] [5m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, or one chosen at random; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 5 unless given) |
+| `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
 A `<player>` can be a name or a number from `/list`.
@@ -267,6 +269,42 @@ during the session. Each player is told in the chat when they change, and as the
 either is turned off. Each player's own copy of this program obeys them: a program changed to
 ignore them could, so they keep honest players to an agreement, as the rules of any game do,
 and are no lock.
+
+### Hide-and-seek
+
+The host starts a game with `/hide` (the server owner with `hide` at the server's console),
+which needs two players with a Mario in a level. One player seeks and everyone else hides:
+
+- **Hiding.** For the hiding time each seeker's Mario is held still, and the seekers are told
+  how long is left. Seekers see nothing of the hiders meanwhile.
+- **Seeking.** A seeker finds a hider by touching them: their Marios side by side, or one just
+  over the other. No punch is needed, and the server decides it from where it has the two, so
+  nobody can claim a find. A hider found seeks from then on, and the chat tells everyone.
+- **The end.** The seekers win when nobody is left hiding; when time is up, those still hiding
+  win. The chat says who was found by whom, in order, and who lasted. A hider with no Mario in a
+  level, at a menu or with their connection lost, for more than 30 seconds in all while the
+  seekers seek, does not count as lasting.
+
+While a game runs:
+
+- Every seeker wears orange, and nobody else may: a hider whose own color is orange is given
+  another for the game. Everyone wears their own colors again when it ends.
+- A seeker's game shows no hider's name over their Mario, no mark of them on the minimap, and
+  `/track` finds none. A hider sees everyone as usual. A hider can still be seen: their Mario
+  is drawn in a seeker's game whenever the two are in the same area, which is how a seeker who
+  looks finds them. Holding the D-pad's player list there shows a row with no name and that
+  area's numbers for each hider in it.
+- Warps are off for everyone, whatever the host had chosen, and are as the host last chose them
+  once the game ends. A hider cannot `/ping`, which would show the seekers where they are, and
+  no punch lands between a seeker and a hider while the hiders hide.
+- A player who joins seeks. A player whose connection drops and who is back within two minutes
+  keeps their side; one who leaves for good is out, and the game ends if they were the last
+  hider or the last seeker.
+
+The server sends a seeker where a hider is only while the two are in the same area and the
+seekers seek, as their game needs it there to draw the hider; everywhere else it sends a place
+that is nowhere. So a program changed to read that could learn where a hider in its own area
+stands, which no unchanged copy shows, but not where anyone hides elsewhere.
 
 ## Bots
 

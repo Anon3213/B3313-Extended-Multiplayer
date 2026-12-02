@@ -265,6 +265,15 @@ warps`), `warp`, `exit`, `teleport`, `goto` and `follow` are refused with an err
 so, and one under way ends, its `done` carrying `"ok":false`. `go`, `pad`, `press`, `stop` and
 `heal` play the game as a player could, and are a bot's for as long as bots are allowed.
 
+A bot plays [hide-and-seek](README.md#hide-and-seek) as its player's game does, on its
+player's side, and is told the game in the chat like anyone. While a game runs, warps are off.
+On a seeker's game, while the hiders hide, its controller is held still: what Mario was doing
+ends, and `go`, `pad`, `press`, `teleport`, `warp`, `exit`, `goto` and `follow` are refused
+with an error that says so. A seeker's bot is told nothing of a hider that the seeker's own
+screen and minimap would not show: no hider is among `players` or in `moved`, `goto` and
+`follow` find none, and a picture has no name over a hider's Mario, though it shows the Mario
+wherever the game draws it, as the player would see it.
+
 A player's name may be given whole, in any case, or by its start, if only one name starts so;
 an empty one is refused. `done` carries `"ok"`, true if Mario got there, and `"words"`, which
 say what happened: `"At 9-2."`, `"Level 9 has no area 15; it has 0, 1, 2, 3."`. A new `warp`,
@@ -331,7 +340,8 @@ from before it answers every picture as a PNG, so read the answer's `format`.
   `quicksand`, `death plane`, `wind over a pit`, `instant warp` and `warp`; its `height`
   where he is; and its type as the game numbers them. It is null while the game has found
   none.
-- `players` lists the other players in a level, as this game draws them.
+- `players` lists the other players in a level, as this game draws them; on a seeker's game
+  of hide-and-seek, none who hides.
 - `pad_frames_left` is how long the game will still read the controller a `pad` or a `press`
   holds, and `frame` counts the frames the game has run: 30 a second.
 

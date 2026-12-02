@@ -251,8 +251,8 @@ There are two roles in charge of a session, and they're easy to confuse:
 - The **server owner** runs the server and can do everything, from outside the game. They
   don't need to be playing. Their chat messages are marked `[Server]`.
 - The **host** is one of the players, marked with a gold crown. They can appoint moderators,
-  remove players, hand the host role on, turn warps and bots off or on, and end the session,
-  all from the chat.
+  remove players, hand the host role on, turn warps and bots off or on, start and end a game of
+  hide-and-seek, and end the session, all from the chat.
 
 When you host from the panel and join your own server, you are both: you speak as `[Server]`
 in the panel's **Server chat**, and as yourself, wearing the crown, on **Play** and in the
@@ -289,6 +289,22 @@ they hold for everyone who plays with the program as released. A program changed
 could, as a cheat could move Mario anywhere before; the movement checks still flag a jump
 within an area, and a player who breaks the agreement can be kicked or banned.
 
+### Games
+
+A session can play a game of hide-and-seek, which the host starts with `/hide` and ends with
+`/endgame` (the [README](README.md#hide-and-seek) has its rules). You do the same at the
+console with `hide` and `endgame`: `hide Luigi 45s 8m` has Luigi seek first, with 45 seconds
+to hide and 8 minutes to seek; with no player named, one in a level is chosen at random. While
+a game runs, warps are off in that session whatever you or the host chose, and are as last
+chosen once it ends; a `forbid` or `allow` meanwhile is kept for then. What the game says in the
+chat goes to the log too, marked `Game:`, among the **Gameplay** lines.
+
+The server decides who is found, from where it has each player, and sends a seeker where a
+hider is only while the two are in the same area and the seekers seek. A seeker's program
+hides the rest, the names, the minimap's marks and the player list's names, as each player's own
+program obeys the rules: one changed could show a hider in its own area, though never one
+elsewhere.
+
 ### Commands for the server owner
 
 Type these into `b3313-server`'s console, or after a `/` in the panel's **Server chat** (on
@@ -305,6 +321,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
+| `hide [player] [30s] [5m]`, `endgame` | Starts a game of hide-and-seek, or ends the one being played (see [Games](#games)) |
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `reset` | Empties the shared progress, kept or not, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
@@ -323,7 +340,8 @@ To mean one version's session, begin the command with that version's word: `a2ae
   session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A
-  player named by name is found in whichever session they are in.
+  player named by name is found in whichever session they are in. `hide` and `endgame` need
+  the word as a command naming a player by number does.
 - With a word, `end` ends that one session: its players are told, and the next to join that
   version begins it afresh. The server goes on running.
 
