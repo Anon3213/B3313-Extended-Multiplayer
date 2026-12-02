@@ -331,27 +331,45 @@ static void copy_slot_fields(volatile struct MpPlayerSlot *to, volatile struct M
     to->platformOffset[2] = from->platformOffset[2];
 }
 
-// Where `pos` is on `platform`: from the platform's place, turned back by the way it faces, so it
-// holds on a platform that turns. Tilt is left out: it moves a rider little.
-static void to_platform(Vec3s offset, struct Object *platform, Vec3f pos) {
-    f32 dx = pos[0] - platform->oPosX;
-    f32 dz = pos[2] - platform->oPosZ;
-    f32 sine = sins(platform->oFaceAngleYaw);
-    f32 cosine = coss(platform->oFaceAngleYaw);
+// How `platform` is turned, tilt and all, as the game turns its model and its floors
+// (obj_build_transform_from_pos_and_angle), into `turn`, whose place part is not used. Built
+// here, as the platform's own transform may be scaled, or old for one far from Mario.
+static void platform_turn(Mat4 turn, struct Object *platform) {
+    Vec3s angle;
 
-    offset[0] = mp_saturate_s16(dx * cosine - dz * sine);
-    offset[1] = mp_saturate_s16(pos[1] - platform->oPosY);
-    offset[2] = mp_saturate_s16(dz * cosine + dx * sine);
+    angle[0] = platform->oFaceAnglePitch;
+    angle[1] = platform->oFaceAngleYaw;
+    angle[2] = platform->oFaceAngleRoll;
+    mtxf_rotate_zxy_and_translate(turn, &platform->oPosX, angle);
+}
+
+// Where `pos` is on `platform`: from the platform's place, turned back by the way it faces and
+// tilts, so it holds on a platform that turns or tips. The turn is a rotation, whose transpose
+// turns back.
+static void to_platform(Vec3s offset, struct Object *platform, Vec3f pos) {
+    Mat4 turn;
+    Vec3f away;
+    s32 i;
+
+    platform_turn(turn, platform);
+    away[0] = pos[0] - platform->oPosX;
+    away[1] = pos[1] - platform->oPosY;
+    away[2] = pos[2] - platform->oPosZ;
+    for (i = 0; i < 3; i++) {
+        offset[i] = mp_saturate_s16(turn[i][0] * away[0] + turn[i][1] * away[1]
+                                    + turn[i][2] * away[2]);
+    }
 }
 
 // The place `offset` on this game's `platform`: the reverse of to_platform.
 static void from_platform(Vec3f pos, struct Object *platform, Vec3s offset) {
-    f32 sine = sins(platform->oFaceAngleYaw);
-    f32 cosine = coss(platform->oFaceAngleYaw);
+    Mat4 turn;
+    Vec3f on;
 
-    pos[0] = platform->oPosX + offset[0] * cosine + offset[2] * sine;
-    pos[1] = platform->oPosY + offset[1];
-    pos[2] = platform->oPosZ + offset[2] * cosine - offset[0] * sine;
+    platform_turn(turn, platform);
+    vec3s_to_vec3f(on, offset);
+    linear_mtxf_mul_vec3f(turn, pos, on);
+    vec3f_add(pos, &platform->oPosX);
 }
 
 // Returns FALSE, leaving `copy` unchanged, if the bridge was writing the slot.
