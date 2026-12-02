@@ -219,6 +219,13 @@ together and wants to keep what it collects.
 `progress-a2ae.save`, `progress-v102h3.save` and `progress-v102h3ua.save`, one for each
 version.
 
+Beside each save the server keeps `stars-<version>.txt`, the stars players' games have shown
+it, which a [race](#games) is for: each star a player collected, and each star an area placed
+as a player arrived. The server cannot read which stars a save holds from the save itself, so
+this list begins when players of this version first play there. It is kept where the save is,
+and under `forget` only until the server stops. A file the server cannot read is left as it is
+and said in the log, and the list is then kept only until the server stops.
+
 **The server's own save** suits a public server that strangers drop into: a visitor's own
 save is left exactly as it was. With it:
 
@@ -237,7 +244,8 @@ To empty the shared progress:
   every version, or a version's word first for one alone, as `v102h3 reset`.
 
 Emptying ends the session for whoever is in it, and they can join again straight away. It has
-to: a game left in the session would hand the old progress back.
+to: a game left in the session would hand the old progress back. It empties the list of stars
+too.
 
 - Where players play their own saves (`forget` and `keep`), it takes nothing from them:
   players who were there keep what they collected, but it is no longer given to others.
@@ -252,7 +260,7 @@ There are two roles in charge of a session, and they're easy to confuse:
   don't need to be playing. Their chat messages are marked `[Server]`.
 - The **host** is one of the players, marked with a gold crown. They can appoint moderators,
   remove players, hand the host role on, turn warps and bots off or on, start and end a game of
-  hide-and-seek, and end the session, all from the chat.
+  hide-and-seek or a race, and end the session, all from the chat.
 
 When you host from the panel and join your own server, you are both: you speak as `[Server]`
 in the panel's **Server chat**, and as yourself, wearing the crown, on **Play** and in the
@@ -305,6 +313,20 @@ hides the rest, the names, the minimap's marks and the player list's names, as e
 program obeys the rules: one changed could show a hider in its own area, though never one
 elsewhere.
 
+A session can also race to one star, which the host starts with `/race` (the
+[README](README.md#a-race-to-one-star) has its rules), and you with `race` at the console:
+`race 15m` lasts 15 minutes (2 to 30, 10 unless given), and `race new` is for a star seen and
+never collected. The race is for one of the stars in the list kept beside the save (see
+[Shared progress](#shared-progress)); with none of the kind asked for, it says so. The chat,
+and so the log, tells only hints until the race is over, and then where the star was.
+
+A player's program tells the server when their Mario takes a star. It counts, for the race and
+for the list, only if the server has that player's Mario in the star's area, running, and beside
+where the star is; one that does not is logged among the **Flags**. So a program changed to
+claim the star must still get its Mario there, which with warps it ignores is quick once it
+knows the area. It can also list stars that are not there, in the area it is in: a race for
+one would end with nobody winning, and `reset` empties the list.
+
 ### Commands for the server owner
 
 Type these into `b3313-server`'s console, or after a `/` in the panel's **Server chat** (on
@@ -321,9 +343,9 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
-| `hide [player] [30s] [5m]`, `endgame` | Starts a game of hide-and-seek, or ends the one being played (see [Games](#games)) |
+| `hide [player] [30s] [5m]`, `race [10m] [new]`, `endgame` | Starts a game of hide-and-seek or a race to one star, or ends the one being played (see [Games](#games)) |
 | `say <message>` | Sends a message to everyone as `[Server]` |
-| `reset` | Empties the shared progress, kept or not, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
+| `reset` | Empties the shared progress, kept or not, and the list of stars found, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
 | `restart` | Reads the settings file again and restarts the server with them; players' games join again by themselves. The server keeps running as it was if the settings have a mistake |
 | `end` | Ends every session and stops the server (installed as a Linux service, the service starts it afresh) |
@@ -340,8 +362,8 @@ To mean one version's session, begin the command with that version's word: `a2ae
   session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A
-  player named by name is found in whichever session they are in. `hide` and `endgame` need
-  the word as a command naming a player by number does.
+  player named by name is found in whichever session they are in. `hide`, `race` and
+  `endgame` need the word as a command naming a player by number does.
 - With a word, `end` ends that one session: its players are told, and the next to join that
   version begins it afresh. The server goes on running.
 

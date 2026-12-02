@@ -242,6 +242,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/forbid warps`, `/allow warps` | Host | Turns off, or allows again, `/warp`, `/goto`, `/follow` and a bot's warps, for everyone in the session |
 | `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
 | `/hide [player] [30s] [5m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, or one chosen at random; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 5 unless given) |
+| `/race [10m] [new]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected |
 | `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
@@ -305,6 +306,38 @@ The server sends a seeker where a hider is only while the two are in the same ar
 seekers seek, as their game needs it there to draw the hider; everywhere else it sends a place
 that is nowhere. So a program changed to read that could learn where a hider in its own area
 stands, which no unchanged copy shows, but not where anyone hides elsewhere.
+
+### A race to one star
+
+The host starts a race with `/race` (the server owner with `race` at the server's console).
+Everyone races to collect the same star, which the server chooses, and the first to collect it
+wins: the chat says who, and how long it took. When time is up nobody wins, and the chat says
+where the star was. Anyone who joins meanwhile races too, and is told the hints so far.
+
+- **Which star.** The server knows a star only once a player's game has shown it one, since
+  this version: each star a player collects, and each star an area places as a player arrives
+  there. So the stars a save already had before are not known until someone collects them
+  again. By default the race is for a star some player has collected, so whatever leads to it
+  has been opened by someone and is open for everyone, as progress is shared. `/race new` asks
+  for a star seen in an area and never collected, which may be behind a door, a cap or a key
+  nobody has yet. A star a box, a boss or a task gives is never one of those, as it is not
+  there when the area loads. A key the game hands over as it does a star counts as one. If the
+  server knows no such star, `/race` says so: play and collect some first. The star is in an
+  area nobody stands in as the race begins, where there is one.
+- **Hints.** The star is never named outright, and is hinted at the same for everyone in the
+  chat: its level as the race begins, its area at a third of the time, and at two thirds and
+  five sixths how many racers are in its area and how near the nearest is. The minimap shows
+  nothing of it.
+- **Collecting it.** A star collected for the race counts as shared progress as any other. A
+  player's own game tells the server when their Mario takes a star, and it counts only if the
+  server has their Mario in that star's area, beside where it is: so nobody wins by saying so
+  from elsewhere, and a player at a menu or out of a level cannot win until they are back in
+  one.
+- Warps are off for everyone while it runs, as `/warp` or `/goto` would decide it, and are as
+  the host last chose them once it ends. `/track` and `/ping` work as ever.
+
+A program changed to say its player took the star could win from beside the star without
+taking it; it would still have to find the star from the hints and get there.
 
 ## Bots
 

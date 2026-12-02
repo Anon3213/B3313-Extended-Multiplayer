@@ -274,6 +274,11 @@ screen and minimap would not show: no hider is among `players` or in `moved`, `g
 `follow` find none, and a picture has no name over a hider's Mario, though it shows the Mario
 wherever the game draws it, as the player would see it.
 
+A bot races to one star ([the README](README.md#a-race-to-one-star)) for its player as the
+player would: the hints come in the chat, warps are off while the race runs, and the star counts
+only when Mario takes it, from beside it, as the game's own collecting tells the server.
+`objects` lists the star objects of the area Mario is in, as ever.
+
 A player's name may be given whole, in any case, or by its start, if only one name starts so;
 an empty one is refused. `done` carries `"ok"`, true if Mario got there, and `"words"`, which
 say what happened: `"At 9-2."`, `"Level 9 has no area 15; it has 0, 1, 2, 3."`. A new `warp`,
