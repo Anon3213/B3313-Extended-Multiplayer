@@ -92,9 +92,9 @@ struct Ready {
 
 /// What a player is told as they join a server that keeps the save its players play
 /// (`Notice::ServerSave`), by either program that joins.
-pub const SERVER_SAVE: &str = "This server keeps the save its players play. The game is started \
-    with that save, which begins empty and is filled in as you join; your own save is not \
-    touched. The game closes when you leave the session.";
+pub const SERVER_SAVE: &str = "This server keeps the save its players play: your own save is not \
+    touched. The game is started with the server's, which begins empty and is filled in as you \
+    join, and closes when you leave the session.";
 
 /// What a player is told who joins a server that keeps the save its players play while a
 /// game is already running, which was not started with that save.
