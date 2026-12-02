@@ -110,7 +110,8 @@ pub enum Spoken {
 
 /// The most seats kept at once for players who may come back. Each player lost holds one, so
 /// one who joined and went silent over and over could otherwise keep any number of names from
-/// others: past this, the seat held longest of one with no role goes first.
+/// others: past this, the seat held longest of one with no role goes first, then of a
+/// moderator, and the host's last.
 const SEATS_KEPT: usize = 2 * SESSION_SIZE;
 
 /// What a player lost to the session keeps for as long as their bridge may join again: their
@@ -290,8 +291,9 @@ impl People {
         }
         let seat = member.seat(until);
         if self.seats.len() >= SEATS_KEPT {
-            let roleless = self.seats.iter().position(|seat| seat.role == Role::Player);
-            self.seats.remove(roleless.unwrap_or(0));
+            let held_with = |role| self.seats.iter().position(|seat| seat.role == role);
+            let first_to_go = held_with(Role::Player).or_else(|| held_with(Role::Moderator));
+            self.seats.remove(first_to_go.unwrap_or(0));
         }
         self.seats.push(seat);
     }
@@ -1154,6 +1156,26 @@ mod tests {
             people.introduce(id(3), None, (false, false)),
             Some(name("Player 3"))
         );
+    }
+
+    /// Moderators lost over and over fill every seat with a role: the host's is still not the
+    /// one to go.
+    #[test]
+    fn a_hosts_seat_outlasts_seats_that_all_have_roles() {
+        let now = Instant::now();
+        let mut people = people(&["Mario"], now);
+        let until = now + Duration::from_secs(60);
+        people.hold_seat(id(0), until);
+        people.leave(id(0), "lost their connection");
+        for round in 0..2 * super::SEATS_KEPT {
+            people.join(id(1), token(), home(), now);
+            people.introduce(id(1), Some(&name(&format!("Toad {round}"))), (false, false));
+            assert_eq!(people.set_moderator(id(1), true), Ok(()));
+            people.hold_seat(id(1), until);
+            people.leave(id(1), "lost their connection");
+        }
+        assert!(people.seats.len() <= super::SEATS_KEPT);
+        assert_eq!(people.host_seat_name().map(Name::as_str), Some("Mario"));
     }
 
     #[test]
