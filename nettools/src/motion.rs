@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 /// About a running Mario's speed, in units per second.
 pub const SPEED: f32 = 500.0;
+/// How far apart along z simulated players run, each in a lane of their own: far beyond the
+/// server's handover margin, so each is clearly the nearest player to their own objects.
+pub const LANE_WIDTH: f32 = 5000.0;
 /// Frames before this much time has passed are not measured, while the link settles.
 const SETTLE: Duration = Duration::from_secs(1);
 
@@ -19,14 +22,25 @@ const SETTLE: Duration = Duration::from_secs(1);
 const AREA: usize = len::PLAYER_SLOT_AREA_INDEX_OFFSET;
 const POSITION_X: usize = len::PLAYER_SLOT_POS_OFFSET;
 
-/// A player in area `area` of level 16, `seconds` into a run at `SPEED` along x.
+/// The level simulated players are in.
+pub const LEVEL: i16 = 16;
+
+/// A player in area `area` of `LEVEL`, `seconds` into a run at `SPEED` along x, in lane `lane`.
 #[must_use]
-pub fn moving_state(area: u8, seconds: f32) -> PlayerState {
+pub fn moving_state(area: u8, lane: u8, seconds: f32) -> PlayerState {
     let mut state = [0; PLAYER_STATE_SIZE];
-    // active, areaIndex, levelNum, then pos[0].
-    let place = [1, area, 0, 16];
+    // active, areaIndex, levelNum, then pos[0], pos[1] and pos[2].
+    let place = [1, area];
+    let level = LEVEL.to_be_bytes();
     let x = (SPEED * seconds).to_be_bytes();
-    for (slot, byte) in state.iter_mut().zip(place.iter().chain(&x)) {
+    let z = (f32::from(lane) * LANE_WIDTH).to_be_bytes();
+    let fields = place
+        .iter()
+        .chain(&level)
+        .chain(&x)
+        .chain(&[0; 4])
+        .chain(&z);
+    for (slot, byte) in state.iter_mut().zip(fields) {
         *slot = *byte;
     }
     state
@@ -132,8 +146,8 @@ impl fmt::Display for MotionReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{MotionMeter, SETTLE, SPEED, moving_state, position_x};
-    use b3313_protocol::PlayerId;
+    use super::{LANE_WIDTH, LEVEL, MotionMeter, SETTLE, SPEED, moving_state, position_x};
+    use b3313_protocol::{PlayerId, Whereabouts};
     use std::time::{Duration, Instant};
 
     fn player() -> PlayerId {
@@ -142,9 +156,13 @@ mod tests {
 
     #[test]
     fn moving_states_carry_their_place_and_position() {
-        let state = moving_state(3, 2.0);
+        let state = moving_state(3, 2, 2.0);
         assert_eq!(state.get(..4), Some(&[1, 3, 0, 16][..]));
         assert_eq!(position_x(&state), Some(SPEED * 2.0));
+        // As the server reads it.
+        let read = Whereabouts::of(&state);
+        assert_eq!((read.level, read.area), (LEVEL, 3));
+        assert_eq!(read.position, [SPEED * 2.0, 0.0, 2.0 * LANE_WIDTH]);
     }
 
     #[test]
@@ -157,11 +175,11 @@ mod tests {
             let seconds = f32::from(frame) / 100.0;
             // A player in another area moves too, but is not measured.
             let other = PlayerId::new(2).unwrap_or_else(|| unreachable!());
-            let elsewhere = (other, moving_state(2, 0.0));
-            even.frame(at, &[(player(), moving_state(1, seconds)), elsewhere]);
+            let elsewhere = (other, moving_state(2, 1, 0.0));
+            even.frame(at, &[(player(), moving_state(1, 0, seconds)), elsewhere]);
             // Every other frame repeats the last position, then catches up.
             let shown = f32::from(frame - frame % 2) / 100.0;
-            halting.frame(at, &[(player(), moving_state(1, shown))]);
+            halting.frame(at, &[(player(), moving_state(1, 0, shown))]);
         }
 
         let report = even.report();

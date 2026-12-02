@@ -6,12 +6,15 @@
 use b3313_bridge::client::{Connection, JOIN_TIMEOUT, Playing, resolve};
 use b3313_bridge::interpolation::Interpolator;
 use b3313_bridge::pacing::{FRAME_INTERVAL, SEND_INTERVAL, Schedule};
-use b3313_nettools::motion::{MotionMeter, MotionReport, moving_state};
+use b3313_nettools::motion::{LEVEL, MotionMeter, MotionReport, moving_state};
+use b3313_nettools::objects::{ObjectPlay, ObjectReport};
 use b3313_nettools::options::Options;
 use b3313_protocol::metrics::{LinkReport, REPORT_INTERVAL};
+use b3313_protocol::objects::MAX_OBJECT_ID;
 use b3313_protocol::{Claim, MAX_PLAYERS, PROGRESS_SIZE, Progress, WORLD_INPUTS_SIZE};
 use b3313_server::{Config, Event, Report, StopOnDrop, serve};
 use std::error::Error;
+use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::process::ExitCode;
@@ -19,18 +22,56 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "Usage: b3313-loadtest [--clients N] [--areas N] [--seconds S] \
+const USAGE: &str = "Usage: b3313-loadtest [--clients N] [--areas N] [--objects N] [--seconds S] \
 [--server ADDRESS:PORT [--game N]]
 
 Without --server, it starts its own server on this PC. Point --server at b3313-netsim to measure \
 a bad connection. --areas spreads the clients over that many areas of one level, as players \
-exploring apart would be. Reports cover the first 10 seconds, so runs last at least that long. \
-A --server with a password needs it in B3313_PASSWORD, as the bridge does. --game is the \
-number of the version of B3313 the clients say they play (1 to 3), which puts them in that \
-version's session of the server; without it they say none.";
+exploring apart would be. --objects gives each client that many synced objects to run, which \
+move all the time beside it, and has every client measure how often it is told of the others' \
+objects; clients times objects must be at most 240. Reports cover the first 10 seconds, so runs \
+last at least that long. A --server with a password needs it in B3313_PASSWORD, as the bridge \
+does. --game is the number of the version of B3313 the clients say they play (1 to 3), which \
+puts them in that version's session of the server; without it they say none.";
 
-/// One client's results: its link, and, for the observing client, how evenly others were drawn.
-type ClientResult = (LinkReport, Option<MotionReport>);
+/// What one client measured: its link, how evenly it drew the others if it was the observing
+/// client, and how often it was told of their objects if they ran any.
+struct ClientResult {
+    link: LinkReport,
+    motion: Option<MotionReport>,
+    objects: Option<ObjectReport>,
+}
+
+/// The simulated players: how many, over how many areas, each running how many objects.
+#[derive(Clone, Copy, Debug)]
+struct Crowd {
+    clients: u8,
+    areas: u8,
+    objects: u8,
+}
+
+impl fmt::Display for Crowd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} clients in {} areas", self.clients, self.areas)?;
+        if self.objects > 0 {
+            write!(f, ", each running {} moving objects", self.objects)?;
+        }
+        Ok(())
+    }
+}
+
+/// Where one client plays, and what it measures.
+#[derive(Debug)]
+struct Seat {
+    area: u8,
+    lane: u8,
+    /// The lanes of every client in its area, its own among them.
+    neighbours: Vec<u8>,
+    /// Whether it draws the others as the bridge does, and measures how evenly they move.
+    observe: bool,
+    /// How many objects it and every other client run.
+    objects: u8,
+}
 
 /// The server the clients join, and its session password.
 #[derive(Debug)]
@@ -56,14 +97,23 @@ fn one_star() -> Progress {
 
 /// Runs one simulated bridge until `until`, and returns its first full report.
 ///
-/// It moves at a steady speed in area `area`, and if `observe` is set, it draws everyone else as
-/// the bridge does.
+/// It moves at a steady speed in its seat's area and lane, the run having begun at `epoch`, with
+/// its objects if it runs any; and if it observes, it draws everyone else as the bridge does.
 fn simulate_client(
     target: &Target,
     until: Instant,
-    area: u8,
-    observe: bool,
+    epoch: Instant,
+    seat: Seat,
 ) -> io::Result<ClientResult> {
+    let Seat {
+        area,
+        lane,
+        neighbours,
+        observe,
+        objects,
+    } = seat;
+    let mut objects =
+        (objects > 0).then(|| ObjectPlay::new((LEVEL, area), neighbours, lane, objects, epoch));
     // As a bridge does: asks the server which save its session wants played, and joins saying
     // that its game plays that one. With no game said, it joins the session of the games not
     // known.
@@ -90,7 +140,13 @@ fn simulate_client(
     while Instant::now() < until {
         let now = Instant::now();
         if sends.is_due(now) {
-            connection.send_state(moving_state(area, start.elapsed().as_secs_f32()))?;
+            // From the run's beginning, which every client shares, so that each sees the
+            // others' objects where their owners have them.
+            let seconds = now.saturating_duration_since(epoch).as_secs_f32();
+            connection.send_state(moving_state(area, lane, seconds))?;
+            if let Some(objects) = &mut objects {
+                objects.send(&mut connection, seconds, now)?;
+            }
         }
         if !has_world && world_offers.is_due(now) {
             connection.offer_world(&[0; WORLD_INPUTS_SIZE])?;
@@ -103,6 +159,9 @@ fn simulate_client(
         for snapshot in &received.snapshots {
             interpolator.receive(snapshot.arrived, snapshot.present, &snapshot.players);
         }
+        if let (Some(objects), Some(news)) = (&mut objects, &received.objects) {
+            objects.take(news, Instant::now());
+        }
         if received.world.is_some() && !has_world {
             has_world = true;
             if observe {
@@ -114,23 +173,41 @@ fn simulate_client(
         }
     }
     connection.leave();
-    let report =
+    let link =
         first_report.ok_or_else(|| io::Error::other("the run ended before a full report"))?;
-    Ok((report, observe.then(|| motion.report())))
+    Ok(ClientResult {
+        link,
+        motion: observe.then(|| motion.report()),
+        objects: objects.map(|objects| objects.report(Instant::now())),
+    })
 }
 
-/// Runs `count` clients, dealt round the first `areas` areas in turn; client 0 observes.
+/// Runs the crowd's clients, dealt round the first of its areas in turn, each in a lane of its
+/// own; client 0 observes.
 fn simulate_clients(
     target: &Target,
-    count: u8,
-    areas: u8,
+    crowd: Crowd,
     until: Instant,
 ) -> io::Result<Vec<ClientResult>> {
+    let Crowd {
+        clients: count,
+        areas,
+        objects,
+    } = crowd;
+    let epoch = Instant::now();
     thread::scope(|scope| {
         let clients: Vec<_> = (0..count)
             .map(|index| {
-                let area = index % areas + 1;
-                scope.spawn(move || simulate_client(target, until, area, index == 0))
+                let seat = Seat {
+                    area: index % areas + 1,
+                    lane: index,
+                    neighbours: (0..count)
+                        .filter(|other| other % areas == index % areas)
+                        .collect(),
+                    observe: index == 0,
+                    objects,
+                };
+                scope.spawn(move || simulate_client(target, until, epoch, seat))
             })
             .collect();
         clients
@@ -145,11 +222,7 @@ fn simulate_clients(
 }
 
 /// Runs the clients against a server of its own, and returns the server's events too.
-fn with_own_server(
-    count: u8,
-    areas: u8,
-    until: Instant,
-) -> io::Result<(Vec<ClientResult>, Vec<Event>)> {
+fn with_own_server(crowd: Crowd, until: Instant) -> io::Result<(Vec<ClientResult>, Vec<Event>)> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     let server = socket.local_addr()?;
     let stop = AtomicBool::new(false);
@@ -166,7 +239,7 @@ fn with_own_server(
             password: String::new(),
             game: 0,
         };
-        let clients = simulate_clients(&target, count, areas, until);
+        let clients = simulate_clients(&target, crowd, until);
         drop(stopping);
         let events = serving
             .join()
@@ -192,13 +265,23 @@ fn total_rates(rates: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
 
 fn print_clients(results: &[ClientResult]) {
     println!("Each client, as its bridge saw it:");
-    for (index, (report, _)) in results.iter().enumerate() {
-        println!("  client {index}: {report}");
+    for (index, result) in results.iter().enumerate() {
+        println!("  client {index}: {}", result.link);
     }
-    for motion in results.iter().filter_map(|(_, motion)| motion.as_ref()) {
+    for motion in results.iter().filter_map(|result| result.motion.as_ref()) {
         println!("Motion, as client 0 drew the others: {motion}");
     }
-    let reports: Vec<LinkReport> = results.iter().map(|(report, _)| *report).collect();
+    let objects = results
+        .iter()
+        .filter_map(|result| result.objects.clone())
+        .reduce(|mut all, more| {
+            all.merge(more);
+            all
+        });
+    if let Some(objects) = objects {
+        println!("Objects, as every client was told of the others': {objects}");
+    }
+    let reports: Vec<LinkReport> = results.iter().map(|result| result.link).collect();
     let (sent, received) = total_rates(reports.iter().map(LinkReport::byte_rates));
     let worst_loss = reports
         .iter()
@@ -252,19 +335,27 @@ fn print_server(events: &[Event]) {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let names = ["clients", "areas", "seconds", "server", "game"];
+    let names = ["clients", "areas", "objects", "seconds", "server", "game"];
     let options = Options::parse(std::env::args().skip(1), &names)?;
     if !options.positional.is_empty() {
         return Err(USAGE.into());
     }
-    let clients: u8 = options.get("clients", MAX_PLAYERS)?;
-    let areas: u8 = options.get("areas", 1)?;
+    let crowd = Crowd {
+        clients: options.get("clients", MAX_PLAYERS)?,
+        areas: options.get("areas", 1)?,
+        objects: options.get("objects", 0)?,
+    };
+    let Crowd { clients, areas, .. } = crowd;
     let seconds: u64 = options.get("seconds", REPORT_INTERVAL.as_secs() + 1)?;
     if !(1..=MAX_PLAYERS).contains(&clients) {
         return Err(format!("--clients must be from 1 to {MAX_PLAYERS}").into());
     }
     if !(1..=clients).contains(&areas) {
         return Err("--areas must be from 1 to the number of clients".into());
+    }
+    // Each client's objects are numbered after the last client's, and the game numbers no more.
+    if u16::from(clients) * u16::from(crowd.objects) > MAX_OBJECT_ID {
+        return Err(format!("--clients times --objects must be at most {MAX_OBJECT_ID}").into());
     }
     if seconds <= REPORT_INTERVAL.as_secs() {
         return Err(format!("--seconds must be over {}", REPORT_INTERVAL.as_secs()).into());
@@ -277,16 +368,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         // server listening on IPv4 is not.
         let server = resolve(&server)?;
         let game: u8 = options.get("game", 0)?;
-        println!("{clients} clients in {areas} areas for {seconds} s against {server}");
+        println!("{crowd} for {seconds} s against {server}");
         let target = Target {
             server,
             password: std::env::var("B3313_PASSWORD").unwrap_or_default(),
             game,
         };
-        print_clients(&simulate_clients(&target, clients, areas, until)?);
+        print_clients(&simulate_clients(&target, crowd, until)?);
     } else {
-        println!("{clients} clients in {areas} areas for {seconds} s against a server on this PC");
-        let (reports, events) = with_own_server(clients, areas, until)?;
+        println!("{crowd} for {seconds} s against a server on this PC");
+        let (reports, events) = with_own_server(crowd, until)?;
         print_clients(&reports);
         print_server(&events);
     }

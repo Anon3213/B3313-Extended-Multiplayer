@@ -5,4 +5,5 @@
 
 pub mod motion;
 pub mod netsim;
+pub mod objects;
 pub mod options;
