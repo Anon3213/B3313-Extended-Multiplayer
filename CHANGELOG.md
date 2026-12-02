@@ -21,6 +21,15 @@ change.
 - **When the host leaves, or is not back within two minutes, the host's role passes** to the
   player longest in the session who joined with the host password. A server's owner can
   still hand it on at once with `host <player>`.
+- **Hide-and-seek.** The host types `/hide`, with a player to seek first, a hiding time such
+  as `45s` and a length such as `8m` if wanted; a server's owner types `hide` in the console.
+  One player seeks and the rest hide. Seekers wear orange and are held still while the others
+  hide, then find a hider by touching them, and whoever is found seeks too. The seekers win
+  when everyone is found; whoever still hides when the time runs out wins. `/endgame` ends
+  it early. While a game runs a seeker sees no hider's name, mark on the minimap or
+  `/track`, warps are off for everyone and come back as the host had them, and a hider
+  cannot `/ping`. Known limit: a hider in a seeker's own area shows as a row with no name
+  in the seeker's list of players, so a seeker can count them there.
 - **`/ping`** (or `/mark`) marks where your Mario is on the minimap of everyone in your
   level for five seconds, as a growing ring in your color, and tells them in the chat. Once
   every five seconds.
