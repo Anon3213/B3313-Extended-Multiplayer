@@ -396,6 +396,9 @@ static void fade_out(struct Object *puppet, s32 hasLeft) {
 // A door opens in the game of the player going through it, which marks it so as Mario starts
 // through; nothing tells any other game. So when a puppet starts going through a door, as its
 // animation shows, this marks the nearest closed door it can be at, and the door opens here too.
+// Mario stands to go through a star door, in the animation he looks about in first person with,
+// and walks into any other: each animation opens only its own kind of door. A player looking
+// about beside a star door opens it so in the others' games, which nothing tells apart.
 static void open_door_for(struct Object *puppet, s32 animID) {
     struct ObjectNode *list;
     struct ObjectNode *node;
@@ -410,6 +413,8 @@ static void open_door_for(struct Object *puppet, s32 animID) {
         for (node = list->next; node != list; node = node->next) {
             door = (struct Object *) node;
             if (!(door->oInteractType & (INTERACT_DOOR | INTERACT_WARP_DOOR))
+                || (animID == MARIO_ANIM_FIRST_PERSON)
+                       != ((door->oInteractionSubtype & INT_SUBTYPE_STAR_DOOR) != 0)
                 || door->oAction != 0 || (door->activeFlags & ACTIVE_FLAG_FAR_AWAY)
                 || door->oPosY - puppet->oPosY > DOOR_HEIGHT
                 || puppet->oPosY - door->oPosY > DOOR_HEIGHT) {
@@ -493,7 +498,8 @@ void mp_puppet_update(void) {
     if (isNewAnim) {
         if (slot->animID != gfx->animInfo.animID
             && (slot->animID == MARIO_ANIM_PULL_DOOR_WALK_IN
-                || slot->animID == MARIO_ANIM_PUSH_DOOR_WALK_IN)) {
+                || slot->animID == MARIO_ANIM_PUSH_DOOR_WALK_IN
+                || slot->animID == MARIO_ANIM_FIRST_PERSON)) {
             open_door_for(puppet, slot->animID);
         }
         gfx->animInfo.animID = slot->animID;

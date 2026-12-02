@@ -28,6 +28,8 @@ so the panel builds it again from your ROM.
   back and still in reach, and costs no health; the kick that ends the combo knocks them
   back and costs a wedge, as a kick or a trip always did. Before, the first punch sent them
   out of reach, so the rest of the combo missed. A lone punch no longer costs health.
+- **Star doors open for other players going through them,** as ordinary doors already did.
+  One looking about in first person right beside a star door opens it for the others too.
 
 - **If your connection drops and your game joins again within two minutes, you come back as
   yourself:** with your name, and still the host or a moderator if you were, even if your
