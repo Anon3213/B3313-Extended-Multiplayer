@@ -67,6 +67,9 @@ struct MpPrivate {
     // The camera's field of view, in degrees, as of the last Mario drawn; Multiplayer/people.c
     // places names with it.
     f32 fov;
+    // The game's frame count when another player's punch last made the local Mario flinch;
+    // see take_hit.
+    u32 punchedAt;
 };
 
 // In RAM the survey found zeroed, so this needs no initialization at boot.
@@ -91,8 +94,18 @@ typedef char MpPrivateSizeCheck[sizeof(struct MpPrivate) <= MP_WORLD_STASH_ADDR 
 // Trips sweep a wider arc, as in the game's own interactions.
 #define TRIP_ARC 0x4000
 
-// Health wedges any hit takes; the game adds half again when Mario has no cap. Kinds could differ.
+// Health wedges a kick or trip takes; the game adds half again when Mario has no cap. A punch
+// takes none, and only makes him flinch: see take_hit.
 #define HIT_DAMAGE 1
+// A punch's knockback, as a share of the game's own: about 24 units of slide where the
+// game's is 160 (it starts at 16 a frame and keeps nine tenths of it each frame), so that
+// after two punches Mario is still within the kick's reach of one who stood touching him:
+// 74 units for the two radii, 48, and HIT_REACH to spare.
+#define PUNCH_KNOCKBACK 0.15f
+// For how many frames after a punch other players' swings land through the flinch, which is
+// a knockback the game makes Mario invulnerable for: long enough for the second punch and the
+// kick of a combo.
+#define PUNCH_COMBO_FRAMES 45
 // A puppet fades in when it appears and out when it goes, by this much opacity a frame: about
 // half a second at the game's usual rate.
 #define FADE_STEP 17
@@ -758,30 +771,45 @@ static void land_hits(void) {
 }
 
 // Knocks the local Mario back from the player in remote slot `slot`, as the game's own
-// take_damage_and_knock_back does for an enemy, unless he cannot be hurt right now.
+// take_damage_and_knock_back does for an enemy, unless he cannot be hurt right now. A kick or a
+// trip does all of that. A punch, which the first and second swings of the game's
+// punch-punch-kick are, takes no health and knocks him back a short way, still within the
+// next swing's reach; and for PUNCH_COMBO_FRAMES after it, swings land through the
+// invulnerability the game gives a knockback, so the combo's next punch and its kick land too.
+// So a whole combo costs the one wedge its kick takes, as a single punch did when each one
+// knocked him out of reach.
 static void take_hit(u32 slot, u32 kind) {
     struct MarioState *m = gMarioState;
     struct Object *attacker;
+    s32 punched = kind == MP_HIT_PUNCH;
     s32 damage;
+    u32 action;
 
     // Both come from the network through the bridge.
     if (slot >= MP_PUPPETS || kind < MP_HIT_PUNCH || kind > MP_HIT_TRIP) {
         return;
     }
     attacker = mp_visible_puppet(slot);
-    if (attacker == NULL || m->invincTimer != 0
-        || (m->action & (ACT_FLAG_INTANGIBLE | ACT_FLAG_INVULNERABLE))
-        || (m->flags & MARIO_VANISH_CAP)) {
+    if (attacker == NULL || (m->action & ACT_FLAG_INTANGIBLE) || (m->flags & MARIO_VANISH_CAP)) {
+        return;
+    }
+    if ((m->invincTimer != 0 || (m->action & ACT_FLAG_INVULNERABLE))
+        && gGlobalTimer - sPrivate->punchedAt > PUNCH_COMBO_FRAMES) {
         return;
     }
     // The knockback reads the damage and the direction from the object that hit Mario.
-    attacker->oDamageOrCoinValue = HIT_DAMAGE;
+    attacker->oDamageOrCoinValue = punched ? 0 : HIT_DAMAGE;
     attacker->oInteractionSubtype = 0;
     m->interactObj = attacker;
     damage = take_damage_from_interact_object(m);
     play_sound(SOUND_MARIO_ATTACKED, m->marioObj->header.gfx.cameraToObject);
-    drop_and_set_mario_action(m, determine_knockback_action(m, attacker->oDamageOrCoinValue),
-                              damage);
+    // It sets how fast he is knocked back, which a punch then slows.
+    action = determine_knockback_action(m, attacker->oDamageOrCoinValue);
+    if (punched) {
+        m->forwardVel *= PUNCH_KNOCKBACK;
+        sPrivate->punchedAt = gGlobalTimer;
+    }
+    drop_and_set_mario_action(m, action, damage);
 }
 
 // Takes the hits the bridge added to `hitsIn` since the last frame.

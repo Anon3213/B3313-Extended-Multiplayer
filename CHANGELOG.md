@@ -24,6 +24,10 @@ so the panel builds it again from your ROM.
 - **Your round trip to the server in the list of players:** holding down on the D-pad shows
   it in your own row, in milliseconds. The others' are not shown: only each player's own
   program knows theirs.
+- **Punch, punch, kick lands on another player.** A punch now makes them flinch, a short way
+  back and still in reach, and costs no health; the kick that ends the combo knocks them
+  back and costs a wedge, as a kick or a trip always did. Before, the first punch sent them
+  out of reach, so the rest of the combo missed. A lone punch no longer costs health.
 
 - **If your connection drops and your game joins again within two minutes, you come back as
   yourself:** with your name, and still the host or a moderator if you were, even if your
