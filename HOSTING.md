@@ -272,7 +272,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `list` | Lists who is in the session: numbers, names, roles, addresses, how long they've been in, and their connection |
 | `status` | Sums the session up: players, the host, the game, tick times, traffic, password and bans |
 | `kick <player>` | Removes a player |
-| `ban <player or IP>` | Removes a player and keeps their IP address out |
+| `ban <player or IP>` | Removes a player and keeps their IP address out; nothing is kept for anyone whose connection dropped there |
 | `unban <IP>` | Lets a banned IP address in again |
 | `bans` | Lists the banned IP addresses |
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
@@ -317,7 +317,7 @@ A session has one host at a time.
 - If the host's connection drops, the role is kept for them for two minutes, the time their
   game tries to reconnect, and they have it back when it does, whatever their address is by
   then. Nobody else can take it meanwhile, even with the host password, unless you name
-  someone with `host <player>`.
+  someone with `host <player>`, or ban the IP address the host's connection dropped from.
 - If the host leaves, or the two minutes pass, the role goes to the player longest in the
   session who joined with the host password, if one did. Otherwise the session has no host
   until the server owner names one, or a player joins with the host password.

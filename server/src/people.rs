@@ -301,6 +301,13 @@ impl People {
         self.seats.retain(|seat| seat.until > now);
     }
 
+    /// Gives up the seats of players lost from `ip`, as when it is banned: none of them may
+    /// come back to their name or role, from there or from anywhere else.
+    pub fn give_up_seats_at(&mut self, ip: IpAddr) {
+        let ip = ip.to_canonical();
+        self.seats.retain(|seat| seat.ip != ip);
+    }
+
     /// Whether a player who may come back holds the host's role.
     #[must_use]
     pub fn host_seat_held(&self) -> bool {

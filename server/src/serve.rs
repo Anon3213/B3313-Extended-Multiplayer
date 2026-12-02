@@ -123,7 +123,9 @@ impl Server<'_> {
     }
 
     /// Bans `ip`, and removes everyone playing from it in any session, each told why: a ban
-    /// is of an address, and the gate hears nobody from it afterwards, whoever was meant.
+    /// is of an address, and the gate hears nobody from it afterwards, whoever was meant. Nor
+    /// is anything kept for players lost from it, who could otherwise come back to their
+    /// name and role from another.
     fn ban_address(&mut self, ip: IpAddr) {
         let ip = ip.to_canonical();
         for (game, player, address) in self.sessions.players() {
@@ -131,6 +133,7 @@ impl Server<'_> {
                 self.remove_player(game, player, RemoveReason::Banned);
             }
         }
+        self.sessions.give_up_seats_at(ip);
         self.gate.ban(ip);
     }
 
@@ -425,9 +428,9 @@ mod tests {
     use crate::gate::{Door as _, Gate};
     use crate::sessions::Sessions;
     use crate::{Command, Config, Event, Order, Report};
-    use b3313_protocol::secure::SecureError;
-    use b3313_protocol::{Packet, PlayerId};
-    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+    use b3313_protocol::secure::{SecureError, Token};
+    use b3313_protocol::{Name, Packet, PlayerId, Role};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
     use std::time::{Duration, Instant};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -564,6 +567,102 @@ mod tests {
         let (said, _) = server.obey(Command::Bans.into(), Asker::Owner);
         let bans = Event::Bans(vec![Ipv4Addr::LOCALHOST.into()]);
         assert_eq!(said, [Report::of_server(bans)]);
+        Ok(())
+    }
+
+    /// A server whose session of game 1 has Mario, its host, at 127.0.0.3, and Luigi, a
+    /// moderator, at 127.0.0.2; with Luigi's token.
+    fn server_with_a_moderator(
+        socket: &UdpSocket,
+        now: Instant,
+    ) -> Result<(Server<'_>, Token), Box<dyn std::error::Error>> {
+        let config = Config {
+            host_password: "my own".to_owned(),
+            ..Config::default()
+        };
+        let mut server = Server {
+            socket,
+            sessions: Sessions::new(config.clone()),
+            gate: Gate::new(&config, now)?,
+            started: now,
+        };
+        let mut luigis = None;
+        for (at, name, host_password) in [(MARIO, "Mario", "my own"), (LUIGI, "Luigi", "")] {
+            let hello = Packet::Hello {
+                cookie: 0,
+                game: 1,
+                handshake: Vec::new(),
+            };
+            if let Some(Packet::Welcome { token, .. }) = server.sessions.receive(at, hello, now) {
+                luigis = Some(token);
+            }
+            let introduce = Packet::Introduce {
+                name: Name::new(name),
+                outfit: None,
+                host_password: host_password.to_owned(),
+                returning: None,
+            };
+            server.sessions.receive(at, introduce, now);
+        }
+        let luigi = PlayerId::new(1).ok_or("no player 1")?;
+        server.obey(Order::of_game(1, Command::Mod(luigi)), Asker::Owner);
+        let token = luigis.ok_or("Luigi was not let in")?;
+        Ok((server, token))
+    }
+
+    const MARIO: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3)), 1);
+    const LUIGI: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), 1);
+    /// Where a banned player comes back from: an address nobody banned.
+    const ELSEWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 4)), 1);
+
+    /// Has the bridge at `ELSEWHERE` join game 1's session showing `token`, as Luigi's joining
+    /// again would, and returns Luigi's role there.
+    fn luigi_back_with(server: &mut Server<'_>, token: Token) -> Option<Role> {
+        let now = Instant::now();
+        let hello = Packet::Hello {
+            cookie: 0,
+            game: 1,
+            handshake: Vec::new(),
+        };
+        server.sessions.receive(ELSEWHERE, hello, now);
+        let introduce = Packet::Introduce {
+            name: Name::new("Luigi"),
+            outfit: None,
+            host_password: String::new(),
+            returning: Some(token),
+        };
+        server.sessions.receive(ELSEWHERE, introduce, now);
+        let roster = server.sessions.session_mut(1)?.roster();
+        let luigi = roster.iter().find(|entry| entry.name.as_str() == "Luigi");
+        luigi.map(|entry| entry.role)
+    }
+
+    /// A ban of a player's address keeps nothing for them: not even a moderator, whose
+    /// connection dropped before the ban, has the role back by joining from another address
+    /// with their token.
+    #[test]
+    fn a_ban_leaves_nothing_kept_for_whoever_played_from_the_address() -> TestResult {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let now = Instant::now();
+        let away = Packet::Bye { returning: true };
+
+        // Unbanned, a moderator away comes back from anywhere with their token.
+        let (mut server, token) = server_with_a_moderator(&socket, now)?;
+        server.sessions.receive(LUIGI, away.clone(), now);
+        assert_eq!(luigi_back_with(&mut server, token), Some(Role::Moderator));
+
+        // Banned while here.
+        let (mut server, token) = server_with_a_moderator(&socket, now)?;
+        let luigi = PlayerId::new(1).ok_or("no player 1")?;
+        server.obey(Order::of_game(1, Command::Ban(luigi)), Asker::Owner);
+        assert_eq!(luigi_back_with(&mut server, token), Some(Role::Player));
+
+        // Banned by address while away, their bridge trying to join again.
+        let (mut server, token) = server_with_a_moderator(&socket, now)?;
+        server.sessions.receive(LUIGI, away, now);
+        let ban = Command::BanAddress(LUIGI.ip());
+        server.obey(ban.into(), Asker::Owner);
+        assert_eq!(luigi_back_with(&mut server, token), Some(Role::Player));
         Ok(())
     }
 

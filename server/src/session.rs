@@ -922,6 +922,12 @@ impl Session {
             .collect()
     }
 
+    /// Keeps nothing more for the players lost from `ip`, which is banned: their names are
+    /// free, and a role they held is given as one nobody holds.
+    pub fn give_up_seats_at(&mut self, ip: IpAddr) {
+        self.people.give_up_seats_at(ip);
+    }
+
     /// Removes a player, as someone who may asked, returning the address they played from.
     pub fn kick(&mut self, player: PlayerId, reason: RemoveReason) -> Option<SocketAddr> {
         let index = usize::from(player.get());

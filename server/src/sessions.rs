@@ -20,7 +20,7 @@ use crate::gate::Door;
 use crate::progress::{KeptSave, kept_file_name, read_kept, write_kept};
 use crate::{Config, Session};
 use b3313_protocol::{Packet, PlayerId, Terms, game};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,13 @@ impl Sessions {
     pub fn session_mut(&mut self, game: u8) -> Option<&mut Session> {
         let run = self.running.iter_mut().find(|run| run.game == game)?;
         Some(&mut run.session)
+    }
+
+    /// Keeps nothing more in any session for the players lost from `ip`, which is banned.
+    pub fn give_up_seats_at(&mut self, ip: IpAddr) {
+        for run in &mut self.running {
+            run.session.give_up_seats_at(ip);
+        }
     }
 
     /// Everyone in every session: their game, their number in its session, and their address.
