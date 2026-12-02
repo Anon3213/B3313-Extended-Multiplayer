@@ -52,8 +52,7 @@ const PROGRESS: [Choice; 3] = [
         meaning: "The save played here is this server's. Each player's game is started with a \
                   save of the server's that begins empty and is filled in as they join, and is \
                   closed when they leave; their own save is never touched. Emptying it starts \
-                  everyone from nothing. Players need a version of this program newer than \
-                  0.4.10: an older one is told to update.",
+                  everyone from nothing.",
     },
 ];
 

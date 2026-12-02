@@ -89,6 +89,10 @@ of it alone for a machine players can reach, such as a rented server:
 `b3313-server-v<version>-linux-x64.tar.gz`, and `-linux-arm64.tar.gz` for ARM servers. They are
 built to run on any distribution.
 
+Players need a version of the program that plays with the server's. When a release says in
+the changelog that it does not play with the ones before, update the server with it: a player
+whose program is newer or older than the server's is told which, and cannot join.
+
 ### On a Linux server, as a service
 
 With systemd, which most distributions have, the download sets itself up as a service that
@@ -224,8 +228,6 @@ save is left exactly as it was. With it:
   a player to another server.
 - A player's game is closed when they leave the session, and one already running when they
   join must be closed first, as it was started with another save.
-- Players need a version of this program newer than 0.4.10. An older one is told that the
-  server runs a newer version, and to update; the log says each time it happens.
 
 To empty the shared progress:
 

@@ -6,7 +6,7 @@ use crate::mailbox::{
 use crate::objects::ObjectNews;
 use crate::ram::ProcessMemory;
 use b3313_protocol::metrics::{LinkMeter, LinkReport};
-use b3313_protocol::secure::{Channel, Initiator, PublicKey, Salt, derive_key};
+use b3313_protocol::secure::{Binding, Channel, Initiator, Key, PublicKey, Salt, derive_key};
 use b3313_protocol::{
     Ack, ChatLine, Claim, Coin, DecodeError, Hit, HitKind, Hurt, Inbox, Interaction,
     MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET,
@@ -535,19 +535,26 @@ impl Connection {
 
         let deadline = Instant::now() + limit;
         let mut buffer = [0; MAX_DATAGRAM_SIZE + 1];
-        let mut cookie = 0;
-        // Started once the server's salt is known, and again if a restarted server sends another.
-        let mut handshake: Option<(Salt, Initiator, Vec<u8>)> = None;
+        // The password's key, made once the server's salt is known, and again if a restarted
+        // server sends another.
+        let mut derived: Option<(Salt, Key)> = None;
+        // The first handshake message, made for the cookie it goes with: again for each new
+        // cookie, as one made for another is refused.
+        let mut handshake: Option<(u64, Initiator, Vec<u8>)> = None;
         while Instant::now() < deadline {
             // Asked every `HELLO_INTERVAL`, which is as long as a receive waits.
             if !go_on() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let first = handshake.as_ref().map(|(_, _, message)| message.clone());
+            let (cookie, first) = handshake
+                .as_ref()
+                .map_or((0, Vec::new()), |(cookie, _, message)| {
+                    (*cookie, message.clone())
+                });
             let hello = Packet::Hello {
                 cookie,
                 game,
-                handshake: first.unwrap_or_default(),
+                handshake: first,
             };
             let asked = Instant::now();
             // An error kept from an earlier send to a closed port may come back here as well.
@@ -567,18 +574,22 @@ impl Connection {
                 Err(error) => return Err(error),
             };
             match Packet::decode(buffer.get(..length).unwrap_or_default()) {
-                Ok(Packet::Challenge {
-                    cookie: given,
-                    salt,
-                }) => {
-                    cookie = given;
-                    let is_new_salt = handshake.as_ref().is_none_or(|(known, ..)| *known != salt);
-                    if is_new_salt {
-                        // Argon2 runs here, once: tens of milliseconds by design.
-                        let key = derive_key(password, &salt).map_err(io::Error::other)?;
-                        let (initiator, message) =
-                            Initiator::start(&key, &claim.encode()).map_err(io::Error::other)?;
-                        handshake = Some((salt, initiator, message));
+                Ok(Packet::Challenge { cookie, salt }) => {
+                    let (key, is_new_key) = match derived {
+                        Some((known, key)) if known == salt => (key, false),
+                        _ => {
+                            // Argon2 runs here, once a salt: tens of milliseconds by design.
+                            let key = derive_key(password, &salt).map_err(io::Error::other)?;
+                            derived = Some((salt, key));
+                            (key, true)
+                        }
+                    };
+                    let made_for = handshake.as_ref().map(|(cookie, ..)| *cookie);
+                    if is_new_key || made_for != Some(cookie) {
+                        let binding = Binding { cookie, game };
+                        let (initiator, message) = Initiator::start(&key, binding, &claim.encode())
+                            .map_err(io::Error::other)?;
+                        handshake = Some((cookie, initiator, message));
                     }
                 }
                 Ok(Packet::Accept { handshake: reply }) => {
@@ -1154,6 +1165,55 @@ mod tests {
             // Said at the first answer, not after the whole wait for a silent server.
             assert!(started.elapsed() < std::time::Duration::from_secs(5));
         }
+        Ok(())
+    }
+
+    /// A server that gives a second cookie when the first comes back, as one does to a client
+    /// whose address changed as it joined, and lets in only a first handshake message made for
+    /// the cookie it came with.
+    fn server_giving_a_second_cookie() -> io::Result<std::net::SocketAddr> {
+        use b3313_protocol::secure::{Binding, Responder, ServerKey, derive_key};
+        let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let address = socket.local_addr()?;
+        let salt = [5; 16];
+        let key = derive_key("", &salt).map_err(io::Error::other)?;
+        let identity = ServerKey::generate().map_err(io::Error::other)?;
+        std::thread::spawn(move || {
+            let mut buffer = [0; 2048];
+            while let Ok((length, from)) = socket.recv_from(&mut buffer) {
+                let Ok(Packet::Hello {
+                    cookie,
+                    game,
+                    handshake,
+                }) = Packet::decode(buffer.get(..length).unwrap_or_default())
+                else {
+                    continue;
+                };
+                let answer = if cookie < 2 {
+                    Packet::Challenge {
+                        cookie: cookie + 1,
+                        salt,
+                    }
+                } else {
+                    let binding = Binding { cookie, game };
+                    let accepted = Responder::accept(&key, &identity, binding, &handshake);
+                    let welcome = Packet::Welcome { player: id(3) }.encode();
+                    match accepted.and_then(|(responder, _)| responder.finish(&welcome)) {
+                        Ok((_, handshake)) => Packet::Accept { handshake },
+                        Err(_) => Packet::Rejected(RejectReason::WrongPassword),
+                    }
+                };
+                let _ = socket.send_to(&answer.encode(), from);
+            }
+        });
+        Ok(address)
+    }
+
+    #[test]
+    fn a_new_cookie_has_the_first_handshake_message_made_anew_for_it() -> io::Result<()> {
+        let server = server_giving_a_second_cookie()?;
+        let joined = Connection::join_within(server, "", 0, Duration::from_secs(5))?;
+        assert_eq!(joined.player(), id(3));
         Ok(())
     }
 

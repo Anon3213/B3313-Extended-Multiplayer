@@ -51,9 +51,8 @@ pub fn progress_said(keeping: Keeping, folder: &Path) -> String {
         ),
         Keeping::Own => format!(
             "The saves played here are this server's own, kept in {}, a file for each version \
-             (progress = own): players' games are started with them, their own saves are not \
-             touched, and their programs must be newer than version 0.4.10. `reset` starts \
-             everyone from nothing.",
+             (progress = own): players' games are started with them, and their own saves are \
+             not touched. `reset` starts everyone from nothing.",
             folder.display()
         ),
     }

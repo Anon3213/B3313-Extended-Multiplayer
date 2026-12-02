@@ -720,23 +720,9 @@ fn only_a_game_started_with_the_servers_save_plays_where_the_save_is_the_servers
 }
 
 #[test]
-fn a_program_of_before_is_told_to_update_by_a_server_that_owns_its_save_and_joins_any_other()
--> io::Result<()> {
-    // A program of before says nothing of the save its game plays.
-    with_server_that_owns_its_save("outdated", |server, _| {
-        let Err(refused) = join_saying(server, 2, Claim::Legacy) else {
-            return Err(io::Error::other("joined with a program too old"));
-        };
-        let told = refused.to_string();
-        assert!(
-            told.contains("newer version") && told.contains("update"),
-            "{told}"
-        );
-        Ok(())
-    })?;
-    with_server(|server| join_saying(server, 2, Claim::Legacy).map(|_| ()))?;
-    // And a game started with some server's save is kept out of a session whose players
-    // play their own, where what it got would never reach its player's save.
+fn a_game_started_with_a_servers_save_is_kept_out_where_players_play_their_own() -> io::Result<()>
+{
+    // What it got would never reach its player's save.
     with_server(|server| {
         let lost = join_saying(server, 2, Claim::ServerSave(7));
         assert!(lost.is_err_and(|error| is_other_save(&error)));

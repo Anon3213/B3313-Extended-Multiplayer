@@ -160,8 +160,6 @@ altogether. The panel asks the server as you join, and says so on the **Play** p
 - The game closes when you leave the session, as there is nothing of yours in it to play on
   with. If a game is already running when you join, the panel asks you to close it first, as
   that one was started with another save.
-- Such a server needs a version of this program newer than 0.4.10. An older one tells you the
-  server runs a newer version, and to update.
 
 ### If the connection drops
 
@@ -338,6 +336,10 @@ haven't been tried include:
 Every game in a session must be the same version of B3313, built by the same version of this
 program. The panel builds the game for you, and warns you if the game that's running is a
 different one.
+
+Your program and the server's must also be versions that play together. A release that says
+in [CHANGELOG.md](CHANGELOG.md) that it does not play with the ones before needs everyone,
+the server's owner too, to update. Until they do, the panel says which of the two is older.
 
 ## For developers
 

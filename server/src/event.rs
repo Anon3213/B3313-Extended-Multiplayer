@@ -172,12 +172,8 @@ pub enum Event {
     /// The server's owner emptied a game's shared progress.
     ProgressReset,
     /// Someone at `address` was not let in: the session's save is the server's own, and
-    /// their game was not started with it as it now is. `outdated` if their program is too
-    /// old to start a game with any save but the player's own.
-    SaveNotPlayed {
-        address: SocketAddr,
-        outdated: bool,
-    },
+    /// their game was not started with it as it now is.
+    SaveNotPlayed { address: SocketAddr },
 }
 
 /// Something a server reports, and which of its sessions it is about.
@@ -377,21 +373,8 @@ impl Event {
                 game::describe(*game),
                 game::describe(*session)
             ),
-            // No flag either: nothing is wrong but the program they have, or the save its
-            // game was started with.
-            Self::SaveNotPlayed {
-                address,
-                outdated: true,
-            } => write!(
-                f,
-                "A player at {address} was not let in: the save played here is this server's \
-                 own (progress = own), which needs a newer version of their program than they \
-                 have; it told them to update"
-            ),
-            Self::SaveNotPlayed {
-                address,
-                outdated: false,
-            } => write!(
+            // No flag either: nothing is wrong but the save their game was started with.
+            Self::SaveNotPlayed { address } => write!(
                 f,
                 "A player at {address} was not let in: their game was not started with this \
                  server's save as it now is, as after the save was emptied; joining again \

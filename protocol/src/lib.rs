@@ -31,7 +31,11 @@ pub use reliable::{Ack, Inbox, OUTBOX_MOST, Outbox, Stream};
 /// snapshots in time by their tick, so both ends must agree on this.
 pub const TICK_INTERVAL: Duration = Duration::from_millis(33);
 
-pub const PROTOCOL_VERSION: u8 = 28;
+/// Programs play together only at the same version: any other's packets do not decode, and a
+/// `Hello` of any other version is answered with a rejection in this version's packets, which
+/// is how a program learns that the other is newer or older. Raised by one for every change to
+/// what goes over the wire.
+pub const PROTOCOL_VERSION: u8 = 29;
 const MAGIC: [u8; 4] = *b"B3NP";
 const HEADER_SIZE: usize = MAGIC.len() + 2;
 
@@ -388,20 +392,6 @@ pub enum RejectReason {
 
 /// On the wire, the code of `RejectReason::WrongGame`, which alone has a byte after it.
 const REJECT_WRONG_GAME: u8 = 4;
-
-/// What a server answers a program too old to play a save that is the server's own, in place
-/// of the handshake's reply: a rejection marked with the protocol version after this one.
-/// Such a program knows no word for "you are too old for this server" but that mark, at which
-/// it tells its player the server runs a newer version and to update, which is what they need
-/// to hear. No program that says which save it plays (`Claim`) is ever sent this.
-#[must_use]
-pub fn newer_program_needed() -> Vec<u8> {
-    let mut out = MAGIC.to_vec();
-    out.push(PROTOCOL_VERSION + 1);
-    out.push(KIND_REJECTED);
-    RejectReason::WrongVersion.encode(&mut out);
-    out
-}
 
 impl RejectReason {
     /// Writes the reason as it is on the wire: its code, and the session's game after the one
@@ -1720,7 +1710,7 @@ mod tests {
         let encoded = hello.encode();
         assert_eq!(
             encoded.get(..16),
-            Some(&b"B3NP\x1C\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x30"[..])
+            Some(&b"B3NP\x1D\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x30"[..])
         );
         // Longer than the padding reaches, so every byte of it is needed.
         for length in 5..encoded.len() {
@@ -1748,7 +1738,7 @@ mod tests {
         .encode();
         assert_eq!(
             encoded.get(..10),
-            Some(&b"B3NP\x1C\x04\x01\x02\x03\x04"[..])
+            Some(&b"B3NP\x1D\x04\x01\x02\x03\x04"[..])
         );
         assert_eq!(encoded.len(), 10 + PLAYER_STATE_SIZE);
     }
@@ -1763,18 +1753,6 @@ mod tests {
         let whole = Packet::Terms(Terms { save: Some(7) }).encode();
         let short = whole.get(..whole.len() - 1).unwrap_or_default();
         assert_eq!(Packet::decode(short), Err(DecodeError::Malformed));
-    }
-
-    #[test]
-    fn a_program_too_old_for_a_servers_save_reads_its_answer_as_a_newer_version() {
-        let answer = super::newer_program_needed();
-        // What a program of this protocol makes of it, which is all one of before can.
-        assert_eq!(
-            Packet::decode(&answer),
-            Err(DecodeError::WrongVersion(super::PROTOCOL_VERSION + 1))
-        );
-        // No larger than the Hello it answers, as nothing sent to one who is not let in is.
-        assert!(answer.len() <= super::HELLO_MIN_SIZE);
     }
 
     #[test]
@@ -1826,32 +1804,32 @@ mod tests {
     #[test]
     fn out_of_range_values_are_rejected() {
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x02\x10"),
+            Packet::decode(b"B3NP\x1D\x02\x10"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x03\x06"),
+            Packet::decode(b"B3NP\x1D\x03\x06"),
             Err(DecodeError::Malformed)
         );
-        assert_eq!(Packet::decode(b"B3NP\x1C\x63"), Err(DecodeError::Malformed));
+        assert_eq!(Packet::decode(b"B3NP\x1D\x63"), Err(DecodeError::Malformed));
         // Hits beyond the per-packet limit, an unknown kind, and a target outside the session.
-        let mut nine_hits = b"B3NP\x1C\x0C\x09".to_vec();
+        let mut nine_hits = b"B3NP\x1D\x0C\x09".to_vec();
         nine_hits.extend(std::iter::repeat_n([1, 1, 0, 1], 9).flatten());
         assert_eq!(Packet::decode(&nine_hits), Err(DecodeError::Malformed));
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x0C\x01\x01\x04\0\x01"),
+            Packet::decode(b"B3NP\x1D\x0C\x01\x01\x04\0\x01"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x0D\x01\x10\x01\0\x01"),
+            Packet::decode(b"B3NP\x1D\x0D\x01\x10\x01\0\x01"),
             Err(DecodeError::Malformed)
         );
         // A snapshot can never list sixteen others.
-        let mut too_many = b"B3NP\x1C\x05\0\0\0\0\xFF\xFF\x10".to_vec();
+        let mut too_many = b"B3NP\x1D\x05\0\0\0\0\xFF\xFF\x10".to_vec();
         too_many.extend(std::iter::repeat_n(0, 16 * (1 + 4 + PLAYER_STATE_SIZE)));
         assert_eq!(Packet::decode(&too_many), Err(DecodeError::Malformed));
         // A state for player 1, who the present mask says is not there.
-        let mut absent = b"B3NP\x1C\x05\0\0\0\0\0\x01\x01\x01".to_vec();
+        let mut absent = b"B3NP\x1D\x05\0\0\0\0\0\x01\x01\x01".to_vec();
         absent.extend(std::iter::repeat_n(0, 4 + PLAYER_STATE_SIZE));
         assert_eq!(Packet::decode(&absent), Err(DecodeError::Malformed));
     }
@@ -1860,7 +1838,7 @@ mod tests {
     fn object_states_must_name_objects_and_fit_the_limit() {
         let objects = |gone_children: &[u16], states: Vec<ObjectState>| {
             // Objects, level 16, area 1, send slot 5, no numbered object gone.
-            let mut encoded = b"B3NP\x1C\x12\0\x10\x01\0\0\0\x05".to_vec();
+            let mut encoded = b"B3NP\x1D\x12\0\x10\x01\0\0\0\x05".to_vec();
             encoded.extend([0; 32]);
             encoded.push(u8::try_from(gone_children.len()).unwrap_or(0));
             for name in gone_children {
@@ -1930,7 +1908,7 @@ mod tests {
             object.copy_from_slice(&241_u16.to_be_bytes());
         }
         assert_eq!(Packet::decode(&wrong), Err(DecodeError::Malformed));
-        let mut too_many = b"B3NP\x1C\x14\x09".to_vec();
+        let mut too_many = b"B3NP\x1D\x14\x09".to_vec();
         too_many.extend(std::iter::repeat_n([0, 9, 1, 0, 1, 0, 0, 0xC0, 1, 0, 0], 9).flatten());
         assert_eq!(Packet::decode(&too_many), Err(DecodeError::Malformed));
     }

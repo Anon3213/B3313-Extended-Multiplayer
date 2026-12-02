@@ -4,9 +4,7 @@
 //! A server may keep the save its players play (its settings' `progress = own`). A player's
 //! own save is then never to be played there, so their program asks the server its terms
 //! before it starts the game, starts it with a save apart from the player's, and says so as it
-//! joins. All of it rides in the handshake's two payloads, which programs of before left
-//! empty or never read: what the programs tell each other is otherwise as it was, and those of
-//! before and after still join each other wherever no save is the server's.
+//! joins. All of it rides in the handshake's two payloads.
 
 /// What a server asks of whoever joins its session of one game.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,9 +38,6 @@ impl Terms {
 /// What a bridge says in its first handshake message, of the save its game plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Claim {
-    /// Nothing: a program of before these were said, whose game plays the player's own save
-    /// and which could not have done otherwise.
-    Legacy,
     /// It is not joining yet: it asks the terms, to start its game by them.
     Ask,
     /// Its game plays the player's own save.
@@ -56,9 +51,6 @@ pub enum Claim {
 pub enum Standing {
     /// The game plays the save the session wants played.
     Fits,
-    /// The session's save is the server's, and the program is too old to play any save but
-    /// the player's own.
-    Outdated,
     /// The game plays another save than the session wants: the player's own where the server's
     /// is wanted, or a server's where the player's own is, or a server's save since emptied.
     OtherSave,
@@ -78,11 +70,10 @@ impl Claim {
         }
     }
 
-    /// The claim as the first handshake message carries it: nothing at all for `Legacy`.
+    /// The claim as the first handshake message carries it.
     #[must_use]
     pub fn encode(self) -> Vec<u8> {
         match self {
-            Self::Legacy => Vec::new(),
             Self::Ask => vec![CLAIM_ASK],
             Self::OwnSave => vec![CLAIM_OWN_SAVE],
             Self::ServerSave(save) => {
@@ -99,7 +90,6 @@ impl Claim {
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Self {
         match bytes {
-            [] => Self::Legacy,
             [CLAIM_ASK] => Self::Ask,
             [CLAIM_SERVER_SAVE, save @ ..] => match <[u8; 8]>::try_from(save) {
                 Ok(save) => Self::ServerSave(u64::from_be_bytes(save)),
@@ -114,9 +104,8 @@ impl Claim {
     #[must_use]
     pub fn standing(self, terms: Terms) -> Standing {
         match (self, terms.save) {
-            (Self::Legacy | Self::OwnSave | Self::Ask, None) => Standing::Fits,
+            (Self::OwnSave | Self::Ask, None) => Standing::Fits,
             (Self::ServerSave(played), Some(wanted)) if played == wanted => Standing::Fits,
-            (Self::Legacy, Some(_)) => Standing::Outdated,
             _ => Standing::OtherSave,
         }
     }
@@ -130,33 +119,26 @@ mod tests {
     const SERVERS: Terms = Terms { save: Some(7) };
 
     #[test]
-    fn a_claim_reads_back_and_a_program_of_before_says_nothing() {
-        let claims = [
-            Claim::Legacy,
-            Claim::Ask,
-            Claim::OwnSave,
-            Claim::ServerSave(u64::MAX - 1),
-        ];
+    fn a_claim_reads_back() {
+        let claims = [Claim::Ask, Claim::OwnSave, Claim::ServerSave(u64::MAX - 1)];
         for claim in claims {
             assert_eq!(Claim::decode(&claim.encode()), claim);
         }
-        assert_eq!(Claim::Legacy.encode(), Vec::<u8>::new());
         assert_eq!(Claim::of(OWN), Claim::OwnSave);
         assert_eq!(Claim::of(SERVERS), Claim::ServerSave(7));
     }
 
     #[test]
     fn what_is_not_known_is_taken_for_the_players_own_save() {
-        // A kind a newer program may say, and a server's save cut short or run over.
-        for unknown in [&[9_u8][..], &[3], &[3, 0, 0, 0], &[3; 12], &[1, 1], &[2, 0]] {
+        // Nothing, a kind a newer program may say, and a server's save cut short or run over.
+        for unknown in [&[][..], &[9], &[3], &[3, 0, 0, 0], &[3; 12], &[1, 1], &[2, 0]] {
             assert_eq!(Claim::decode(unknown), Claim::OwnSave, "{unknown:?}");
         }
     }
 
     #[test]
     fn only_the_save_a_session_wants_is_played_in_it() {
-        // Where players play their own saves, any program does, of before or after.
-        assert_eq!(Claim::Legacy.standing(OWN), Standing::Fits);
+        // Where players play their own saves, a game that plays its player's own does.
         assert_eq!(Claim::OwnSave.standing(OWN), Standing::Fits);
         // But not a game started with a server's save, whose progress would never reach the
         // player's own.
@@ -166,7 +148,5 @@ mod tests {
         assert_eq!(Claim::ServerSave(7).standing(SERVERS), Standing::Fits);
         assert_eq!(Claim::ServerSave(8).standing(SERVERS), Standing::OtherSave);
         assert_eq!(Claim::OwnSave.standing(SERVERS), Standing::OtherSave);
-        // And a program of before cannot be, which is told another way.
-        assert_eq!(Claim::Legacy.standing(SERVERS), Standing::Outdated);
     }
 }
