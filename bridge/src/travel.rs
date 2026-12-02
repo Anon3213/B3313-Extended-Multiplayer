@@ -136,10 +136,11 @@ pub fn command(line: &str) -> Option<Result<Order, String>> {
     Some(order)
 }
 
-/// The chat's help for these commands, and `/map` (`crate::people`), which the server's own
-/// `/help` does not know of.
+/// The chat's help for these commands, `/map` (`crate::people`) and `/track`
+/// (`crate::tracking`), which the server's own `/help` does not know of.
 pub const COMMANDS_HELP: &str = "In your own game: /warp <level> [area], /goto <player>, \
-                                 /follow <player>, /stop, /map (shows or hides the minimap).";
+                                 /follow <player>, /stop, /map (shows or hides the minimap), \
+                                 /track <player> (marks them out on it).";
 
 fn warp_command(words: &[&str]) -> Result<Order, String> {
     const USAGE: &str = "Usage: /warp <level> [area], as /warp 9 or /warp 9 2.";
@@ -1308,7 +1309,15 @@ mod tests {
     /// came to have by one of these names would never reach it from any game.
     #[test]
     fn the_bridges_own_commands_are_none_of_the_servers() {
-        for line in ["/warp 9 1", "/goto Luigi", "/follow Luigi", "/stop", "/map"] {
+        for line in [
+            "/warp 9 1",
+            "/goto Luigi",
+            "/follow Luigi",
+            "/stop",
+            "/map",
+            "/track Luigi",
+            "/track",
+        ] {
             let answer = b3313_server::commands::read(line);
             assert!(
                 answer.is_err_and(|why| why.contains("is not a command")),

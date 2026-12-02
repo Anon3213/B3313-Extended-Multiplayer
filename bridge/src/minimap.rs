@@ -8,6 +8,11 @@
 //! at the map's edge if they are beyond it; one in another area of the level is a dot at the
 //! door, pipe or other warp of this area that leads there, if one does. Areas have their own
 //! coordinates, so where in it they are cannot be drawn.
+//!
+//! Each player is drawn in the color of their cap. The picture has sixteen colors, ten of them
+//! left for players, and sixteen players may wear sixteen outfits: the outfits on the map are
+//! given those ten anew each time it is drawn, the tracked player's first, and whoever is left
+//! over is drawn in a gray that is no outfit's.
 
 use crate::game::Surface;
 use crate::layout::len;
@@ -32,7 +37,11 @@ const WALL_NORMAL: f32 = 0.01;
 /// A mark at the map's edge stands this far in from it, so its outline shows whole.
 const EDGE_INSET: f32 = 3.0;
 
-/// The palette's places. Players' colors take what follows `FIRST_PLAYER`.
+/// How far from a tracked player their ring is, in pixels: out past their arrow's outline.
+const RING_RADIUS: f32 = 6.0;
+
+/// The palette's places. Players' colors take what follows `FIRST_PLAYER`; players past the
+/// last are drawn in `SHARED`, a gray no outfit has.
 const BACKDROP: u8 = 0;
 const FLOOR: u8 = 1;
 const WALL: u8 = 2;
@@ -40,6 +49,7 @@ const FRAME: u8 = 3;
 const OUTLINE: u8 = 4;
 const YOU: u8 = 5;
 const FIRST_PLAYER: u8 = 6;
+const SHARED: u8 = FRAME;
 const _: () = assert!(
     FIRST_PLAYER == 6,
     "COLORS_FIXED has a color for each place before it"
@@ -208,7 +218,8 @@ impl View {
     }
 }
 
-/// What a mark on the map stands for.
+/// What a mark on the map stands for. A player `tracked` (`/track`) is marked out: ringed
+/// where the picture has them, or an arrow at its edge pointing the way to them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mark {
     /// The local Mario, at the middle, facing `yaw`.
@@ -219,9 +230,107 @@ pub enum Mark {
         position: [f32; 3],
         yaw: i16,
         outfit: Outfit,
+        tracked: bool,
     },
     /// Another player in another area of the level, through the warp at `position`: a dot.
-    Through { position: [f32; 3], outfit: Outfit },
+    Through {
+        position: [f32; 3],
+        outfit: Outfit,
+        tracked: bool,
+    },
+}
+
+/// Another player's mark as it goes on the picture.
+struct Placed {
+    at: [f32; 2],
+    /// Whether it was beyond the picture and is at its edge, on the way to them.
+    beyond: bool,
+    /// The way they face on the picture, for a player in this area; none for a warp's dot.
+    facing: Option<[f32; 2]>,
+    outfit: Outfit,
+    tracked: bool,
+}
+
+impl Placed {
+    fn of(mark: &Mark, view: &View) -> Option<Self> {
+        let flat = |[x, _, z]: [f32; 3]| [x, z];
+        let (position, facing, outfit, tracked) = match *mark {
+            Mark::You { .. } => return None,
+            Mark::Player {
+                position,
+                yaw,
+                outfit,
+                tracked,
+            } => (position, Some(view.facing(yaw)), outfit, tracked),
+            Mark::Through {
+                position,
+                outfit,
+                tracked,
+            } => (position, None, outfit, tracked),
+        };
+        let (at, beyond) = on_picture(view.place(flat(position)));
+        Some(Self {
+            at,
+            beyond,
+            facing,
+            outfit,
+            tracked,
+        })
+    }
+
+    /// Which marks are given a palette place of their own first: the tracked player, then
+    /// those near enough to be arrows, then the dots.
+    fn precedence(&self) -> u8 {
+        match (self.tracked, self.facing.is_some() && !self.beyond) {
+            (true, _) => 0,
+            (false, true) => 1,
+            (false, false) => 2,
+        }
+    }
+}
+
+/// The palette place each of `others` is drawn in, as their cap's color, which this sets in
+/// `palette`. Each outfit on the map takes a place while any are left, in `precedence`, so
+/// players wearing the same share one. Past the last, a player is drawn in `SHARED`: in
+/// another outfit's color they would be taken for whoever wears it.
+fn inks(others: &[Placed], palette: &mut [u16; COLORS]) -> Vec<u8> {
+    let mut order: Vec<(usize, &Placed)> = others.iter().enumerate().collect();
+    order.sort_by_key(|(_, other)| other.precedence());
+    let mut given: Vec<Outfit> = Vec::new();
+    let mut inks = vec![SHARED; others.len()];
+    for (index, other) in order {
+        let place = match given.iter().position(|&outfit| outfit == other.outfit) {
+            Some(known) => Some(known),
+            None if usize::from(FIRST_PLAYER) + given.len() < COLORS => {
+                given.push(other.outfit);
+                Some(given.len() - 1)
+            }
+            None => None,
+        };
+        let ink = place
+            .and_then(|place| u8::try_from(usize::from(FIRST_PLAYER) + place).ok())
+            .unwrap_or(SHARED);
+        if ink != SHARED
+            && let Some(color_there) = palette.get_mut(usize::from(ink))
+        {
+            *color_there = color(other.outfit.cap());
+        }
+        if let Some(slot) = inks.get_mut(index) {
+            *slot = ink;
+        }
+    }
+    inks
+}
+
+/// The way from the picture's middle out to `at`, as a step of one pixel.
+fn outward(at: [f32; 2]) -> [f32; 2] {
+    let (dx, dy) = (at[0] - HALF, at[1] - HALF);
+    let length = dx.hypot(dy);
+    if length > 0.0 {
+        [dx / length, dy / length]
+    } else {
+        [0.0, -1.0]
+    }
 }
 
 /// The picture the game shows, in its own formats: two pixels a byte, the left one high, row
@@ -377,6 +486,40 @@ impl Canvas {
         self.outline(&filled);
     }
 
+    /// A ring `RING_RADIUS` about `at`, a pixel wide, outlined.
+    fn ring(&mut self, at: [f32; 2], ink: u8) {
+        let [column, row] = [pixel_of(at[0]), pixel_of(at[1])];
+        let reach = pixel_of(RING_RADIUS) + 2;
+        let mut filled = Vec::new();
+        for r in row - reach..=row + reach {
+            for c in column - reach..=column + reach {
+                let distance = (place_of(c) + 0.5 - at[0]).hypot(place_of(r) + 0.5 - at[1]);
+                if (distance - RING_RADIUS).abs() < 0.5 {
+                    self.set(c, r, ink);
+                    filled.push([c, r]);
+                }
+            }
+        }
+        self.outline(&filled);
+    }
+
+    /// Another player's mark: an arrow where they are in this area, or a dot at a warp toward
+    /// them or at the edge on the way to them. A tracked player is ringed, or, beyond the
+    /// edge, an arrow there pointing the way to them.
+    fn player(&mut self, other: &Placed, ink: u8) {
+        if other.tracked && other.beyond {
+            self.arrow(other.at, outward(other.at), ink);
+            return;
+        }
+        if other.tracked {
+            self.ring(other.at, ink);
+        }
+        match other.facing {
+            Some(facing) if !other.beyond => self.arrow(other.at, facing, ink),
+            _ => self.dot(other.at, ink),
+        }
+    }
+
     fn frame(&mut self) {
         for i in 0..=LAST {
             for (column, row) in [(i, 0), (i, LAST), (0, i), (LAST, i)] {
@@ -476,46 +619,22 @@ pub fn draw(terrain: &Terrain, view: &View, marks: &[Mark]) -> Picture {
     for (place, rgb) in palette.iter_mut().zip(COLORS_FIXED) {
         *place = color(rgb);
     }
-    // Each outfit on the map takes the next palette place; past the last, they share it.
-    let mut outfits: Vec<Outfit> = Vec::new();
-    let mut ink_of = |outfit: Outfit, palette: &mut [u16; COLORS]| {
-        let index = outfits
-            .iter()
-            .position(|&known| known == outfit)
-            .unwrap_or_else(|| {
-                outfits.push(outfit);
-                outfits.len() - 1
-            });
-        let ink = (usize::from(FIRST_PLAYER) + index).min(COLORS - 1);
-        if let Some(place) = palette.get_mut(ink) {
-            *place = color(outfit.cap());
-        }
-        u8::try_from(ink).unwrap_or(FIRST_PLAYER)
-    };
-    let flat = |[x, _, z]: [f32; 3]| [x, z];
-    for mark in marks {
-        match *mark {
-            Mark::You { .. } => {}
-            Mark::Player {
-                position,
-                yaw,
-                outfit,
-            } => {
-                let ink = ink_of(outfit, &mut palette);
-                match on_picture(view.place(flat(position))) {
-                    (at, false) => canvas.arrow(at, view.facing(yaw), ink),
-                    (at, true) => canvas.dot(at, ink),
-                }
-            }
-            Mark::Through { position, outfit } => {
-                let ink = ink_of(outfit, &mut palette);
-                canvas.dot(on_picture(view.place(flat(position))).0, ink);
-            }
-        }
+    let others: Vec<Placed> = marks
+        .iter()
+        .filter_map(|mark| Placed::of(mark, view))
+        .collect();
+    let inks = inks(&others, &mut palette);
+    // The tracked player over the others, and the local Mario over everyone.
+    let (tracked, untracked): (Vec<_>, Vec<_>) = others
+        .iter()
+        .zip(inks)
+        .partition(|(other, _)| other.tracked);
+    for (other, ink) in untracked.into_iter().chain(tracked) {
+        canvas.player(other, ink);
     }
     for mark in marks {
         if let Mark::You { yaw } = *mark {
-            canvas.arrow(view.place(flat(view.center)), view.facing(yaw), YOU);
+            canvas.arrow([HALF, HALF], view.facing(yaw), YOU);
         }
     }
     Picture {
@@ -528,7 +647,7 @@ pub fn draw(terrain: &Terrain, view: &View, marks: &[Mark]) -> Picture {
 mod tests {
     use super::{
         BACKDROP, FIRST_PLAYER, FLOOR, FRAME, HALF, Mark, OUTLINE, Picture, SIDE, Terrain,
-        UNITS_PER_PIXEL, View, WALL, YOU, color, draw,
+        UNITS_PER_PIXEL, View, WALL, YOU, color, draw, pixel_of,
     };
     use crate::game::Surface;
     use b3313_protocol::Outfit;
@@ -659,14 +778,11 @@ mod tests {
             &Terrain::default(),
             &view,
             &[
-                Mark::Player {
-                    position: [0.0, 0.0, near],
-                    yaw: 0,
-                    outfit: red,
-                },
+                player([0.0, 0.0, near], red, false),
                 Mark::Through {
                     position: [0.0, 0.0, -100_000.0],
                     outfit: green,
+                    tracked: false,
                 },
                 Mark::You { yaw: 0 },
             ],
@@ -686,6 +802,214 @@ mod tests {
         Ok(())
     }
 
+    /// The palette place of the pixel where the world's point `[x, z]` is drawn.
+    fn ink_at(picture: &Picture, view: &View, [x, z]: [f32; 2]) -> Option<u8> {
+        let [column, row] = view
+            .place([x, z])
+            .map(|place| usize::try_from(pixel_of(place)));
+        pixel(picture, column.ok()?, row.ok()?)
+    }
+
+    fn player(position: [f32; 3], outfit: Outfit, tracked: bool) -> Mark {
+        Mark::Player {
+            position,
+            yaw: 0,
+            outfit,
+            tracked,
+        }
+    }
+
+    /// More outfits than the palette has places: whoever has none is drawn in a color that is
+    /// no outfit's, never in another player's, and the tracked player and those near enough to
+    /// be arrows are given theirs before the dots at the edge.
+    #[test]
+    fn players_past_the_palettes_places_share_a_color_that_is_nobodys_outfit() {
+        let view = looking_north([0.0; 3]);
+        let outfits: Vec<Outfit> = Outfit::all().collect();
+        let caps: Vec<u16> = outfits.iter().map(|outfit| color(outfit.cap())).collect();
+        // Twelve players on the picture, ten pixels apart, the tracked one listed last.
+        let places: Vec<[f32; 2]> = (0..12_u8)
+            .map(|i| {
+                let column = f32::from(i % 6) * 10.0 - 25.0;
+                let row = if i < 6 { -12.0 } else { 12.0 };
+                [column * UNITS_PER_PIXEL, row * UNITS_PER_PIXEL]
+            })
+            .collect();
+        let mut marks: Vec<Mark> = places
+            .iter()
+            .zip(&outfits)
+            .enumerate()
+            .map(|(i, (&[x, z], &outfit))| player([x, 0.0, z], outfit, i == 11))
+            .collect();
+        marks.push(Mark::You { yaw: 0 });
+        let picture = draw(&Terrain::default(), &view, &marks);
+        let mut own = 0;
+        for (i, (&place, outfit)) in places.iter().zip(&outfits).enumerate() {
+            let ink = ink_at(&picture, &view, place);
+            let shown = ink.and_then(|ink| palette(&picture, ink));
+            let is_own = shown == Some(color(outfit.cap()));
+            if is_own {
+                own += 1;
+            } else {
+                // Not another player's outfit, and not the local Mario's color either.
+                assert!(
+                    shown.is_some_and(|shown| !caps.contains(&shown)),
+                    "player {i}"
+                );
+                assert_ne!(ink, Some(YOU), "player {i}");
+            }
+            if i == 11 {
+                assert!(is_own, "the tracked player keeps their color");
+            }
+        }
+        assert_eq!(
+            own,
+            16 - 6,
+            "every place after the fixed ones holds an outfit"
+        );
+
+        // Ten dots at the edge first, then one player on the picture: the one on the picture
+        // has their own color.
+        let mut marks: Vec<Mark> = outfits
+            .iter()
+            .take(10)
+            .map(|&outfit| player([0.0, 0.0, -100_000.0], outfit, false))
+            .collect();
+        let Some(&last) = outfits.get(10) else {
+            unreachable!("there are sixteen outfits");
+        };
+        let near = [0.0, 15.0 * UNITS_PER_PIXEL];
+        marks.push(player([near[0], 0.0, near[1]], last, false));
+        let picture = draw(&Terrain::default(), &view, &marks);
+        let ink = ink_at(&picture, &view, near);
+        assert_eq!(
+            ink.and_then(|ink| palette(&picture, ink)),
+            Some(color(last.cap()))
+        );
+    }
+
+    /// The pixels of `ink` in each row of the picture, from the top.
+    fn ink_per_row(picture: &Picture, ink: u8) -> Vec<usize> {
+        (0..SIDE)
+            .map(|row| {
+                (0..SIDE)
+                    .filter(|&column| pixel(picture, column, row) == Some(ink))
+                    .count()
+            })
+            .collect()
+    }
+
+    /// The pixels of `ink` in the first and the last row that has any, from the top.
+    fn ends(rows: &[usize]) -> Option<(usize, usize)> {
+        let mut drawn = rows.iter().copied().filter(|&count| count > 0);
+        let first = drawn.next()?;
+        Some((first, drawn.next_back().unwrap_or(first)))
+    }
+
+    #[test]
+    fn a_tracked_player_beyond_the_edge_is_an_arrow_there_pointing_toward_them()
+    -> Result<(), &'static str> {
+        let view = looking_north([0.0; 3]);
+        let red = Outfit::named("red").ok_or("red is an outfit")?;
+        for (z, tip_up) in [(100_000.0, true), (-100_000.0, false)] {
+            // Facing away from the way to them: the arrow is the way to them, not their own.
+            let mark = Mark::Player {
+                position: [0.0, 0.0, z],
+                yaw: if tip_up { i16::MIN } else { 0 },
+                outfit: red,
+                tracked: true,
+            };
+            let picture = draw(&Terrain::default(), &view, &[mark]);
+            assert_eq!(palette(&picture, FIRST_PLAYER), Some(color(red.cap())));
+            let rows = ink_per_row(&picture, FIRST_PLAYER);
+            let (top, bottom) = ends(&rows).ok_or("the arrow is drawn")?;
+            // An arrow's tip is narrower than its back; a dot's rows are all as wide.
+            assert_eq!(top < bottom, tip_up, "toward {z}: {rows:?}");
+            let drawn_in: Vec<usize> = (0..SIDE)
+                .filter(|&row| rows.get(row).is_some_and(|&count| count > 0))
+                .collect();
+            let near_edge = |row: usize| if tip_up { row < 8 } else { row > SIDE - 8 };
+            assert!(drawn_in.iter().all(|&row| near_edge(row)), "{drawn_in:?}");
+
+            // Not tracked, the same player is a dot.
+            let untracked = Mark::Player {
+                position: [0.0, 0.0, z],
+                yaw: 0,
+                outfit: red,
+                tracked: false,
+            };
+            let picture = draw(&Terrain::default(), &view, &[untracked]);
+            let (top, bottom) =
+                ends(&ink_per_row(&picture, FIRST_PLAYER)).ok_or("the dot is drawn")?;
+            assert_eq!(top, bottom);
+        }
+        Ok(())
+    }
+
+    /// The pixels of `ink` between `inner` and `outer` pixels from `at`, `[column, row]`, in
+    /// the four directions about it.
+    fn ink_around(
+        picture: &Picture,
+        at: [usize; 2],
+        (inner, outer): (usize, usize),
+        ink: u8,
+    ) -> [bool; 4] {
+        let [column, row] = at;
+        let found = |step: &dyn Fn(usize) -> Option<(usize, usize)>| {
+            (inner..=outer).any(|distance| {
+                step(distance).is_some_and(|(c, r)| pixel(picture, c, r) == Some(ink))
+            })
+        };
+        [
+            found(&|d| Some((column, row.checked_sub(d)?))),
+            found(&|d| Some((column, row + d))),
+            found(&|d| Some((column.checked_sub(d)?, row))),
+            found(&|d| Some((column + d, row))),
+        ]
+    }
+
+    #[test]
+    fn a_tracked_player_on_the_picture_and_a_warp_toward_one_are_ringed_in_their_color()
+    -> Result<(), &'static str> {
+        let view = looking_north([0.0; 3]);
+        let green = Outfit::named("green").ok_or("green is an outfit")?;
+        let half = SIDE / 2;
+        let ahead = 15.0 * UNITS_PER_PIXEL;
+        let beside = 12.0 * UNITS_PER_PIXEL;
+        let at_player = [half, half - 15];
+        let at_warp = [half - 12, half];
+        let marks = |tracked: bool| {
+            [
+                player([0.0, 0.0, ahead], green, tracked),
+                Mark::Through {
+                    position: [beside, 0.0, 0.0],
+                    outfit: green,
+                    tracked,
+                },
+            ]
+        };
+        let ringed = draw(&Terrain::default(), &view, &marks(true));
+        let plain = draw(&Terrain::default(), &view, &marks(false));
+        // A ring some five to seven pixels out, past the arrow's and the dot's outlines.
+        for at in [at_player, at_warp] {
+            assert_eq!(
+                ink_around(&ringed, at, (5, 7), FIRST_PLAYER),
+                [true; 4],
+                "{at:?}"
+            );
+            assert_eq!(
+                ink_around(&plain, at, (5, 7), FIRST_PLAYER),
+                [false; 4],
+                "{at:?}"
+            );
+        }
+        // The arrow and the dot are still there, in the tracked player's color.
+        assert_eq!(pixel(&ringed, half, half - 15), Some(FIRST_PLAYER));
+        assert_eq!(pixel(&ringed, half - 12, half), Some(FIRST_PLAYER));
+        assert_eq!(palette(&ringed, FIRST_PLAYER), Some(color(green.cap())));
+        Ok(())
+    }
+
     #[test]
     fn two_players_300_units_apart_are_two_arrows() -> Result<(), &'static str> {
         let view = looking_north([0.0, 0.0, 0.0]);
@@ -693,15 +1017,13 @@ mod tests {
             return Err("red and green are outfits");
         };
         let aside = 3.0 * UNITS_PER_PIXEL;
-        let player = |x: f32, outfit| Mark::Player {
-            position: [x, 0.0, 0.0],
-            yaw: 0,
-            outfit,
-        };
         let picture = draw(
             &Terrain::default(),
             &view,
-            &[player(aside, red), player(-aside, green)],
+            &[
+                player([aside, 0.0, 0.0], red, false),
+                player([-aside, 0.0, 0.0], green, false),
+            ],
         );
         // Three pixels either side of the middle: the two columns between are neither's.
         let half = SIDE / 2;
