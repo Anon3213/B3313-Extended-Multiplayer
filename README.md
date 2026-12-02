@@ -168,8 +168,11 @@ altogether. The panel asks the server as you join, and says so on the **Play** p
 If the server goes quiet, or its owner restarts it, your game keeps running on its own and
 reconnects by itself for up to two minutes. The chat tells you when this happens. If the server
 kept running, you come back with your name, and as host or moderator if you were one: nobody
-else can take them while you may still come back. If the server is stopped for good, or the
-host ends the session, everyone's session ends.
+else can take them while you may still come back. If your game or the panel was restarted
+meanwhile, you have your name back only by joining from the same internet connection, and are
+host again only if you join with the host password; a moderator asks the host to make them one
+again. If the server is stopped for good, or the host ends the session, everyone's session
+ends.
 
 ### Pausing
 

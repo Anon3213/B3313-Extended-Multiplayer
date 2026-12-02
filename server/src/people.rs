@@ -8,7 +8,8 @@
 //! A player the session loses (their bridge went silent, or said it will join again) keeps a
 //! seat: their name and role, which nobody else may take until their bridge comes back with the
 //! token it was given (`secure::Token`) or `REJOIN_WINDOW` has passed. One who leaves for good,
-//! or is removed, keeps none.
+//! or is removed, keeps none. A bridge started anew, which knows no token, has the name back
+//! from the IP address its player was lost from, and nothing more.
 
 use crate::commands::{self, Rule};
 use crate::limits::Bucket;
@@ -17,6 +18,7 @@ use b3313_protocol::{
     Ack, ChatLine, Inbox, MAX_LINES_PER_PACKET, MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH, Message, Name,
     Outbox, Outfit, Packet, PlayerId, Role, RosterEntry, SESSION_SIZE, Stream,
 };
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 /// A bridge that has not said who its player is by this long after joining gets a name made up
@@ -122,6 +124,8 @@ pub struct Seat {
     role: Role,
     outfit: Option<Outfit>,
     knows_host_password: bool,
+    /// The IP address the player last played from, in its canonical form.
+    ip: IpAddr,
     /// When it is kept no longer.
     until: Instant,
 }
@@ -165,6 +169,8 @@ struct Member {
     /// Whether the bridge gave the host password, so that the role is theirs once nobody
     /// holds it and nobody may come back to claim it.
     knows_host_password: bool,
+    /// The IP address the player plays from, in its canonical form.
+    ip: IpAddr,
     /// Whether the bridge has introduced itself: it may once.
     introduced: bool,
     /// When the player last changed their name with `/name`.
@@ -191,6 +197,7 @@ impl Member {
             role: self.role,
             outfit: self.outfit,
             knows_host_password: self.knows_host_password,
+            ip: self.ip,
             until,
         }
     }
@@ -232,9 +239,9 @@ impl People {
         self.members.get_mut(usize::from(player.get()))?.as_mut()
     }
 
-    /// Takes in a player who has just joined and was given `token`; they are listed once they
-    /// have a name.
-    pub fn join(&mut self, player: PlayerId, token: Token, now: Instant) {
+    /// Takes in a player who has just joined from `ip` and was given `token`; they are listed
+    /// once they have a name.
+    pub fn join(&mut self, player: PlayerId, token: Token, ip: IpAddr, now: Instant) {
         if let Some(slot) = self.members.get_mut(usize::from(player.get())) {
             *slot = Some(Member {
                 name: None,
@@ -243,6 +250,7 @@ impl People {
                 joined: now,
                 tokens: (token, None),
                 knows_host_password: false,
+                ip: ip.to_canonical(),
                 introduced: false,
                 renamed: None,
                 says: Inbox::default(),
@@ -329,6 +337,28 @@ impl People {
             seat,
             from: Some(from),
         })
+    }
+
+    /// Gives up the seat kept under the name `wanted`, whatever the case of its letters, if
+    /// its player was last at the IP address `player` plays from, and returns the role it
+    /// kept: `player`, who asked for that name with no token, is to have the name, and no
+    /// more. A bridge started anew, as after its emulator or panel was, knows no token, and
+    /// its player would otherwise be kept from their own name by their own seat.
+    ///
+    /// Weaker than the token, as others may play from the same address, which is why only
+    /// the name is given back this way.
+    pub fn give_up_seat_named(&mut self, wanted: &Name, player: PlayerId) -> Option<Role> {
+        let ip = self.member(player)?.ip;
+        if reads_as_number(wanted.as_str()) {
+            return None;
+        }
+        let is_it = |seat: &Seat| {
+            let is_named = (seat.name.as_ref())
+                .is_some_and(|name| name.as_str().eq_ignore_ascii_case(wanted.as_str()));
+            is_named && seat.ip == ip
+        };
+        let index = self.seats.iter().position(is_it)?;
+        Some(self.seats.remove(index).role)
     }
 
     /// Gives `player`, whose bridge came back with `token`, what `seat` kept for them: their
@@ -930,6 +960,11 @@ mod tests {
         Token::generate().unwrap_or_else(|_| unreachable!("the system gives random numbers"))
     }
 
+    /// Where every player of these tests plays from.
+    fn home() -> std::net::IpAddr {
+        std::net::Ipv4Addr::LOCALHOST.into()
+    }
+
     fn message(text: &str) -> Message {
         Message::new(text).unwrap_or_else(|| unreachable!("the test's message is not empty"))
     }
@@ -939,7 +974,7 @@ mod tests {
         let mut people = People::default();
         for (index, text) in names.iter().enumerate() {
             let player = id(u8::try_from(index).unwrap_or(0));
-            people.join(player, token(), now);
+            people.join(player, token(), home(), now);
             people.introduce(player, Some(&name(text)), (index == 0, index == 0));
         }
         people
@@ -976,7 +1011,7 @@ mod tests {
     fn a_chat_line_is_sent_until_its_player_has_it() {
         let mut people = People::default();
         let now = Instant::now();
-        people.join(id(0), token(), now);
+        people.join(id(0), token(), home(), now);
         people.tell(id(0), "hello");
         let said = |people: &mut People| -> Vec<u16> {
             let packets = people.packets_for(id(0), false, false);
@@ -1023,7 +1058,7 @@ mod tests {
     fn a_name_already_taken_gets_a_number_and_a_silent_bridge_gets_one_made_up() {
         let now = Instant::now();
         let mut people = people(&["Mario", "mario"], now);
-        people.join(id(2), token(), now);
+        people.join(id(2), token(), home(), now);
         assert_eq!(people.name_the_silent(now), []);
         let late = now + INTRODUCTION_GRACE;
         assert_eq!(people.name_the_silent(late), [(id(2), name("Player 2"))]);
@@ -1068,7 +1103,7 @@ mod tests {
         people.hold_seat(id(0), until);
         people.leave(id(0), "lost their connection");
         for round in 0..3 * super::SEATS_KEPT {
-            people.join(id(1), token(), now);
+            people.join(id(1), token(), home(), now);
             people.introduce(id(1), Some(&name(&format!("Toad {round}"))), (false, false));
             people.hold_seat(id(1), until);
             people.leave(id(1), "lost their connection");
@@ -1092,10 +1127,10 @@ mod tests {
         let late = now + INTRODUCTION_GRACE;
         for _ in 0..3 * super::SEATS_KEPT {
             // Never said: named by the server once the grace is over.
-            people.join(id(2), token(), now);
+            people.join(id(2), token(), home(), now);
             people.name_the_silent(late);
             // Said, but gave no name, and has no role.
-            people.join(id(3), token(), now);
+            people.join(id(3), token(), home(), now);
             people.introduce(id(3), None, (false, false));
             for player in [id(2), id(3)] {
                 people.hold_seat(player, until);
@@ -1103,11 +1138,11 @@ mod tests {
             }
         }
 
-        people.join(id(4), token(), late);
+        people.join(id(4), token(), home(), late);
         let named = people.introduce(id(4), Some(&name("mario")), (false, false));
         assert_eq!(named, Some(name("mario 2")), "Mario's seat was pushed out");
         // Nor is the name the server gave held from whoever has that number next.
-        people.join(id(3), token(), late);
+        people.join(id(3), token(), home(), late);
         assert_eq!(
             people.introduce(id(3), None, (false, false)),
             Some(name("Player 3"))

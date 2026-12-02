@@ -521,7 +521,7 @@ impl Session {
             });
             self.joins += 1;
         }
-        self.people.join(player, token, now);
+        self.people.join(player, token, address.ip(), now);
         self.events.push(Event::Joined(player, address));
         Some(Packet::Welcome { player, token })
     }
@@ -576,8 +576,9 @@ impl Session {
 
     /// Takes a bridge's word on who its player is. With the token of a player lost to the
     /// session, or still here under another number, they are that player come back; otherwise
-    /// they have the name they asked for, made unlike the others', and the host's role if
-    /// their bridge knows the host password and nobody has the role or may come back to it.
+    /// they have the name they asked for, made unlike the others' (a name kept for a player
+    /// lost from their IP address is theirs to take), and the host's role if their bridge
+    /// knows the host password and nobody has the role or may come back to it.
     fn introduce(&mut self, player: PlayerId, introduced: &Introduced<'_>) {
         // A bridge says who its player is once. Checked before anything is done for it: a
         // player could otherwise have another removed, by showing a token again.
@@ -595,6 +596,10 @@ impl Session {
             self.come_back(player, (claimed, token), introduced.outfit, knows);
             return;
         }
+        // A bridge started anew knows no token. Asking for its player's name from where they
+        // were lost, it has that back, and a role only as anyone else would have it.
+        let back_from =
+            (introduced.name).and_then(|name| self.people.give_up_seat_named(name, player));
         let holder = self.people.host().filter(|&holder| holder != player);
         let is_host = knows && holder.is_none() && !self.people.host_seat_held();
         let said = (is_host, knows);
@@ -623,6 +628,10 @@ impl Session {
             self.people.tell(player, &line);
         } else if !host_password.is_empty() {
             self.events.push(Event::HostPasswordWrong(player));
+        }
+        if back_from == Some(Role::Moderator) {
+            let line = "Your game joined anew, so you are not a moderator now; the host can make you one again.";
+            self.people.tell(player, line);
         }
     }
 
@@ -2631,9 +2640,14 @@ mod tests {
     /// One tick's chat lines for the player at `port`, as text, which their bridge then
     /// acknowledges.
     fn chat_for(session: &mut Session, port: u16, now: Instant) -> Vec<String> {
+        chat_at(session, client(port), now)
+    }
+
+    /// As `chat_for`, for the player at `at`.
+    fn chat_at(session: &mut Session, at: SocketAddr, now: Instant) -> Vec<String> {
         let outgoing = session.tick(now).into_iter();
         let lines: Vec<_> = outgoing
-            .filter(|&(address, _)| address == client(port))
+            .filter(|&(address, _)| address == at)
             .filter_map(|(_, packet)| match packet {
                 Packet::Said(lines) => Some(lines),
                 _ => None,
@@ -2641,7 +2655,11 @@ mod tests {
             .flatten()
             .collect();
         if let Some(last) = lines.last() {
-            acknowledge(session, port, Stream::Chat, last.id, now);
+            let acks = Packet::Acks(vec![Ack {
+                stream: Stream::Chat,
+                id: last.id,
+            }]);
+            send(session, at, &acks, now);
         }
         let texts = lines.iter().map(|line| line.text.as_str().to_owned());
         texts.collect()
@@ -2773,14 +2791,24 @@ mod tests {
         (returning, knows): (Option<Token>, bool),
         now: Instant,
     ) {
-        send(session, client(port), &hello(), now);
+        join_again_at(session, (client(port), name), (returning, knows), now);
+    }
+
+    /// As `join_again`, from `at`.
+    fn join_again_at(
+        session: &mut Session,
+        (at, name): (SocketAddr, &str),
+        (returning, knows): (Option<Token>, bool),
+        now: Instant,
+    ) {
+        send(session, at, &hello(), now);
         let introduce = Packet::Introduce {
             name: Name::new(name),
             outfit: None,
             host_password: if knows { "my own" } else { "" }.to_owned(),
             returning,
         };
-        send(session, client(port), &introduce, now);
+        send(session, at, &introduce, now);
     }
 
     /// When a session loses everyone who was in `named_session` at `now`, who were last heard
@@ -2913,6 +2941,81 @@ mod tests {
         let all = names(&session);
         let marios = all.iter().filter(|name| *name == "Mario").count();
         assert_eq!(marios, 1, "{all:?}");
+    }
+
+    /// Another port at the IP address the player at `port` plays from, as a game started
+    /// anew on the same computer is given.
+    fn beside(port: u16) -> SocketAddr {
+        SocketAddr::new(client(port).ip(), 40_000 + port)
+    }
+
+    /// A bridge that started anew, as after the panel or the emulator was restarted, has no
+    /// token. From the IP address its player was lost from, asking for the player's name, it
+    /// has the name back; a role only as anyone else would have it.
+    #[test]
+    fn a_player_back_without_the_token_from_the_same_address_has_their_name_back() {
+        let now = Instant::now();
+        let lost = all_lost(now);
+        // The host, who knows the host password, and an ordinary player, who does not.
+        let mut session = named_session(now);
+        session.tick(lost);
+        join_again_at(&mut session, (beside(0), "Mario"), (None, true), lost);
+        join_again_at(&mut session, (beside(1), "luigi"), (None, false), lost);
+        assert_eq!(names(&session), ["Mario", "luigi"]);
+        assert_eq!(hosts(&session), ["Mario"]);
+
+        // A token that is nobody's is as none.
+        let mut session = named_session(now);
+        session.tick(lost);
+        let guessed = Token::generate().ok();
+        join_again_at(&mut session, (beside(0), "Mario"), (guessed, true), lost);
+        assert_eq!(names(&session), ["Mario"]);
+        assert_eq!(hosts(&session), ["Mario"]);
+
+        // Without the host password the name comes back, but not the role, which the
+        // session gives as it gives an unheld one: to someone here who knows the password.
+        let mut session = named_session(now);
+        session.tick(lost);
+        join_again_at(&mut session, (beside(0), "Mario"), (None, false), lost);
+        assert_eq!(names(&session), ["Mario"]);
+        assert_eq!(hosts(&session), [""; 0]);
+        join_knowing_the_host_password(&mut session, 3, lost);
+        assert_eq!(hosts(&session), ["Wario"]);
+    }
+
+    /// The token alone gives a moderator's role back: an address may be shared by others.
+    #[test]
+    fn a_moderator_back_without_the_token_has_their_name_and_is_told_the_role_is_not_back() {
+        let now = Instant::now();
+        let mut session = named_session(now);
+        say(&mut session, 0, 0, "/mod Luigi", now);
+        let lost = all_lost(now);
+        send(&mut session, client(0), &Packet::Ping { id: 1 }, lost);
+        session.tick(lost);
+        session.take_events();
+
+        join_again_at(&mut session, (beside(1), "Luigi"), (None, false), lost);
+        assert_eq!(role_of(&session, "Luigi"), Some(Role::Player));
+        let told = chat_at(&mut session, beside(1), lost).join(" ");
+        assert!(told.contains("moderator"), "{told}");
+        let events = session.take_events();
+        assert!(
+            !events.contains(&Event::RoleChanged(id(1), Role::Moderator)),
+            "{events:?}"
+        );
+    }
+
+    /// From anywhere else, a name kept is still kept from whoever has no token.
+    #[test]
+    fn a_name_kept_is_kept_from_another_address_without_the_token() {
+        let now = Instant::now();
+        let mut session = named_session(now);
+        let lost = all_lost(now);
+        session.tick(lost);
+        // Peach's address, not Mario's.
+        join_again_at(&mut session, (beside(2), "Mario"), (None, true), lost);
+        assert_eq!(names(&session), ["Mario 2"]);
+        assert_eq!(hosts(&session), [""; 0]);
     }
 
     #[test]

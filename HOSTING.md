@@ -324,5 +324,11 @@ A session has one host at a time.
 
 Moderators keep their role until they leave the session, and, like the host, get it back if
 their connection drops and their game reconnects within two minutes. The same goes for every
-player's name: nobody else can take it while its player may still come back. After a server
-restart nothing is kept: everyone joins it as new.
+name a player chose: nobody else can take it while its player may still come back. After a
+server restart nothing is kept: everyone joins it as new.
+
+A player whose game or panel was restarted in those two minutes has lost what proved who they
+were. They get their name back by joining from the same IP address as before, and the host's
+role only by joining with the host password, as anyone would; a moderator is an ordinary
+player until someone makes them one again. Someone else playing from that address could take
+the name the same way, which is why nothing more comes back like this.
