@@ -3,8 +3,8 @@
 //! is told of, and the chat the game draws, with its rows, how long they are shown, the line
 //! the player is typing there, and the rows before, which Page Up scrolls back to.
 //!
-//! A line the player sends that is a command for their own game (`travel::command`) is kept
-//! for the session to carry out, and never reaches the server.
+//! A line the player sends that is a command for their own game (`travel::command`, `/map`,
+//! `tracking::command`) is kept for the session to carry out, and never reaches the server.
 
 use crate::bots::Shown;
 use crate::client::{Connection, Received, slot_for};
@@ -12,6 +12,7 @@ use crate::mailbox::{CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
 use crate::ram::ProcessMemory;
 use crate::session::{Event, Input, Options};
 use crate::text::{self, ChatSize, ROW_BYTES, TEXT_END};
+use crate::tracking::{self, Track};
 use crate::travel::{self, Order};
 use crate::typing::{CHAT_LINES_MIN, Draft, Key};
 use b3313_protocol::{Message, Name, Outfit, PlayerId, RosterEntry};
@@ -101,6 +102,8 @@ pub(crate) struct People {
     /// Each time the player asked to show or hide the minimap since the session last asked:
     /// by `/map`, which is answered in the chat, or by its key, which is seen to work.
     map_toggles: Vec<MapToggle>,
+    /// Each `/track` the player sent since the session last asked.
+    tracks: Vec<Track>,
 }
 
 /// How the player asked to show or hide the minimap.
@@ -252,12 +255,18 @@ impl People {
             orders: Vec::new(),
             heard: Vec::new(),
             map_toggles: Vec::new(),
+            tracks: Vec::new(),
         }
     }
 
     /// Each time the player asked to show or hide the minimap since the last call.
     pub(crate) fn take_map_toggles(&mut self) -> Vec<MapToggle> {
         std::mem::take(&mut self.map_toggles)
+    }
+
+    /// Each `/track` the player sent since the last call.
+    pub(crate) fn take_tracks(&mut self) -> Vec<Track> {
+        std::mem::take(&mut self.tracks)
     }
 
     /// How large the game draws the chat.
@@ -348,6 +357,10 @@ impl People {
             self.map_toggles.push(MapToggle::Command);
             return;
         }
+        if let Some(asked) = tracking::command(line.as_str()) {
+            self.tracks.push(asked);
+            return;
+        }
         if line.as_str().trim().eq_ignore_ascii_case("/help") {
             self.say_here(travel::COMMANDS_HELP);
         }
@@ -365,13 +378,11 @@ impl People {
     }
 
     /// Whether the server's roster has listed this player.
-    #[cfg(test)]
     pub(crate) fn is_listed(&self) -> bool {
         self.listed
     }
 
     /// Everyone the server last listed.
-    #[cfg(test)]
     pub(crate) fn roster(&self) -> &[RosterEntry] {
         &self.roster
     }
@@ -1048,6 +1059,9 @@ mod tests {
         typed
             .send(Input::Say("/MAP".into()))
             .map_err(|_| io::Error::other("closed"))?;
+        typed
+            .send(Input::Say("/track Luigi".into()))
+            .map_err(|_| io::Error::other("closed"))?;
         // No server is joined here: a line for one would need a connection, which `send` is
         // given only to queue it. The commands never reach it.
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -1067,6 +1081,10 @@ mod tests {
                 }))
             );
             assert!(matches!(orders.get(1), Some(Err(_))));
+            assert_eq!(
+                people.take_tracks(),
+                [crate::tracking::Track::Player("Luigi".to_owned())]
+            );
             // The minimap's command and key are kept for the minimap, in play only.
             people.take_keys(
                 Some(&[Key::Map]),

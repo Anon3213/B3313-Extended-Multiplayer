@@ -1,6 +1,7 @@
 //! The minimap's turn in the session (`crate::minimap` draws it): reads the loaded area's walls
 //! and warps when the game loads one, and draws the map again for the game to show while Mario
-//! runs in a level and the player wants it, which `/map` and the map's key turn.
+//! runs in a level and the player wants it, which `/map` and the map's key turn. It also
+//! carries out `/track` (`crate::tracking`), whose player the map marks out.
 
 use crate::assist;
 use crate::game::{self, Area};
@@ -9,6 +10,7 @@ use crate::mailbox::Mailbox;
 use crate::minimap::{Mark, Terrain, View, draw};
 use crate::people::{MapToggle, People};
 use crate::ram::ProcessMemory;
+use crate::tracking::Tracking;
 use b3313_protocol::{PlayerId, Whereabouts};
 use std::io;
 use std::time::{Duration, Instant};
@@ -29,6 +31,8 @@ pub(crate) struct Minimap {
     warps: Vec<Area>,
     drawn: Option<Instant>,
     shown: bool,
+    /// The player `/track` marks out on the map.
+    tracking: Tracking,
 }
 
 impl Minimap {
@@ -55,6 +59,7 @@ impl Minimap {
         me: PlayerId,
         (drawn, playing): (&Interpolator, bool),
     ) -> io::Result<()> {
+        self.track_as_asked(people, me);
         for toggle in people.take_map_toggles() {
             self.wanted = !self.wanted;
             // The key is seen to work; the command, typed into the chat, is answered there.
@@ -101,25 +106,61 @@ impl Minimap {
         }
         let mario = game::mario(ram)?;
         let view = View::new(here.position, mario.camera_yaw);
+        let others = assist::named(people, me, &drawn.sample(now));
+        if let Some(words) = self.tracking.tell_place(&others, current) {
+            people.say_here(&words);
+        }
         let mut marks = Vec::new();
-        for other in assist::named(people, me, &drawn.sample(now)) {
+        for other in others {
             let outfit = people.outfit_of(other.player);
+            let tracked = self.tracking.player() == Some(other.player);
             if other.place == current {
                 marks.push(Mark::Player {
                     position: other.position,
                     yaw: other.yaw,
                     outfit,
+                    tracked,
                 });
             } else if other.place.0 == current.0
                 && let Some(position) = self.warp_toward(current.1, other.place.1)
             {
-                marks.push(Mark::Through { position, outfit });
+                marks.push(Mark::Through {
+                    position,
+                    outfit,
+                    tracked,
+                });
             }
         }
         marks.push(Mark::You { yaw: mario.yaw });
         mailbox.show_map(&draw(&self.terrain, &view, &marks))?;
         self.shown = true;
         Ok(())
+    }
+
+    /// Carries out each `/track` the player sent, and stops tracking a player the roster no
+    /// longer has; not while this player is not listed either, as while the link is lost and
+    /// nobody is.
+    fn track_as_asked(&mut self, people: &mut People, me: PlayerId) {
+        for asked in people.take_tracks() {
+            let before = self.tracking.player();
+            let mut words = self.tracking.ask(&asked, people.roster(), me);
+            let began = self
+                .tracking
+                .player()
+                .is_some_and(|now| before != Some(now));
+            if began && !self.wanted {
+                words.push_str(" The minimap is hidden: /map shows it.");
+            }
+            people.say_here(&words);
+            // The mark changed: drawn at once, not up to a turn later.
+            self.drawn = None;
+        }
+        if people.is_listed()
+            && let Some(words) = self.tracking.follow_roster(people.roster())
+        {
+            people.say_here(&words);
+            self.drawn = None;
+        }
     }
 
     /// Where a warp of area `from`, the loaded one, leads straight to area `to` of this level.

@@ -42,6 +42,8 @@ pub mod ram;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod session;
 pub mod text;
+#[cfg(any(windows, target_os = "linux"))]
+mod tracking;
 pub mod travel;
 pub mod typing;
 #[cfg(target_os = "linux")]
