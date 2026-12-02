@@ -30,6 +30,15 @@ change.
   `/track`, warps are off for everyone and come back as the host had them, and a hider
   cannot `/ping`. Known limit: a hider in a seeker's own area shows as a row with no name
   in the seeker's list of players, so a seeker can count them there.
+- **A race to one star.** The host types `/race`, with a length such as `15m` if wanted (2
+  to 30 minutes, 10 unless said); a server's owner types `race` in the console. Everyone
+  races for the same star, told only by hints in the chat that say more as time goes on:
+  first its level, then its area, then whether anyone is near. The first to collect it
+  wins. `/race new` is for a star nobody has collected yet, which may be out of reach.
+  Warps are off while a race runs, and `/endgame` ends it early. For it the server now
+  remembers the stars its players collect and see, in `stars-<version>.txt` beside the
+  shared progress, which `reset` empties: stars collected before this version are not known
+  to it until someone collects them again.
 - **`/ping`** (or `/mark`) marks where your Mario is on the minimap of everyone in your
   level for five seconds, as a growing ring in your color, and tells them in the chat. Once
   every five seconds.
