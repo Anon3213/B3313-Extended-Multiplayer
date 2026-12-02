@@ -1,10 +1,48 @@
-//! The game's picture as a PNG file in base64, for a bot that asks to see the game (`bots`).
+//! The game's picture as a PNG or a JPEG file in base64, for a bot that asks to see the game
+//! (`bots`).
 //!
 //! The picture is the game's own framebuffer, read from its memory like everything else
 //! (`game::frame`), so nothing here looks at a window. PNG needs a compressor, and the bridge
 //! keeps its dependencies few, so the one here is its own: deflate with the fixed codes and
 //! matches found by a hash of three bytes, which brings a frame of the game from 230 KB to
-//! some 20. It only ever writes what the bridge read, and reads nothing from outside.
+//! some 20. The JPEG encoder is the bridge's own too (`jpeg`). Both only ever write what the
+//! bridge read, and read nothing from outside.
+
+mod jpeg;
+
+/// How a picture is written as a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Every pixel as it was: plain pictures are small, busy ones large.
+    Png,
+    /// A JPEG of this quality, from 1 to 100: a busy picture far smaller than as a PNG, each
+    /// pixel near what it was.
+    Jpeg(u8),
+}
+
+impl Format {
+    /// The format's name, as a bot asks for it and is told it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg(_) => "jpeg",
+        }
+    }
+
+    /// A picture of `width` by `height` pixels as a file of this format. `rgb` holds each
+    /// pixel's red, green and blue from the top left, row by row.
+    #[must_use]
+    pub fn file(self, width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Png => png(width, height, rgb),
+            Self::Jpeg(quality) => {
+                let side = |pixels: u32| u16::try_from(pixels).unwrap_or(u16::MAX);
+                jpeg::jpeg(side(width), side(height), rgb, quality)
+            }
+        }
+    }
+}
 
 /// The longest and the shortest run deflate copies from earlier in the data, and how far
 /// back it may reach.
