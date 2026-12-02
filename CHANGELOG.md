@@ -21,6 +21,17 @@ change.
 - **When the host leaves, or is not back within two minutes, the host's role passes** to the
   player longest in the session who joined with the host password. A server's owner can
   still hand it on at once with `host <player>`.
+- **`/ping`** (or `/mark`) marks where your Mario is on the minimap of everyone in your
+  level for five seconds, as a growing ring in your color, and tells them in the chat. Once
+  every five seconds.
+- **A host can turn warps and bots off for a session.** `/forbid warps` refuses `/warp`,
+  `/goto`, `/follow` and bots' warps for everyone, and stops any under way; `/forbid bots`
+  lets no bot connect, lets go one that plays, and closes bot games. `/allow warps` and
+  `/allow bots` bring them back, and `/rules` tells anyone what is allowed. A server's owner
+  can set both from the start with `allow_warps` and `allow_bots` (**Server settings** in
+  the panel), or type `forbid <rule>` and `allow <rule>` in the console. Each player's own
+  program keeps these rules, so they hold for everyone who runs this program as released;
+  a changed one could ignore them.
 - **Enemies run by other players move smoothly when many players are in one area.** The
   server tells each game of every such enemy about ten times a second, where with eight or
   more players it could fall to two to four. A server then sends more: with sixteen players
