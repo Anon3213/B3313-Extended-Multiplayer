@@ -58,17 +58,6 @@ impl WindowsProcess {
         }
         Ok(Self { handle })
     }
-
-    /// Whether the process has ended. Its memory then reads as holding nothing at all, which
-    /// alone looks like a game that has not started yet.
-    #[must_use]
-    pub fn has_exited(&self) -> bool {
-        let mut code = 0_u32;
-        // SAFETY: `code` is valid for the one write of a `u32` this makes, and the handle was
-        // opened with the right to ask.
-        let ok = unsafe { GetExitCodeProcess(self.handle, &raw mut code) };
-        ok != 0 && code != STILL_ACTIVE
-    }
 }
 
 /// What Windows gives as the exit code of a process that is still running.
@@ -244,6 +233,14 @@ impl ProcessMemory for WindowsProcess {
             }
         }
         in_use
+    }
+
+    fn has_exited(&self) -> bool {
+        let mut code = 0_u32;
+        // SAFETY: `code` is valid for the one write of a `u32` this makes, and the handle was
+        // opened with the right to ask.
+        let ok = unsafe { GetExitCodeProcess(self.handle, &raw mut code) };
+        ok != 0 && code != STILL_ACTIVE
     }
 }
 

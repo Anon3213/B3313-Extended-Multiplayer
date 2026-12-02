@@ -48,6 +48,10 @@ pub trait ProcessMemory {
     fn regions_in_use(&self) -> Vec<Region> {
         self.readable_regions()
     }
+
+    /// Whether the process has ended. Its memory then reads as holding nothing at all, which
+    /// alone looks like a game that has not started yet, or one the emulator has moved.
+    fn has_exited(&self) -> bool;
 }
 
 /// A readable range of another process's memory.
@@ -111,6 +115,18 @@ impl<'a, M: ProcessMemory> N64Ram<'a, M> {
     #[must_use]
     pub const fn new(memory: &'a M, base: usize) -> Self {
         Self { memory, base }
+    }
+
+    /// Where in the other process the RAM begins.
+    #[must_use]
+    pub const fn base(&self) -> usize {
+        self.base
+    }
+
+    /// Has this view read and write the RAM that begins at `base` from now on: where the
+    /// emulator keeps the game after loading it again, which it may do anywhere in its memory.
+    pub const fn move_to(&mut self, base: usize) {
+        self.base = base;
     }
 
     /// Only whole, aligned words are allowed, so no access has to merge with its neighbours.
@@ -228,11 +244,7 @@ fn choose_live_base<M: ProcessMemory>(
         .ok_or_else(|| {
             // The emulator's copy of the ROM holds the code too, and never runs: only a copy the
             // game has marked as its own at boot is its RAM, standing still.
-            let marked = bases.iter().any(|&base| {
-                N64Ram::new(memory, base)
-                    .read_u32(crate::layout::MAILBOX_ADDR)
-                    .is_ok_and(|mark| mark == crate::layout::MAILBOX_MAGIC)
-            });
+            let marked = bases.iter().any(|&base| is_marked(memory, base));
             // Said to the player as why they could not join, so in words of what they see.
             let error: Box<dyn std::error::Error + Send + Sync> = if marked {
                 Box::new(NotRunning)
@@ -244,6 +256,39 @@ fn choose_live_base<M: ProcessMemory>(
             };
             io::Error::new(io::ErrorKind::NotFound, error)
         })
+}
+
+/// Whether the RAM at `base` holds the mailbox's mark, which the game writes at boot: no copy
+/// of the ROM, in which the code is found too, has it there.
+fn is_marked<M: ProcessMemory>(memory: &M, base: usize) -> bool {
+    N64Ram::new(memory, base)
+        .read_u32(crate::layout::MAILBOX_ADDR)
+        .is_ok_and(|mark| mark == crate::layout::MAILBOX_MAGIC)
+}
+
+/// Looks for the game's RAM somewhere other than at `left`, where it no longer runs: the
+/// emulator may load the game again while it runs, and keep it elsewhere in its memory. The
+/// place where a copy the game marked runs, if there is one.
+///
+/// Only the memory the emulator has in use is searched, never all of it (`Search`): a game
+/// just started again is in use, and a whole search would leave the emulator holding memory
+/// for good and keep a session from its server for seconds.
+///
+/// # Errors
+/// Fails if the ROM is too small.
+pub fn find_moved<M: ProcessMemory>(
+    memory: &M,
+    rom: &[u8],
+    left: usize,
+) -> io::Result<Option<usize>> {
+    let bases = find_signature_bases(memory, rom, &memory.regions_in_use())?;
+    // Only copies the game marked are waited on to run: the emulator's copy of the ROM is
+    // always found, and the wait would hold the session up at every look.
+    let marked: Vec<usize> = bases
+        .into_iter()
+        .filter(|&base| base != left && is_marked(memory, base))
+        .collect();
+    Ok(choose_live_base(memory, &marked, LIVE_CHECK_DELAY).ok())
 }
 
 /// The game's RAM was found, in a place the game marked, but none of it runs: it is paused, or
@@ -293,7 +338,7 @@ pub fn attach<'a, M: ProcessMemory>(
 #[cfg(test)]
 pub mod testing {
     use super::{ProcessMemory, Region};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::io;
 
     /// A process with one region of memory, starting at `start`.
@@ -306,6 +351,14 @@ pub mod testing {
         pub written: RefCell<Vec<usize>>,
         /// The parts of the region the process has in use, if it is not all of it.
         pub in_use: RefCell<Option<Vec<Region>>>,
+        /// A part of the region the process has given back: no longer mapped, so neither
+        /// read nor written, nor listed.
+        pub freed: Cell<Option<Region>>,
+        /// Words, by their address, that a running game counts up: each is one more every
+        /// time it is read, as a game's timer is whenever it is looked at twice.
+        pub ticking: RefCell<Vec<usize>>,
+        /// Whether the process has ended.
+        pub exited: Cell<bool>,
     }
 
     impl FakeProcess {
@@ -316,22 +369,60 @@ pub mod testing {
                 bytes: RefCell::new(vec![0; size]),
                 written: RefCell::new(Vec::new()),
                 in_use: RefCell::new(None),
+                freed: Cell::new(None),
+                ticking: RefCell::new(Vec::new()),
+                exited: Cell::new(false),
+            }
+        }
+
+        /// Fails for a range that touches memory given back.
+        fn mapped(&self, address: usize, length: usize) -> io::Result<()> {
+            let freed = self.freed.get().is_some_and(|freed| {
+                address < freed.address + freed.size && freed.address < address + length
+            });
+            if freed {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        }
+
+        /// Counts up each ticking word in the `length` bytes at `address`.
+        fn tick(&self, address: usize, length: usize) {
+            let ticking = self.ticking.borrow();
+            let mut bytes = self.bytes.borrow_mut();
+            for &word in ticking.iter() {
+                if !(address..address + length).contains(&word) {
+                    continue;
+                }
+                let offset = word.wrapping_sub(self.start);
+                if let Some(word) = bytes.get_mut(offset..offset.wrapping_add(4)) {
+                    // RAM is kept as host-endian words, little-endian on these builds' PCs.
+                    let mut value = [0; 4];
+                    value.copy_from_slice(word);
+                    let next = u32::from_le_bytes(value).wrapping_add(1);
+                    word.copy_from_slice(&next.to_le_bytes());
+                }
             }
         }
     }
 
     impl ProcessMemory for FakeProcess {
         fn read(&self, address: usize, buffer: &mut [u8]) -> io::Result<()> {
+            self.mapped(address, buffer.len())?;
             let offset = address.wrapping_sub(self.start);
-            let bytes = self.bytes.borrow();
-            let source = bytes
-                .get(offset..offset.wrapping_add(buffer.len()))
-                .ok_or(io::ErrorKind::PermissionDenied)?;
-            buffer.copy_from_slice(source);
+            {
+                let bytes = self.bytes.borrow();
+                let source = bytes
+                    .get(offset..offset.wrapping_add(buffer.len()))
+                    .ok_or(io::ErrorKind::PermissionDenied)?;
+                buffer.copy_from_slice(source);
+            }
+            self.tick(address, buffer.len());
             Ok(())
         }
 
         fn write(&self, address: usize, data: &[u8]) -> io::Result<()> {
+            self.mapped(address, data.len())?;
             let offset = address.wrapping_sub(self.start);
             let mut bytes = self.bytes.borrow_mut();
             let target = bytes
@@ -343,16 +434,70 @@ pub mod testing {
         }
 
         fn readable_regions(&self) -> Vec<Region> {
-            vec![Region {
-                address: self.start,
-                size: self.bytes.borrow().len(),
-            }]
+            let (start, end) = (self.start, self.start + self.bytes.borrow().len());
+            let Some(freed) = self.freed.get() else {
+                return vec![Region {
+                    address: start,
+                    size: end - start,
+                }];
+            };
+            // What is left on either side of the memory given back.
+            let freed_end = freed.address + freed.size;
+            [(start, freed.address.min(end)), (freed_end.max(start), end)]
+                .into_iter()
+                .filter(|(from, to)| from < to)
+                .map(|(from, to)| Region {
+                    address: from,
+                    size: to - from,
+                })
+                .collect()
         }
 
         fn regions_in_use(&self) -> Vec<Region> {
             let in_use = self.in_use.borrow().clone();
             in_use.unwrap_or_else(|| self.readable_regions())
         }
+
+        fn has_exited(&self) -> bool {
+            self.exited.get()
+        }
+    }
+
+    /// A ROM with code where the game's is known by, of no two words alike.
+    #[must_use]
+    pub fn rom() -> Vec<u8> {
+        let mut rom = vec![0; super::CODE_SIGNATURE_ROM_RANGE.end];
+        for (index, byte) in rom.iter_mut().enumerate() {
+            *byte = u8::try_from(index & 0x7F).unwrap_or(0) | 0x80;
+        }
+        rom
+    }
+
+    /// Has a game of `rom` run in `process` with its RAM at `base`: its code where it loads
+    /// it, and its count of frames counting.
+    ///
+    /// # Errors
+    /// Fails if the ROM is too small, or the RAM is not in the process.
+    pub fn run_game(process: &FakeProcess, base: usize, rom: &[u8]) -> io::Result<()> {
+        let ram = super::N64Ram::new(process, base);
+        let code = rom
+            .get(super::CODE_SIGNATURE_ROM_RANGE)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        ram.write(super::CODE_SIGNATURE_ADDRESS, code)?;
+        let timer = ram.host_address(super::GLOBAL_TIMER_ADDRESS, 4)?;
+        process.ticking.borrow_mut().push(timer);
+        Ok(())
+    }
+
+    /// Has the game with its RAM at `base` in `process` stand still.
+    ///
+    /// # Errors
+    /// Fails if the RAM is not in the process.
+    pub fn stop_game(process: &FakeProcess, base: usize) -> io::Result<()> {
+        let timer =
+            super::N64Ram::new(process, base).host_address(super::GLOBAL_TIMER_ADDRESS, 4)?;
+        process.ticking.borrow_mut().retain(|&word| word != timer);
+        Ok(())
     }
 }
 
@@ -363,6 +508,7 @@ mod tests {
         CODE_SIGNATURE_ROM_RANGE, N64Ram, ProcessMemory, RAM_SIZE, Region, SCAN_CHUNK,
         choose_live_base, find_signature_bases, ram_offset, swap_words_in_place,
     };
+    use std::io;
     use std::time::Duration;
 
     #[test]
@@ -517,6 +663,43 @@ mod tests {
         assert_eq!(found(process.regions_in_use()), Some(vec![start]));
         let everywhere = found(process.readable_regions());
         assert_eq!(everywhere, Some(vec![start, start + unused - used]));
+    }
+
+    /// The emulator loaded the game again elsewhere in its memory while it ran.
+    #[test]
+    fn a_game_loaded_again_elsewhere_is_found_where_it_runs_and_only_there() -> io::Result<()> {
+        use super::testing::{rom, run_game, stop_game};
+        let rom = rom();
+        let (first, again) = (0, 0x0080_0000);
+        let process = FakeProcess::new(0, 2 * again);
+        let mark = |base| {
+            let mark = crate::layout::MAILBOX_MAGIC.to_be_bytes();
+            N64Ram::new(&process, base).write(crate::layout::MAILBOX_ADDR, &mark)
+        };
+        // The game as it was found, marked and now standing still, and the emulator's copy of
+        // the ROM, which holds the code too and is never marked.
+        run_game(&process, first, &rom)?;
+        mark(first)?;
+        stop_game(&process, first)?;
+        run_game(&process, 0x0010_0000, &rom)?;
+        stop_game(&process, 0x0010_0000)?;
+        assert_eq!(super::find_moved(&process, &rom, first)?, None);
+
+        // The game started again, which marks itself as it boots.
+        run_game(&process, again, &rom)?;
+        mark(again)?;
+        assert_eq!(super::find_moved(&process, &rom, first)?, Some(again));
+        // Where it runs is not where it moved to.
+        assert_eq!(super::find_moved(&process, &rom, again)?, None);
+
+        // Only memory in use is read: a game in memory the emulator only set aside is none
+        // it runs.
+        *process.in_use.borrow_mut() = Some(vec![Region {
+            address: 0,
+            size: again,
+        }]);
+        assert_eq!(super::find_moved(&process, &rom, first)?, None);
+        Ok(())
     }
 
     #[test]

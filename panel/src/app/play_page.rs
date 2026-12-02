@@ -552,6 +552,12 @@ impl Panel {
                 self.play.note(text.clone());
                 self.report_problem(text);
             }
+            Notice::Event(Event::LookingForGame) => self
+                .play
+                .note(b3313_bridge::session::LOOKING_FOR_GAME.to_owned()),
+            Notice::Event(Event::GameFound) => {
+                self.play.note(b3313_bridge::session::GAME_FOUND.to_owned());
+            }
             Notice::Event(Event::Hit(target, kind)) => self.play.note_hit(target, kind, false),
             Notice::Event(Event::HitBy(attacker, kind)) => {
                 self.play.note_hit(attacker, kind, true);

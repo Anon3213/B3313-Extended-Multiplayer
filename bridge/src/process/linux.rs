@@ -52,20 +52,6 @@ impl LinuxProcess {
         }
         Ok(process)
     }
-
-    /// Whether the process has ended. Its memory then reads as holding nothing at all, which
-    /// alone looks like a game that has not started yet.
-    #[must_use]
-    pub fn has_exited(&self) -> bool {
-        let mut text = [0_u8; 512];
-        match self.stat.read_at(&mut text, 0) {
-            Ok(length) => text
-                .get(..length)
-                .and_then(state)
-                .is_none_or(|state| matches!(state, b'Z' | b'X')),
-            Err(_) => true,
-        }
-    }
 }
 
 /// A process's state, from its `/proc/<pid>/stat`: `Z` for one that has ended and not been
@@ -281,6 +267,17 @@ impl ProcessMemory for LinuxProcess {
             }
         }
         in_use
+    }
+
+    fn has_exited(&self) -> bool {
+        let mut text = [0_u8; 512];
+        match self.stat.read_at(&mut text, 0) {
+            Ok(length) => text
+                .get(..length)
+                .and_then(state)
+                .is_none_or(|state| matches!(state, b'Z' | b'X')),
+            Err(_) => true,
+        }
     }
 }
 

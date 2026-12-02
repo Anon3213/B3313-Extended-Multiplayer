@@ -67,6 +67,19 @@ const BOOT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// this, so one that starts with its bridge is found the cheap way; only a game long running
 /// whose code Windows has taken out of memory waits this long and pays for a full search.
 const FULL_SEARCH_EVERY: Duration = Duration::from_secs(20);
+/// A game whose mailbox has been unmarked this long where it was found is looked for elsewhere
+/// in the emulator's memory, where the emulator may have loaded it again: longer than a reset
+/// leaves it unmarked. One whose memory there cannot be read is looked for at once, and one
+/// whose frames stand still once its player is taken for away (`STOPPED_AFTER`).
+const LOOK_ELSEWHERE_AFTER: Duration = Duration::from_secs(2);
+/// How often it is looked for meanwhile, as long as it is not running: each look reads all
+/// the memory the emulator has in use, which holds the session up for a moment, and the
+/// emulator's menu may be open for minutes.
+const LOOK_AGAIN_EVERY: Duration = Duration::from_secs(5);
+/// How long a game whose memory cannot be read is looked for, in an emulator that runs on,
+/// before the session ends as for a game closed: as long as a server is waited for, and long
+/// enough to load the game again from the emulator's menu.
+const FIND_AGAIN_FOR: Duration = REJOIN_FOR;
 
 /// What a session needs: the multiplayer ROM's bytes, to find the game in the emulator's
 /// memory, the emulator's process, and the server to join.
@@ -167,7 +180,21 @@ pub enum Event {
     /// What became of the bot API: where a bot may connect, or why none can, and a bot
     /// connecting and leaving.
     Bot(BotNotice),
+    /// The game's memory can no longer be read where it was found, though its emulator runs:
+    /// the emulator closed the game, or is loading it again. The bridge looks for it there,
+    /// with the player away to the others meanwhile. `LOOKING_FOR_GAME` puts it in words.
+    LookingForGame,
+    /// The game was found running again, where it was or elsewhere in the emulator's memory,
+    /// and is back in the session as after a reset. `GAME_FOUND` puts it in words.
+    GameFound,
 }
+
+/// What `Event::LookingForGame` means for the player.
+pub const LOOKING_FOR_GAME: &str = "The game is no longer where it was in the emulator's memory, \
+    as when the emulator closes it or loads it again: looking for it, with you away to the others \
+    until it is found";
+/// What `Event::GameFound` means for the player.
+pub const GAME_FOUND: &str = "Found the game again in the emulator: back in the session";
 
 /// What `Event::WrongRom` means for the player, and what to do about it.
 #[must_use]
@@ -192,6 +219,9 @@ pub enum End {
     /// Asked to stop, as by the panel's Leave or Ctrl+C at the command line.
     Left,
     GameClosed(io::Error),
+    /// The emulator now runs another game than the session plays: another version of B3313,
+    /// or another build, loaded in place of the one joined with.
+    OtherGame,
     /// The server went silent, and stayed so for as long as the bridge tried to join again.
     ServerSilent,
     Removed(RemoveReason),
@@ -214,6 +244,7 @@ impl End {
         match self {
             Self::Left => "Left",
             Self::GameClosed(_) => "Game closed",
+            Self::OtherGame => "Other game started",
             Self::ServerSilent => "Server went silent",
             Self::Removed(RemoveReason::Kicked) => "Removed",
             Self::Removed(RemoveReason::Banned) => "Banned",
@@ -231,6 +262,9 @@ impl End {
             Self::Left => "You left the session.".to_owned(),
             // What the system said of it is `detail`: long, and the same whenever a game closes.
             Self::GameClosed(_) => "The game closed.".to_owned(),
+            Self::OtherGame => "The emulator started another game than the one this session \
+                                plays. Join again to play it."
+                .to_owned(),
             Self::ServerSilent => "The server stopped answering.".to_owned(),
             // Not "the host": a moderator may remove a player, and the server's owner, who
             // need not be playing, may end a session.
@@ -272,6 +306,7 @@ impl End {
         match self {
             Self::GameClosed(error) => Some(error.to_string()),
             Self::Left
+            | Self::OtherGame
             | Self::ServerSilent
             | Self::Removed(_)
             | Self::Refused(_)
@@ -305,20 +340,12 @@ pub fn run(
     let Some(ram) = attach_when_running(&process, &options.rom, stop, &mut events)? else {
         return Ok(End::Left);
     };
-    let mailbox = Mailbox::new(ram);
+    let mut mailbox = Mailbox::new(ram);
     events(Event::Joining);
-    let joined = Connection::join_unless(
-        (options.server, options.server_key),
-        &options.password,
-        options.playing(mailbox.game()?),
-        JOIN_TIMEOUT,
-        &mut || !stop.load(Ordering::Relaxed),
-    );
-    let mut connection = match joined {
-        Ok(connection) => connection,
-        // Left before the server answered.
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(End::Left),
-        Err(error) => return Err(error),
+    // The version the session plays, which a game found again must be.
+    let game = mailbox.game()?;
+    let Some(mut connection) = join_first(options, stop, game)? else {
+        return Ok(End::Left);
     };
     events(Event::Joined(connection.player()));
     events(Event::Server(connection.server_key()));
@@ -328,6 +355,7 @@ pub fn run(
     let mut assist = Assist::new(options.bot_port, &mut |notice| events(Event::Bot(notice)));
     let mut minimap = Minimap::new(options.minimap);
     let mut faults = Faults::default();
+    let mut lookout = Lookout::default();
     let end = loop {
         if stop.load(Ordering::Relaxed) {
             break End::Left;
@@ -353,7 +381,8 @@ pub fn run(
                 )
             })
             .and_then(|removed| {
-                if removed.is_none() {
+                // They have nothing to do without the game, which is looked for meanwhile.
+                if removed.is_none() && lookout.can_read_game() {
                     let link = (&mailbox, &mut connection, &mut people);
                     helpers_turn(&session, (&mut assist, &mut minimap), link, &mut events)?;
                 }
@@ -361,8 +390,9 @@ pub fn run(
             });
         let is_lost = match stepped {
             // The game's memory or the network failed. With the game still there to read, it
-            // was the network, as when Wi-Fi drops: the way back is to join again.
-            Err(error) if mailbox.is_ready().is_err() => break End::GameClosed(error),
+            // was the network, as when Wi-Fi drops: the way back is to join again. With the
+            // game gone from where it was, `see_to_game` sees to it.
+            Err(_) if mailbox.is_ready().is_err() => false,
             // Unless it fails again as soon as it has joined again, over and over: that is
             // no network coming back. The game is still there, and is told the session is over.
             Err(error) if faults.is_one_too_many(now) => break End::NetworkFailing(error),
@@ -370,6 +400,17 @@ pub fn run(
             Ok(Some(reason)) => break End::Removed(reason),
             Ok(None) => !connection.is_server_alive(now),
         };
+        let looked = see_to_game(
+            &process,
+            (&options.rom, game),
+            &mut mailbox,
+            (&mut session, &mut lookout),
+            now,
+            &mut events,
+        );
+        if let Err(end) = looked {
+            break end;
+        }
         if is_lost {
             let mut link = Link {
                 connection: &mut connection,
@@ -392,8 +433,9 @@ pub fn run(
         }
     };
     connection.leave();
-    // A game that closed has nothing left to clear.
-    if !matches!(end, End::GameClosed(_)) {
+    // A game that closed has nothing left to clear, nor has the memory where one was before
+    // the emulator started another.
+    if !matches!(end, End::GameClosed(_) | End::OtherGame) {
         let size = people.chat_size();
         let _ = leave_game(
             &mailbox,
@@ -404,6 +446,23 @@ pub fn run(
         );
     }
     Ok(end)
+}
+
+/// Joins the server as at first, with the game the version numbered `game`. None if asked to
+/// stop before it answered.
+fn join_first(options: &Options, stop: &AtomicBool, game: u8) -> io::Result<Option<Connection>> {
+    let joined = Connection::join_unless(
+        (options.server, options.server_key),
+        &options.password,
+        options.playing(game),
+        JOIN_TIMEOUT,
+        &mut || !stop.load(Ordering::Relaxed),
+    );
+    match joined {
+        Ok(connection) => Ok(Some(connection)),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// What the session reads of the player at the PC: the keyboard, for a player who types in the
@@ -642,7 +701,7 @@ fn leave_game<M: ProcessMemory>(
     }
     clear_all(mailbox, shown)?;
     let parting = match end {
-        End::Left | End::GameClosed(_) => Vec::new(),
+        End::Left | End::GameClosed(_) | End::OtherGame => Vec::new(),
         End::ServerSilent | End::Removed(_) | End::Refused(_) | End::NetworkFailing(_) => {
             text::rows(&format!("- {}", end.describe()), size)
         }
@@ -696,6 +755,85 @@ fn attach_when_running<'a>(
             result => return result.map(Some),
         }
     }
+}
+
+/// When a game that is not running where it was found is looked for elsewhere, and what the
+/// player has been told of it.
+#[derive(Debug, Default)]
+struct Lookout {
+    /// When it may next be looked for; none for at once.
+    next: Option<Instant>,
+    /// Since when its memory could not be read where it was found, and what the system said
+    /// the first time: what the player is told if it is never found again.
+    unreadable: Option<(Instant, io::Error)>,
+    /// Whether the player was told it is being looked for.
+    told: bool,
+}
+
+impl Lookout {
+    /// Whether the game's memory could be read where it was found, when last tried.
+    const fn can_read_game(&self) -> bool {
+        self.unreadable.is_none()
+    }
+}
+
+/// Sees to a game that has not run where it was found: ends the session for one whose emulator
+/// closed, or whose memory cannot be read for `FIND_AGAIN_FOR`, and looks for it elsewhere in
+/// the emulator's memory, moving `mailbox` there when it is found running as the session's
+/// `game`. `rom` is the game's, to know its code by. A game found running as another ends the
+/// session: it would be shown players and objects of a game it is not.
+fn see_to_game<M: ProcessMemory>(
+    memory: &M,
+    (rom, game): (&[u8], u8),
+    mailbox: &mut Mailbox<'_, M>,
+    (session, lookout): (&mut Session, &mut Lookout),
+    now: Instant,
+    events: &mut impl FnMut(Event),
+) -> Result<(), End> {
+    if let Err(error) = mailbox.is_ready() {
+        if memory.has_exited() {
+            return Err(End::GameClosed(error));
+        }
+        let (since, first) = lookout.unreadable.take().unwrap_or((now, error));
+        if now.saturating_duration_since(since) >= FIND_AGAIN_FOR {
+            return Err(End::GameClosed(first));
+        }
+        lookout.unreadable = Some((since, first));
+        if !lookout.told {
+            lookout.told = true;
+            events(Event::LookingForGame);
+        }
+    } else {
+        lookout.unreadable = None;
+    }
+    // Back where it was, as after a reset, or never gone.
+    if lookout.can_read_game() && !session.may_have_moved(now) {
+        if lookout.told {
+            events(Event::GameFound);
+        }
+        *lookout = Lookout::default();
+        return Ok(());
+    }
+    if lookout.next.is_some_and(|next| now < next) {
+        return Ok(());
+    }
+    lookout.next = Some(now + LOOK_AGAIN_EVERY);
+    // The ROM was searched for once already, so it is long enough to be searched for again.
+    let found = crate::ram::find_moved(memory, rom, mailbox.ram().base());
+    let Some(base) = found.ok().flatten() else {
+        return Ok(());
+    };
+    match Mailbox::new(N64Ram::new(memory, base)).game() {
+        Ok(found) if found == game => {}
+        Ok(_) => return Err(End::OtherGame),
+        // Gone again as soon as it was found: looked for again at the next look.
+        Err(_) => return Ok(()),
+    }
+    mailbox.move_to(base);
+    session.game_moved(now);
+    *lookout = Lookout::default();
+    events(Event::GameFound);
+    Ok(())
 }
 
 /// Where the bridge is in the game's two hit rings. Both start from the game's counts when the
@@ -796,8 +934,8 @@ impl Session {
     }
 
     /// Whether the game has not run a frame for `STOPPED_AFTER`: it crashed, or its emulator
-    /// is held. A paused game runs on, and is not this. Call it in send slots that carry no
-    /// state; one that does shows the game runs, and is noted by `is_game_running`.
+    /// is held. A paused game runs on, and is not this. Call it once per send slot while the
+    /// game is ready.
     fn is_game_stopped<M: ProcessMemory>(
         &mut self,
         mailbox: &Mailbox<M>,
@@ -810,6 +948,25 @@ impl Session {
         Ok(self
             .frames_run
             .is_some_and(|(_, since)| now.saturating_duration_since(since) >= STOPPED_AFTER))
+    }
+
+    /// Whether the game may have gone from where it was found: unmarked there for longer than
+    /// a reset leaves it so, or its frames standing still for as long as it takes its player
+    /// to be taken for away. The emulator's menu holds a game still too, and may be open for
+    /// minutes, each of which would have it looked for elsewhere a dozen times.
+    fn may_have_moved(&self, now: Instant) -> bool {
+        let for_as_long = |since: Option<Instant>, long| {
+            since.is_some_and(|since| now.saturating_duration_since(since) >= long)
+        };
+        for_as_long(self.unready_since, LOOK_ELSEWHERE_AFTER)
+            || for_as_long(self.frames_run.map(|(_, since)| since), STOPPED_AFTER)
+    }
+
+    /// Takes in that the game runs elsewhere in the emulator's memory now, where the mailbox
+    /// was moved to: started again there, as after a reset, which the next step sees to.
+    fn game_moved(&mut self, now: Instant) {
+        self.unready_since.get_or_insert(now);
+        self.frames_run = None;
     }
 
     /// Whether the game has published its Mario again within the last `STALLED_AFTER` send
@@ -858,10 +1015,15 @@ impl Session {
         events: &mut impl FnMut(Event),
         over_chat: bool,
     ) -> io::Result<Option<RemoveReason>> {
-        let ready = mailbox.is_ready()?;
+        // Memory that cannot be read is no game's to write into either: the emulator closed
+        // the game, or loaded it again elsewhere. The session goes on as with a game not
+        // ready, and `see_to_game` sees to it.
+        let readable = mailbox.is_ready();
+        let ready = readable.as_ref().is_ok_and(|&ready| ready);
         if !ready {
             let since = *self.unready_since.get_or_insert(now);
-            if !self.said_wrong_rom && now.saturating_duration_since(since) >= WRONG_ROM_AFTER {
+            let is_long = now.saturating_duration_since(since) >= WRONG_ROM_AFTER;
+            if readable.is_ok() && !self.said_wrong_rom && is_long {
                 // Without this the player is in the session, sees nobody, and is told nothing.
                 self.said_wrong_rom = true;
                 events(Event::WrongRom(mailbox.mailbox_version()?));
@@ -872,6 +1034,7 @@ impl Session {
             // game that was would be wrong for this one.
             self.rings = HitRings::default();
             self.shown = ShownPlayers::default();
+            self.frames_run = None;
             self.objects.game_started_again();
             people.game_started_again();
             // The session's world again, before the game makes its first level: the server
@@ -893,6 +1056,9 @@ impl Session {
             // would stand still for everyone until it went on.
             let running = published.is_some_and(|(_, count)| self.is_game_running(count));
             let state = published.map(|(state, _)| state);
+            // Noted in every slot, so that how long the game has stood still is known
+            // whatever it shows (`may_have_moved`).
+            let stopped = ready && self.is_game_stopped(mailbox, now)?;
             self.play = match (playing, running) {
                 (_, true) => Play::Running,
                 (true, false) => Play::Still,
@@ -911,8 +1077,7 @@ impl Session {
                 // show, at a menu or stopped for good, is said to be away, and they stop
                 // showing him.
                 self.objects.no_state_went();
-                let away = !playing || self.is_game_stopped(mailbox, now)?;
-                connection.keep_alive(away)?;
+                connection.keep_alive(!playing || stopped)?;
             }
             if ready {
                 collect_hits(mailbox, connection, &mut self.rings, events)?;
@@ -1084,13 +1249,17 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::testing::{CHAT_DRAFT, CHAT_ROWS, CHAT_SHOWN, options, text_at};
-    use super::{End, Event, HEADLINE_MOST, Link, Options, Session, leave_game, rejoin};
+    use super::{
+        End, Event, FIND_AGAIN_FOR, HEADLINE_MOST, LOOK_AGAIN_EVERY, LOOK_ELSEWHERE_AFTER, Link,
+        Lookout, Options, STOPPED_AFTER, Session, leave_game, rejoin, see_to_game,
+    };
     use crate::client::{Connection, ShownPlayers, apply_snapshot, wrong_server};
     use crate::layout::{self, len};
-    use crate::mailbox::testing::{game, make_ready, raw};
+    use crate::mailbox::testing::{game, make_ready, make_ready_at, raw};
     use crate::mailbox::{Mailbox, Person};
     use crate::people::People;
     use crate::ram::N64Ram;
+    use crate::ram::testing::FakeProcess;
     use crate::text::{self, ChatSize};
     use b3313_protocol::secure::ServerKey;
     use b3313_protocol::{
@@ -1420,12 +1589,330 @@ mod tests {
         })
     }
 
+    /// Where an emulator that loads the game again while it runs keeps it in the tests: after
+    /// the RAM it had at first, at 0.
+    const ELSEWHERE: usize = 0x0080_0000;
+
+    /// An emulator whose memory holds a game of `rom` running at 0, as version `game` of
+    /// B3313, and room for it to be loaded again `ELSEWHERE`.
+    fn emulator_with_game(rom: &[u8], game: u8) -> io::Result<FakeProcess> {
+        let process = FakeProcess::new(0, 2 * ELSEWHERE);
+        start_game(&process, 0, rom, game)?;
+        Ok(process)
+    }
+
+    /// Starts a game of `rom` in `process` with its RAM at `base`, which marks itself at boot
+    /// as version `game`.
+    fn start_game(process: &FakeProcess, base: usize, rom: &[u8], game: u8) -> io::Result<()> {
+        crate::ram::testing::run_game(process, base, rom)?;
+        make_ready_at(process, base)?;
+        let address = layout::MAILBOX_ADDR + layout::MAILBOX_GAME_OFFSET;
+        N64Ram::new(process, base).write(address, &u32::from(game).to_be_bytes())
+    }
+
+    /// The emulator gives back the RAM of the game as it was found, at 0.
+    fn free_first_game(process: &FakeProcess) {
+        process.freed.set(Some(crate::ram::Region {
+            address: 0,
+            size: ELSEWHERE,
+        }));
+    }
+
+    /// What the player is told of the game being looked for.
+    fn told_of_the_game(event: &Event, told: &mut Vec<&'static str>) {
+        match event {
+            Event::LookingForGame => told.push("looking"),
+            Event::GameFound => told.push("found"),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_game_the_emulator_loads_again_elsewhere_is_found_and_the_session_goes_on_in_it()
+    -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let rom = crate::ram::testing::rom();
+            let process = emulator_with_game(&rom, 1)?;
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut people = People::new(&options(server));
+            let mut connection = Connection::join(server, "", 0)?;
+            let mut session = Session::new(Instant::now());
+            let mut lookout = Lookout::default();
+            let mut told = Vec::new();
+            let world = [7; WORLD_INPUTS_SIZE];
+            session.take_world(&mailbox, Box::new(world))?;
+
+            // The emulator closes the game, and its memory with it, and runs on.
+            free_first_game(&process);
+            let stepped = session.step(
+                &mailbox,
+                &mut connection,
+                Instant::now(),
+                &mut people,
+                &mut |_| {},
+                false,
+            );
+            assert!(stepped.is_ok(), "the session ended with {stepped:?}");
+            let now = Instant::now();
+            let seen = see_to_game(
+                &process,
+                (&rom, 1),
+                &mut mailbox,
+                (&mut session, &mut lookout),
+                now,
+                &mut |event| told_of_the_game(&event, &mut told),
+            );
+            assert!(seen.is_ok(), "{seen:?}");
+            assert_eq!(told, ["looking"]);
+
+            // It loads the game again, elsewhere in its memory.
+            start_game(&process, ELSEWHERE, &rom, 1)?;
+            let seen = see_to_game(
+                &process,
+                (&rom, 1),
+                &mut mailbox,
+                (&mut session, &mut lookout),
+                now + LOOK_AGAIN_EVERY,
+                &mut |event| told_of_the_game(&event, &mut told),
+            );
+            assert!(seen.is_ok(), "{seen:?}");
+            assert_eq!(told, ["looking", "found"]);
+            assert_eq!(mailbox.ram().base(), ELSEWHERE);
+
+            // The session goes on in it as in a game started again: given the session's world
+            // before it makes a level, and its bridge's lease.
+            let world_at = layout::MAILBOX_ADDR + layout::MAILBOX_SESSION_WORLD_OFFSET;
+            let moved = N64Ram::new(&process, ELSEWHERE);
+            let has_session = || -> io::Result<bool> {
+                let mut in_game = [0; WORLD_INPUTS_SIZE];
+                moved.read(world_at, &mut in_game)?;
+                let lease = moved.read_u32(BRIDGE_LEASE_ADDRESS)?;
+                Ok(in_game == world && lease > 100)
+            };
+            let given = step_until(
+                &mut session,
+                &mailbox,
+                &mut connection,
+                &mut people,
+                has_session,
+            )?;
+            assert!(given);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_game_left_standing_where_it_was_is_followed_to_where_it_runs_now() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let rom = crate::ram::testing::rom();
+            let process = emulator_with_game(&rom, 1)?;
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut people = People::new(&options(server));
+            let mut connection = Connection::join(server, "", 0)?;
+            let start = Instant::now();
+            let mut session = Session::new(start);
+            let mut lookout = Lookout::default();
+            let mut told = Vec::new();
+
+            // The game stops where it was and its memory stays as it was, as behind the
+            // emulator's menu, or as when the emulator loads it again elsewhere and keeps the
+            // memory it had. It is at its own menus, with no Mario: only its frames tell.
+            crate::ram::testing::stop_game(&process, 0)?;
+            session.step(
+                &mailbox,
+                &mut connection,
+                start,
+                &mut people,
+                &mut |_| {},
+                false,
+            )?;
+            let mut look =
+                |mailbox: &mut Mailbox<'_, FakeProcess>, session: &mut Session, now: Instant| {
+                    see_to_game(
+                        &process,
+                        (&rom, 1),
+                        mailbox,
+                        (session, &mut lookout),
+                        now,
+                        &mut |event| told_of_the_game(&event, &mut told),
+                    )
+                };
+            // With no game running elsewhere, it is left where it is, and nothing is said:
+            // it may be the emulator's menu.
+            let later = start + STOPPED_AFTER;
+            assert!(look(&mut mailbox, &mut session, later).is_ok());
+            assert_eq!(mailbox.ram().base(), 0);
+
+            // The game is running elsewhere: found at the next look, and not before, as each
+            // look reads all the memory the emulator has in use.
+            start_game(&process, ELSEWHERE, &rom, 1)?;
+            let too_soon = later + LOOK_AGAIN_EVERY / 2;
+            assert!(look(&mut mailbox, &mut session, too_soon).is_ok());
+            assert_eq!(mailbox.ram().base(), 0);
+            let later = later + LOOK_AGAIN_EVERY;
+            assert!(look(&mut mailbox, &mut session, later).is_ok());
+            assert_eq!(mailbox.ram().base(), ELSEWHERE);
+            assert_eq!(told, ["found"]);
+
+            // From now on nothing is written where it was: that memory is no longer the game's.
+            process.written.take();
+            let is_away_from_first = || Ok(false);
+            step_until(
+                &mut session,
+                &mailbox,
+                &mut connection,
+                &mut people,
+                is_away_from_first,
+            )?;
+            let written = process.written.take();
+            assert_ne!(written, Vec::<usize>::new());
+            assert!(written.iter().all(|&at| at >= ELSEWHERE), "{written:x?}");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_game_whose_memory_is_used_again_is_found_where_it_runs_now() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let rom = crate::ram::testing::rom();
+            let process = emulator_with_game(&rom, 1)?;
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut people = People::new(&options(server));
+            let mut connection = Connection::join(server, "", 0)?;
+            let start = Instant::now();
+            let mut session = Session::new(start);
+            let mut lookout = Lookout::default();
+
+            // The emulator loads the game again elsewhere, and puts something else of its own
+            // where the game was, over the mailbox's mark.
+            crate::ram::testing::stop_game(&process, 0)?;
+            N64Ram::new(&process, 0).write(layout::MAILBOX_ADDR, &[0; 4])?;
+            start_game(&process, ELSEWHERE, &rom, 1)?;
+            session.step(
+                &mailbox,
+                &mut connection,
+                start,
+                &mut people,
+                &mut |_| {},
+                false,
+            )?;
+            // Looked for once it has been unmarked for longer than a reset leaves it so.
+            let seen = see_to_game(
+                &process,
+                (&rom, 1),
+                &mut mailbox,
+                (&mut session, &mut lookout),
+                start + LOOK_ELSEWHERE_AFTER,
+                &mut |_| {},
+            );
+
+            assert!(seen.is_ok(), "{seen:?}");
+            assert_eq!(mailbox.ram().base(), ELSEWHERE);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_game_whose_emulator_closed_ends_the_session_as_closed() -> io::Result<()> {
+        let rom = crate::ram::testing::rom();
+        let process = emulator_with_game(&rom, 1)?;
+        let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut session = Session::new(Instant::now());
+        let mut lookout = Lookout::default();
+
+        free_first_game(&process);
+        process.exited.set(true);
+        let seen = see_to_game(
+            &process,
+            (&rom, 1),
+            &mut mailbox,
+            (&mut session, &mut lookout),
+            Instant::now(),
+            &mut |_| {},
+        );
+
+        assert!(matches!(seen, Err(End::GameClosed(_))), "{seen:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_game_not_found_again_in_time_ends_the_session_as_closed() -> io::Result<()> {
+        let rom = crate::ram::testing::rom();
+        let process = emulator_with_game(&rom, 1)?;
+        let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let start = Instant::now();
+        let mut session = Session::new(start);
+        let mut lookout = Lookout::default();
+        let mut look = |now| {
+            see_to_game(
+                &process,
+                (&rom, 1),
+                &mut mailbox,
+                (&mut session, &mut lookout),
+                now,
+                &mut |_| {},
+            )
+        };
+
+        // The emulator closes the game, runs on, and is given no game again.
+        free_first_game(&process);
+        assert!(look(start).is_ok());
+        let almost = start + FIND_AGAIN_FOR.saturating_sub(LOOK_AGAIN_EVERY);
+        assert!(look(almost).is_ok());
+        let seen = look(start + FIND_AGAIN_FOR);
+
+        assert!(matches!(seen, Err(End::GameClosed(_))), "{seen:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn another_version_loaded_in_place_of_the_sessions_ends_the_session() -> io::Result<()> {
+        let rom = crate::ram::testing::rom();
+        let process = emulator_with_game(&rom, 1)?;
+        let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut session = Session::new(Instant::now());
+        let mut lookout = Lookout::default();
+
+        free_first_game(&process);
+        start_game(&process, ELSEWHERE, &rom, 2)?;
+        process.written.take();
+        let seen = see_to_game(
+            &process,
+            (&rom, 1),
+            &mut mailbox,
+            (&mut session, &mut lookout),
+            Instant::now(),
+            &mut |_| {},
+        );
+
+        assert!(matches!(seen, Err(End::OtherGame)), "{seen:?}");
+        // Nothing is written into a game the session does not play.
+        assert_eq!(process.written.take(), Vec::<usize>::new());
+        Ok(())
+    }
+
     #[test]
     fn every_way_a_session_ends_is_said_in_few_enough_words_for_the_sidebar() {
         let failed = || io::Error::other("the system's own words, however long they are");
         let ends = [
             End::Left,
             End::GameClosed(failed()),
+            End::OtherGame,
             End::ServerSilent,
             End::Removed(RemoveReason::Kicked),
             End::Removed(RemoveReason::Banned),

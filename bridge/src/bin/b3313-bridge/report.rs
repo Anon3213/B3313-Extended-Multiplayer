@@ -79,6 +79,8 @@ impl Reporter {
                 from: None, text, ..
             } => println!("* {text}"),
             Event::Bot(notice) => println!("{}", notice.describe()),
+            Event::LookingForGame => println!("{}.", session::LOOKING_FOR_GAME),
+            Event::GameFound => println!("{}.", session::GAME_FOUND),
         }
     }
 }
