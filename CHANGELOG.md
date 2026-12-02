@@ -9,6 +9,10 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 
 It plays with 0.4.11. The game did not change.
 
+- **Closing the game and loading it again no longer ends your session.** If you close the
+  game in RetroArch and load it again while in a session, it is found again and you are
+  back in, the others seeing you away meanwhile. Loading another version of B3313 ends the
+  session and says so; no game for two minutes ends it as "The game closed."
 - **`/track <player>`** (a name, or a number from `/list`) marks one player out on the
   minimap: ringed, or an arrow at its edge pointing the way to them, and the chat says which
   level and area they are in whenever that changes. `/track` alone, or the same player
