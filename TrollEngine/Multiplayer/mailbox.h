@@ -6,7 +6,9 @@
 
 // External programs read and write this RAM directly, by the numbers in this file: after
 // changing it, run scripts/make_layout.py, which writes them out for the bridge, and raise
-// MP_MAILBOX_VERSION. It reads each `#define MP_...` that is a plain
+// MP_MAILBOX_VERSION, which a bridge must find equal to its own. A change that only gives a
+// meaning to bytes that games and bridges of before leave 0 and never read, as MpNameTags
+// did, keeps the version, so that old and new still play together. It reads each `#define MP_...` that is a plain
 // number, each member's offset from the note before it, and each struct's size from its
 // check at the end of this file.
 //
@@ -52,6 +54,37 @@
 // Every other player in a full session. Slot 15 stays unused.
 #define MP_PUPPETS 15
 
+// Where the game drew the other players' names in its last frames, so that the bridge can blank
+// them in a picture of the game it gives a bot that is not to read them (bridge/src/bots/told.rs),
+// with nothing changed in the game: before, the bridge had the game draw numbers for names a few
+// frames while it took the picture, which whoever watched saw blink. A picture is of a frame or
+// two before, so the game keeps its last MP_TAG_FRAMES frames' places, one after another in a
+// ring, and the bridge blanks all of them. Written by the game in `local` alone, outside its
+// sequence: the bridge reads the record whole, and of the frame being written it needs nothing.
+#define MP_NAME_TAGS 6
+#define MP_TAG_FRAMES 3
+// One name drawn over a Mario: whose, and the box its text was drawn in. One of no width is
+// none, as text drawn is at least its outline wide.
+struct MpNameTag {
+    /*0x0*/ u8 slot;  // The remote slot it is the name of.
+    /*0x1*/ u8 width; // In pixels.
+    /*0x2*/ u8 y;     // The text's lower edge, up from the screen's bottom.
+    /*0x3*/ u8 halfX; // Its left edge, halved to fit a byte.
+};
+// One frame's names, and whether it drew the list of players, every name in which is a player's.
+struct MpTagFrame {
+    /*0x00*/ struct MpNameTag tags[MP_NAME_TAGS];
+    /*0x18*/ u8 list;
+    /*0x19*/ u8 pad[3];
+};
+struct MpNameTags {
+    // Which of `frames` the game wrote last, plus one. A game built before this record leaves it
+    // 0, and its bridge has it draw numbers for names to keep them from a picture.
+    /*0x00*/ u8 frame;
+    /*0x01*/ u8 pad[3];
+    /*0x04*/ struct MpTagFrame frames[MP_TAG_FRAMES];
+};
+
 // One player's visible state. In `players`, external programs write it, so the game validates every
 // field before using it. In `local`, the game publishes its own Mario in the same format.
 //
@@ -72,7 +105,9 @@ struct MpPlayerSlot {
     // riding one is drawn on each game's own copy of it, not at `pos`, which may be in the air.
     /*0x1A*/ u16 platform;
     /*0x1C*/ Vec3s platformOffset;
-    /*0x22*/ u8 reserved[0x7C - 0x22];
+    /*0x22*/ u8 pad[2];
+    // In `local` alone: see struct MpNameTags. Unused in `players`, whose writer leaves it 0.
+    /*0x24*/ struct MpNameTags nameTags;
     /*0x7C*/ u32 sequence;
 };
 
@@ -444,6 +479,9 @@ struct MpMailbox {
 };
 
 // Compile-time size checks: a negative array size fails the build.
+typedef char MpNameTagSizeCheck[sizeof(struct MpNameTag) == 0x4 ? 1 : -1];
+typedef char MpTagFrameSizeCheck[sizeof(struct MpTagFrame) == 0x1C ? 1 : -1];
+typedef char MpNameTagsSizeCheck[sizeof(struct MpNameTags) == 0x58 ? 1 : -1];
 typedef char MpPlayerSlotSizeCheck[sizeof(struct MpPlayerSlot) == 0x80 ? 1 : -1];
 typedef char MpWorldSizeCheck[sizeof(struct MpWorld) == 0x140 ? 1 : -1];
 typedef char MpHitSizeCheck[sizeof(struct MpHit) == 0x4 ? 1 : -1];

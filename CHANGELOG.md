@@ -14,6 +14,11 @@ so the panel builds it again from your ROM.
 - **The list of players held up with the D-pad shows only players with a name:** a hider in
   a seeker's own area no longer shows there as a row with no name, so seekers cannot count
   the hiders, and the rows below close up.
+- **A model's screenshots keep names back without the names blinking:** the game now says
+  where it drew each name, and the bridge blanks those places in the picture, with the list
+  of players too while it is held up. Before, the game drew numbers for names while the
+  picture was taken, which whoever watched that game saw blink. A game built by an earlier
+  version still gets numbers that way.
 
 - **If your connection drops and your game joins again within two minutes, you come back as
   yourself:** with your name, and still the host or a moderator if you were, even if your

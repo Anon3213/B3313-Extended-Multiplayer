@@ -3,12 +3,12 @@
 //! game through the bot API (`bots`). The session's loop gives it a turn each time round
 //! (`Assist::turn`).
 
-use crate::bots::{self, Arrivals, Asked, Bots, Request, Shot, Target, Ticking};
+use crate::bots::{self, Arrivals, Asked, Blanked, Bots, Request, Shot, Target, Ticking};
 use crate::client::Connection;
 use crate::game;
 use crate::interpolation::Interpolator;
 use crate::json::Value;
-use crate::mailbox::{HeldPad, Mailbox};
+use crate::mailbox::{HeldPad, Mailbox, NameTags, RemoteSlot};
 use crate::people::{ChatDrawn, People};
 use crate::ram::{N64Ram, ProcessMemory};
 use crate::travel::{self, GameMoves, Moves, Order, Origin, Other, Report, Seen, Travel};
@@ -24,16 +24,27 @@ const NOT_IN_A_LEVEL: &str = "Mario is not in a level now.";
 /// the news of who moved where, and the state it watches, which it is sent no oftener.
 const WATCH_EVERY: Duration = bots::WATCH_FASTEST;
 
-/// Answers a bot's `picture` with the one the game's memory holds now, the chat as `drawn`
-/// blanked in it as `shot` asks, or refuses it if there is none.
+/// Answers a bot's `picture` with the one the game's memory holds now, or refuses it if there
+/// is none. Blanked in it as `shot` asks: the chat as `drawn`, and the names the game drew
+/// over the Marios of the players in `kept_back` and its list of players, if it drew that, by
+/// where the game says it drew them in its last few frames. That is read before the picture
+/// and again after, as the game may draw a frame meanwhile; none of it for none kept back.
 fn take_picture<M: ProcessMemory>(
     bots: &mut Bots,
     ticket: u32,
     shot: &Shot,
-    ram: &N64Ram<'_, M>,
+    mailbox: &Mailbox<M>,
     drawn: Option<ChatDrawn>,
+    kept_back: &[RemoteSlot],
 ) -> io::Result<()> {
-    let Some(pixels) = game::frame(ram)? else {
+    let names_drawn = || -> io::Result<Option<NameTags>> {
+        if kept_back.is_empty() {
+            return Ok(None);
+        }
+        mailbox.name_tags()
+    };
+    let before = names_drawn()?;
+    let Some(pixels) = game::frame(mailbox.ram())? else {
         bots.refuse(
             ticket,
             "The game's memory holds no picture now. If it never does, this emulator draws \
@@ -41,15 +52,21 @@ fn take_picture<M: ProcessMemory>(
         );
         return Ok(());
     };
-    // Blanked only while the game draws rows there, or just did.
-    let without = drawn.and_then(|drawn| shot.chat.blanks(&drawn));
-    let picture = bots::picture(
-        &pixels,
-        shot.scale,
-        shot.bits,
-        shot.format,
-        without.as_ref(),
-    );
+    let after = names_drawn()?;
+    let mut blanked = Blanked {
+        // Blanked only while the game draws rows there, or just did.
+        chat: drawn.and_then(|drawn| shot.chat.blanks(&drawn)),
+        ..Blanked::default()
+    };
+    for told in [before, after].into_iter().flatten() {
+        blanked.list |= told.list;
+        let theirs = told
+            .tags
+            .into_iter()
+            .filter(|tag| kept_back.contains(&tag.slot));
+        blanked.names.extend(theirs);
+    }
+    let picture = bots::picture(&pixels, shot.scale, shot.bits, shot.format, &blanked);
     bots.reply(ticket, picture);
     Ok(())
 }
@@ -118,10 +135,11 @@ const HELD_STILL: &str = "You seek: your controller is held still until the hide
 const STILL_FRAMES: u16 = 60;
 const STILL_RENEW_BELOW: u16 = 30;
 
-/// A picture a bot asked for with names kept back. The game draws each player's name over
-/// them, where no picture can be blanked as the chat's fixed rows are: so the game is told
-/// their numbers for names, the picture is taken once it has drawn those, and the names are
-/// put back.
+/// A picture a bot asked for with names kept back, of a game built before it said where it
+/// draws names (`Mailbox::name_tags`). Such a game draws each player's name over them, where
+/// the bridge cannot know to blank it: so the game is told their numbers for names, the picture
+/// is taken once it has drawn those, and the names are put back, which whoever watches that
+/// game sees blink.
 #[derive(Debug)]
 struct Shooting {
     ticket: u32,
@@ -504,10 +522,17 @@ impl Assist {
                 let objects = bots::objects(seen, &game::areas(ram)?, &game::things(ram)?, &which);
                 bots.reply(ticket, objects);
             }
-            // With no name to keep back, the picture the game has now; else one it has yet
-            // to draw.
+            // With no name to keep back, the picture the game has now; with names a game
+            // that says where it draws them, that picture with them blanked; else one it has
+            // yet to draw, with numbers for names.
             Request::Picture(shot) if !people.has_names_beyond(&shot.names, me) => {
-                take_picture(bots, ticket, &shot, ram, people.chat_on_screen(seen.now))?;
+                let drawn = people.chat_on_screen(seen.now);
+                take_picture(bots, ticket, &shot, mailbox, drawn, &[])?;
+            }
+            Request::Picture(shot) if mailbox.name_tags()?.is_some() => {
+                let kept_back = people.slots_kept_back(&shot.names, me);
+                let drawn = people.chat_on_screen(seen.now);
+                take_picture(bots, ticket, &shot, mailbox, drawn, &kept_back)?;
             }
             Request::Picture(_) if self.shooting.is_some() => bots.refuse(
                 ticket,
@@ -661,7 +686,7 @@ impl Assist {
         };
         if is_drawn {
             let drawn = people.chat_on_screen(now);
-            take_picture(bots, ticket, &shot, mailbox.ram(), drawn)?;
+            take_picture(bots, ticket, &shot, mailbox, drawn, &[])?;
         } else {
             bots.refuse(
                 ticket,

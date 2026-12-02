@@ -51,9 +51,9 @@
 #define SCREEN_EDGE 2
 
 // Names are drawn for the first NAMES_MOST Marios in view by slot, not the nearest, within this
-// many units of the camera.
+// many units of the camera. The game says where it drew each (struct MpNameTags).
 #define NAME_RANGE 4000.0f
-#define NAMES_MOST 6
+#define NAMES_MOST MP_NAME_TAGS
 // How far above a Mario's feet his name sits, at his own scale: just over his head, which is
 // 160 units up. At 210 the names stood well clear of the heads they belonged to.
 #define NAME_HEIGHT 175.0f
@@ -180,9 +180,9 @@ static s32 text_width(const u8 *text) {
     return width;
 }
 
-// Draws the name of the puppet in `slot` over its head, if it is in view and near enough.
-// Returns whether it drew one.
-static s32 draw_name(s32 slot, f32 perUnit) {
+// Draws the name of the puppet in `slot` over its head, if it is in view and near enough, and
+// says in `tag` where. Returns whether it drew one.
+static s32 draw_name(s32 slot, f32 perUnit, volatile struct MpNameTag *tag) {
     struct Object *puppet = mp_visible_puppet(slot);
     u8 name[MP_NAME_BYTES];
     f32 depth;
@@ -224,11 +224,16 @@ static s32 draw_name(s32 slot, f32 perUnit) {
     } else if (x + width > SCREEN_WIDTH - SCREEN_EDGE) {
         x = SCREEN_WIDTH - SCREEN_EDGE - width;
     }
+    // Said before it is drawn, which keeps the numbers from having to outlast the call.
+    tag->slot = slot;
+    tag->width = width;
+    tag->y = y;
+    tag->halfX = x >> 1;
     draw_text(x, y, name, FALSE);
     return TRUE;
 }
 
-static void draw_names(void) {
+static void draw_names(volatile struct MpTagFrame *frame) {
     f32 fov = mp_camera_fov();
     s16 halfFov;
     f32 perUnit;
@@ -243,7 +248,7 @@ static void draw_names(void) {
     halfFov = (s16) (fov * (0x8000 / 360.0f));
     perUnit = SCREEN_CENTER_Y * coss(halfFov) / sins(halfFov);
     for (slot = 0; slot < MP_PUPPETS && drawn < NAMES_MOST; slot++) {
-        if (has_room(MP_NAME_BYTES) && draw_name(slot, perUnit)) {
+        if (has_room(MP_NAME_BYTES) && draw_name(slot, perUnit, &frame->tags[drawn])) {
             drawn++;
         }
     }
@@ -376,11 +381,22 @@ static void draw_list(void) {
 
 // The game's HUD, and then the other players' part of it. See Multiplayer/people.h.
 void mp_render_hud(void) {
+    volatile struct MpTagFrame *frame;
+    s32 next;
     s32 rows;
     s32 typing;
     s32 large;
 
     render_hud();
+    // Where this frame draws names goes in the next of the ring's frames, emptied first, and
+    // in every frame, so that none says names are where they no longer are.
+    next = gMpMailbox->local.nameTags.frame;
+    if (next >= MP_TAG_FRAMES) {
+        next = 0;
+    }
+    gMpMailbox->local.nameTags.frame = next + 1;
+    frame = &gMpMailbox->local.nameTags.frames[next];
+    bzero((void *) frame, sizeof(struct MpTagFrame));
     // Nothing until a bridge has said who is here, nor once its lease has run out, when no
     // session is left to show; an odd sequence means it is writing now, and the text is as
     // good a frame late.
@@ -390,6 +406,7 @@ void mp_render_hud(void) {
     }
     // Never while typing, when the game is shown no button as held.
     if (gPlayer1Controller->buttonDown & LIST_BUTTON) {
+        frame->list = TRUE;
         draw_list();
     } else {
         rows = chat_rows_shown();
@@ -408,7 +425,7 @@ void mp_render_hud(void) {
         }
         gSPDisplayList(gDisplayListHead++, gMpTextBegin);
         text_color(255, 255, 255);
-        draw_names();
+        draw_names(frame);
         draw_chat(rows, typing, large);
     }
     gSPDisplayList(gDisplayListHead++, gMpTextEnd);

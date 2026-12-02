@@ -163,13 +163,16 @@ rows a place lower.
 So are the players' names, which each player chooses and which are so words from them. The
 model is told a player it does not hear by number, as "player 3", wherever one is named: in
 who is here, in who went where, and in what Mario is doing. It asks for them by that number,
-which `go_to_player` and `follow_player` take. In a screenshot the game draws that number
-over their Mario, as "Player 3". To do that the bridge has the game draw numbers for a few
-frames, takes the picture and puts the names back: a screenshot comes about a tenth of a
-second later for it, and whoever watches that game sees the names of the others blink to
-numbers as it is taken. With nobody in the session the model does not hear, nothing changes.
-If the game draws no frame for two seconds, as when it is paused in the emulator, no picture
-is taken and the tool says so.
+which `go_to_player` and `follow_player` take. In a screenshot their names are blanked: the
+game says where it drew each name in its last few frames, and the bridge paints over those
+places, and over the whole list of players while the D-pad holds it up. Nothing changes in
+the game for it, and the screenshot comes at once. A game built by a version before this one
+does not say where it draws names: with it, the bridge has the game draw numbers for a few
+frames instead, as "Player 3" over their Mario, takes the picture and puts the names back, so
+the screenshot comes about a tenth of a second later, whoever watches that game sees the
+others' names blink to numbers, and if the game draws no frame for two seconds, as when it is
+paused in the emulator, no picture is taken and the tool says so. With nobody in the session
+the model does not hear, nothing changes.
 
 **The others are told a bot is playing.** When a bot says hello to a player's game, that
 player's bridge says so in the chat, as the player's own line: "A bot is playing my game
@@ -247,7 +250,7 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 | `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest; `0` stops it |
 | `{"type":"map"}` | `map` | The areas of the level the game is in, where each one's exits lead, and what and where those of Mario's area are (below) |
 | `{"type":"objects","kinds":["door","warp"],"within":3000,"limit":20}` | `objects` | The objects of the area Mario is in, the nearest first (below). All three values may be left out |
-| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"format":"jpeg"` makes it a JPEG file instead, of `quality` from 1 to 100, 85 if left out (`{"type":"picture","format":"jpeg","quality":70}`), and a `quality` given for a PNG is refused; `"chat":false` blanks the chat's rows in it while the game draws them, and a list of players' names, as `"chat":["Luigi","Peach"]`, all of them but those players' lines; `"names":false`, or a list of names in the same way, has the game draw a number, as "Player 3", over every other player or over those not listed, for which the answer waits a few frames, and is refused after two seconds if the game draws none |
+| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"format":"jpeg"` makes it a JPEG file instead, of `quality` from 1 to 100, 85 if left out (`{"type":"picture","format":"jpeg","quality":70}`), and a `quality` given for a PNG is refused; `"chat":false` blanks the chat's rows in it while the game draws them, and a list of players' names, as `"chat":["Luigi","Peach"]`, all of them but those players' lines; `"names":false`, or a list of names in the same way, blanks the names of every other player, or of those not listed, where the game drew them over their Marios, and the whole list of players while it is held up (with a game built by an earlier version, which does not say where it drew names, the game draws a number, as "Player 3", over them instead, for which the answer waits a few frames, and is refused after two seconds if the game draws none) |
 | `{"type":"pad","buttons":["A"],"stick":[0,1],"frames":30}` | `ok` | Holds those buttons and that stick for so many of the game's frames, at most 900, in place of the controller; `"frames":0` lets go at once. The stick is `[right, up]`, each from -1 to 1. Left out, `frames` is 1, `buttons` none and `stick` `[0,0]` |
 | `{"type":"press","steps":[{"stick":[0,1],"frames":20},{"buttons":["A"],"stick":[0,1],"frames":8}]}` | `ok`, then `done` | Holds each step in turn, each as a `pad` of at least one frame, up to 32 of them and 900 frames together, and says `done` when the last is over |
 | `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed. `/warp`, `/goto`, `/follow`, `/stop`, `/map` and `/track` do not: a player's own bridge carries those out from the game's chat, and from a bot they reach the server, which knows none of them. Send the `warp`, `goto`, `follow` and `stop` requests instead. A command that takes the host's or a moderator's role, as `/kick` or `/end`, is refused: a bot gives none of those |

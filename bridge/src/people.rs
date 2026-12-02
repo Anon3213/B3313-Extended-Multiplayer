@@ -7,9 +7,9 @@
 //! `tracking::command`) is kept for the session to carry out, and never reaches the server.
 
 use crate::bots::Shown;
-use crate::client::{Connection, Received, slot_for};
+use crate::client::{Connection, Received, player_for, slot_for};
 use crate::game_mode::GameMode;
-use crate::mailbox::{CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
+use crate::mailbox::{self, CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
 use crate::ram::ProcessMemory;
 use crate::session::{Event, Input, Options};
 use crate::text::{self, ChatSize, ROW_BYTES, TEXT_END};
@@ -311,6 +311,19 @@ impl People {
         // A hider's name the game is not drawing at all.
         let mut drawn = others.filter(|entry| !self.game.hides(me, entry.player));
         drawn.any(|entry| !shown.shows(entry.name.as_str()))
+    }
+
+    /// The remote slots whose names a picture `shown` keeps back is to have blanked: of the
+    /// players it leaves out, and of anyone the roster no longer lists, whose name the game may
+    /// still have.
+    pub(crate) fn slots_kept_back(&self, shown: &Shown, me: PlayerId) -> Vec<RemoteSlot> {
+        let slots = (0..mailbox::REMOTE_SLOTS).filter_map(RemoteSlot::new);
+        slots
+            .filter(|&slot| {
+                let name = player_for(me, slot).and_then(|player| self.name_of(player));
+                !name.is_some_and(|name| shown.shows(name))
+            })
+            .collect()
     }
 
     /// Has the game told the names of the players `shown` has and the others' numbers, for a

@@ -31,8 +31,8 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 pub use told::{
-    ChatBlank, PICTURE_BITS_MOST, PICTURE_SCALE_MOST, Ticking, chat, help, map, objects, picture,
-    state, welcome,
+    Blanked, ChatBlank, PICTURE_BITS_MOST, PICTURE_SCALE_MOST, Ticking, chat, help, map, objects,
+    picture, state, welcome,
 };
 
 /// What a player's bridge says in the chat, as that player, when a bot comes to play their

@@ -13,10 +13,12 @@ use crate::game::{
 };
 use crate::json::Value;
 use crate::layout::len;
+use crate::mailbox::NameTag;
 use crate::picture::{self, Format};
 use crate::text::ChatSize;
 use crate::travel::{self, Other, Seen, flat_distance};
 use b3313_protocol::PlayerId;
+use std::ops::Range;
 
 /// The warp nodes a level's script has for what happens to Mario, which no object leaves by:
 /// where he is sent after a star, after he dies, and from a floor that warps.
@@ -359,6 +361,18 @@ const CHAT_LINE: usize = 13;
 /// How far past the box the picture is blanked, for a line drawn a pixel out of it.
 const CHAT_MARGIN: usize = 2;
 
+/// Where the game draws its list of players, as `Multiplayer/people.c` has it: in from the
+/// left `LIST_LEFT`, with its shade `LIST_EDGE` past the text all round; its rows of `CHAT_LINE`
+/// downward from the top one, which is `LIST_TOP` up, `LIST_ROWS` of them at most in a column.
+/// The shade's right edge is as far in from the right.
+const LIST_LEFT: usize = 20;
+const LIST_EDGE: usize = 6;
+const LIST_TOP: usize = 176;
+const LIST_ROWS: usize = 8;
+/// How far past a name's box the picture is blanked: its outline is inside the box, so this is
+/// for a Mario who moved a little between the frames the game said and the picture.
+const NAME_MARGIN: usize = 2;
+
 /// What of the chat a picture is to have blanked: the chat drawn at `size`, whether the row
 /// being typed is, and whether each row drawn is, from the lowest up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,8 +391,8 @@ fn blank_chat(rgb: &mut [u8], blank: &ChatBlank) {
         ChatSize::Normal => len::CHAT_ROW_PIXELS,
         ChatSize::Large => 2 * len::CHAT_ROW_PIXELS_LARGE,
     };
-    let columns = CHAT_BOX_LEFT.saturating_sub(CHAT_MARGIN)
-        ..(CHAT_LEFT + width + CHAT_SIDE + CHAT_MARGIN).min(FRAME_WIDTH);
+    let columns =
+        CHAT_BOX_LEFT.saturating_sub(CHAT_MARGIN)..CHAT_LEFT + width + CHAT_SIDE + CHAT_MARGIN;
     // How far up from the picture's bottom the lowest row begins, and how high a row is.
     let first = CHAT_ROW_BOTTOM + (CHAT_CELL << twice) + CHAT_ROW_GAP;
     let high = CHAT_LINE << twice;
@@ -399,32 +413,70 @@ fn blank_chat(rgb: &mut [u8], blank: &ChatBlank) {
         (first + row * high, first + (row + 1) * high + edge)
     });
     for (from, to) in typed.into_iter().chain(stretches) {
-        for line in FRAME_HEIGHT.saturating_sub(to)..FRAME_HEIGHT.saturating_sub(from) {
-            let start = line * FRAME_WIDTH * 3;
-            let part = start + columns.start * 3..start + columns.end * 3;
-            if let Some(part) = rgb.get_mut(part) {
-                part.fill(0);
-            }
+        blank_box(rgb, columns.clone(), from, to);
+    }
+}
+
+/// What a picture is to have blanked: what of the chat, if anything; the names the game drew
+/// over the Marios of players it is not to have; and, if `list`, the whole list of players.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Blanked {
+    pub chat: Option<ChatBlank>,
+    pub names: Vec<NameTag>,
+    pub list: bool,
+}
+
+impl Blanked {
+    fn is_empty(&self) -> bool {
+        self.chat.is_none() && self.names.is_empty() && !self.list
+    }
+}
+
+/// Blanks, in the game's picture `rgb`, the columns `columns` of the lines from `from` up from
+/// the bottom to `to`.
+fn blank_box(rgb: &mut [u8], columns: Range<usize>, from: usize, to: usize) {
+    let columns = columns.start..columns.end.min(FRAME_WIDTH);
+    for line in FRAME_HEIGHT.saturating_sub(to)..FRAME_HEIGHT.saturating_sub(from) {
+        let start = line * FRAME_WIDTH * 3;
+        if let Some(part) = rgb.get_mut(start + columns.start * 3..start + columns.end * 3) {
+            part.fill(0);
         }
+    }
+}
+
+/// Blanks, in the game's picture `rgb`, each name's box in `names`, and the list of players'
+/// whole panel if `list`: for a bot that is not to read in a picture the names of players it
+/// was not given. The list's rows are not told apart: all of it goes.
+fn blank_names(rgb: &mut [u8], names: &[NameTag], list: bool) {
+    for name in names {
+        let left = usize::from(name.left).saturating_sub(NAME_MARGIN);
+        // A pixel more at the right, for the one the halved left may be short of.
+        let right = usize::from(name.left) + usize::from(name.width) + 1 + NAME_MARGIN;
+        let bottom = usize::from(name.bottom).saturating_sub(NAME_MARGIN);
+        let top = usize::from(name.bottom) + CHAT_CELL + NAME_MARGIN;
+        blank_box(rgb, left..right, bottom, top);
+    }
+    if list {
+        let columns =
+            LIST_LEFT - LIST_EDGE - NAME_MARGIN..FRAME_WIDTH - LIST_LEFT + LIST_EDGE + NAME_MARGIN;
+        let lowest = LIST_TOP - (LIST_ROWS - 1) * CHAT_LINE - LIST_EDGE - NAME_MARGIN;
+        let top = LIST_TOP + CHAT_CELL + LIST_EDGE + NAME_MARGIN;
+        blank_box(rgb, columns, lowest, top);
     }
 }
 
 /// The game's picture, from its pixels `rgb` as `game::frame` reads them, each `scale` pixels
 /// across and with `bits` bits of each color kept: a file of `format` in base64. A JPEG, or
 /// fewer bits in a PNG, make a smaller file of a busy picture, for a bot whose client takes
-/// only so much. `without_chat` is what of the chat is blanked in it, before it is written in
-/// either format.
+/// only so much. `blanked` is what is blanked in it, before it is written in either format.
 #[must_use]
-pub fn picture(
-    rgb: &[u8],
-    scale: u8,
-    bits: u8,
-    format: Format,
-    without_chat: Option<&ChatBlank>,
-) -> Value {
-    let blanked = without_chat.map(|chat| {
+pub fn picture(rgb: &[u8], scale: u8, bits: u8, format: Format, blanked: &Blanked) -> Value {
+    let blanked = (!blanked.is_empty()).then(|| {
         let mut rgb = rgb.to_vec();
-        blank_chat(&mut rgb, chat);
+        if let Some(chat) = &blanked.chat {
+            blank_chat(&mut rgb, chat);
+        }
+        blank_names(&mut rgb, &blanked.names, blanked.list);
         rgb
     });
     let rgb = blanked.as_deref().unwrap_or(rgb);
@@ -478,7 +530,7 @@ pub(super) fn moved(
 
 #[cfg(test)]
 mod tests {
-    use super::{Ticking, map, objects, picture, state};
+    use super::{Blanked, Ticking, map, objects, picture, state};
     use crate::bots::ObjectsAsked;
     use crate::game::{Area, Floor, InstantWarp, Mario, Thing, ThingKind, WarpNode};
     use crate::json::{self, Value};
@@ -763,7 +815,8 @@ mod tests {
     fn a_picture_is_a_png_of_the_size_asked_for() {
         let pixels = crate::game::FRAME_WIDTH * crate::game::FRAME_HEIGHT;
         let flat = vec![40; pixels * 3];
-        let told = picture(&flat, 2, 5, Format::Png, None);
+        let none = Blanked::default();
+        let told = picture(&flat, 2, 5, Format::Png, &none);
         assert_eq!(number(&told, &["width"]), Some(640.0));
         assert_eq!(number(&told, &["height"]), Some(480.0));
         // A PNG file's first bytes, in base64, and the answer says it is one.
@@ -771,11 +824,11 @@ mod tests {
         assert!(text(&told, &["data"]).is_some_and(|data| data.starts_with("iVBORw0KGgo")));
         // No larger than four times, whatever is asked.
         assert_eq!(
-            number(&picture(&flat, 9, 5, Format::Png, None), &["width"]),
+            number(&picture(&flat, 9, 5, Format::Png, &none), &["width"]),
             Some(1280.0)
         );
         // A JPEG's first bytes, its start of image and the next marker, in base64.
-        let told = picture(&flat, 3, 5, Format::Jpeg(80), None);
+        let told = picture(&flat, 3, 5, Format::Jpeg(80), &none);
         assert_eq!(text(&told, &["format"]), Some("jpeg"));
         assert_eq!(number(&told, &["width"]), Some(960.0));
         assert!(text(&told, &["data"]).is_some_and(|data| data.starts_with("/9j/")));
@@ -791,7 +844,7 @@ mod tests {
         .take(pixels * 3)
         .collect();
         let size = |bits, format| {
-            text(&picture(&busy, 1, bits, format, None), &["data"]).map_or(0, str::len)
+            text(&picture(&busy, 1, bits, format, &none), &["data"]).map_or(0, str::len)
         };
         let png = size(5, Format::Png);
         assert!(
@@ -804,9 +857,20 @@ mod tests {
         assert!(jpeg < png / 2, "{jpeg} and {png}");
     }
 
+    /// A name drawn over the Mario of the player in the first remote slot, 30 pixels wide,
+    /// 100 in from the left and 150 up.
+    fn a_name_tag() -> Result<crate::mailbox::NameTag, &'static str> {
+        Ok(crate::mailbox::NameTag {
+            slot: crate::mailbox::RemoteSlot::new(0).ok_or("no slot")?,
+            left: 100,
+            bottom: 150,
+            width: 30,
+        })
+    }
+
     #[test]
-    fn the_chat_is_blanked_in_a_jpeg_as_in_a_png() {
-        use super::{ChatBlank, blank_chat};
+    fn the_chat_and_names_are_blanked_in_a_jpeg_as_in_a_png() -> Result<(), &'static str> {
+        use super::{ChatBlank, blank_chat, blank_names};
         use crate::game::{FRAME_HEIGHT, FRAME_WIDTH};
         use crate::text::ChatSize;
         let lit = vec![200; FRAME_WIDTH * FRAME_HEIGHT * 3];
@@ -815,23 +879,58 @@ mod tests {
             typing: true,
             rows: vec![true; 3],
         };
+        let names = vec![a_name_tag()?];
         let mut blanked = lit.clone();
         blank_chat(&mut blanked, &blank);
+        blank_names(&mut blanked, &names, true);
+        let all = Blanked {
+            chat: Some(blank),
+            names,
+            list: true,
+        };
         for format in [Format::Png, Format::Jpeg(85)] {
-            let told = picture(&lit, 1, 5, format, Some(&blank));
+            let told = picture(&lit, 1, 5, format, &all);
             let expected = crate::picture::base64(&format.file(320, 240, &blanked));
             assert_eq!(
                 text(&told, &["data"]),
                 Some(expected.as_str()),
                 "{format:?}"
             );
-            let whole = picture(&lit, 1, 5, format, None);
+            let whole = picture(&lit, 1, 5, format, &Blanked::default());
             assert_ne!(
                 text(&whole, &["data"]),
                 Some(expected.as_str()),
                 "{format:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_names_box_and_the_list_are_blanked_where_the_game_drew_them() -> Result<(), &'static str> {
+        use super::blank_names;
+        use crate::game::{FRAME_HEIGHT, FRAME_WIDTH};
+        let lit_of = |list: bool| -> Result<_, &'static str> {
+            let mut rgb = vec![200; FRAME_WIDTH * FRAME_HEIGHT * 3];
+            blank_names(&mut rgb, &[a_name_tag()?], list);
+            // Whether the pixel so far from the left and up from the bottom is still lit.
+            Ok(move |x: usize, up: usize| {
+                rgb.get(((FRAME_HEIGHT - 1 - up) * FRAME_WIDTH + x) * 3) == Some(&200)
+            })
+        };
+        // The name's text is 12 lines from 150 up, 30 pixels from 100 in, a pixel more at the
+        // right: blanked with two pixels about it, and nothing more.
+        let name = lit_of(false)?;
+        assert!(!name(98, 148) && !name(132, 163) && !name(115, 155));
+        assert!(name(97, 155) && name(133, 155) && name(115, 147) && name(115, 164));
+        // Without the list, where it is drawn is as it was.
+        assert!(name(20, 176) && name(300, 85));
+        // The list: its top row's first letter and its eighth row's right edge, to the edge of
+        // its shade; and nothing past it.
+        let list = lit_of(true)?;
+        assert!(!list(20, 187) && !list(300, 85) && !list(12, 77) && !list(307, 195));
+        assert!(list(11, 100) && list(308, 100) && list(20, 196) && list(20, 76));
+        Ok(())
     }
 
     #[test]

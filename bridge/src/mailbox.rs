@@ -41,6 +41,25 @@ const LOCAL_PLAYER_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_LOCAL_OFFSET
 const REMOTE_PLAYERS_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_PLAYERS_OFFSET;
 const PLAYER_SLOT_STRIDE: u32 = layout::PLAYER_SLOT_SIZE;
 const SEQUENCE_OFFSET: u32 = layout::PLAYER_SLOT_SEQUENCE_OFFSET;
+/// `nameTags` in the local slot, written by the game: which of its frames it wrote last, plus
+/// one, or 0 in a game built before it said where it drew names; then each frame's tags of
+/// slot, width, bottom and half the left, and whether the list of players was drawn.
+const NAME_TAGS_ADDRESS: u32 = LOCAL_PLAYER_ADDRESS + layout::PLAYER_SLOT_NAME_TAGS_OFFSET;
+const NAME_TAGS_RECORD_SIZE: usize = len::NAME_TAGS_SIZE;
+const _: () = assert!(
+    len::NAME_TAGS_FRAME_OFFSET == 0
+        && len::TAG_FRAME_TAGS_OFFSET == 0
+        && len::NAME_TAG_SLOT_OFFSET == 0
+        && len::NAME_TAG_WIDTH_OFFSET == 1
+        && len::NAME_TAG_Y_OFFSET == 2
+        && len::NAME_TAG_HALF_X_OFFSET == 3
+        && len::NAME_TAG_SIZE == 4
+        && len::TAG_FRAME_LIST_OFFSET == len::NAME_TAGS * len::NAME_TAG_SIZE
+        && len::NAME_TAGS_FRAMES_OFFSET + len::TAG_FRAMES * len::TAG_FRAME_SIZE
+            == NAME_TAGS_RECORD_SIZE
+);
+// The state read from the local slot, which goes to the other players, ends before its tags.
+const _: () = assert!(PLAYER_STATE_SIZE <= len::PLAYER_SLOT_NAME_TAGS_OFFSET);
 const LOCAL_WORLD_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_LOCAL_WORLD_OFFSET;
 const SESSION_WORLD_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_SESSION_WORLD_OFFSET;
 const WORLD_SEQUENCE_OFFSET: u32 = layout::WORLD_SEQUENCE_OFFSET;
@@ -293,6 +312,26 @@ pub struct HeldPad {
     /// The stick, right and up, as the controller reports it: about 80 at the edge.
     pub stick: [i8; 2],
     pub frames: u16,
+}
+
+/// A name the game drew lately, over the Mario of the player in `slot`: the box its text was
+/// drawn in, in the game's pixels from the picture's left and up from its bottom, as
+/// `struct MpNameTag` says it. `left` may be a pixel short of the text's, which the game
+/// halves to fit a byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NameTag {
+    pub slot: RemoteSlot,
+    pub left: u16,
+    pub bottom: u8,
+    pub width: u8,
+}
+
+/// Where the game drew names in its last few frames (`struct MpNameTags`): each name drawn
+/// over a Mario, and whether it drew the list of players, which is all names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NameTags {
+    pub tags: Vec<NameTag>,
+    pub list: bool,
 }
 
 /// An index into the mailbox's remote player slots, always in range.
@@ -784,6 +823,43 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         )
     }
 
+    /// Where the game drew the other players' names in its last few frames, or `None` from a
+    /// game that does not say: one built before it did, or one that has drawn no frame of play
+    /// yet. Read whole and unguarded, as the game writes it: of the frame it is drawing now,
+    /// whose picture is not yet made, a tag may be missing, and the frames before are whole.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be read.
+    pub fn name_tags(&self) -> io::Result<Option<NameTags>> {
+        let mut record = [0; NAME_TAGS_RECORD_SIZE];
+        self.ram.read(NAME_TAGS_ADDRESS, &mut record)?;
+        if record.first().is_none_or(|&frame| frame == 0) {
+            return Ok(None);
+        }
+        let frames = record
+            .get(len::NAME_TAGS_FRAMES_OFFSET..)
+            .unwrap_or_default();
+        let mut told = NameTags::default();
+        for frame in frames.as_chunks::<{ len::TAG_FRAME_SIZE }>().0 {
+            let (tags, rest) = frame
+                .split_at_checked(len::TAG_FRAME_LIST_OFFSET)
+                .unwrap_or_default();
+            told.list |= rest.first().is_some_and(|&list| list != 0);
+            for &[slot, width, bottom, half_left] in tags.as_chunks::<{ len::NAME_TAG_SIZE }>().0 {
+                // A tag of no width is none.
+                if let Some(slot) = RemoteSlot::new(slot).filter(|_| width != 0) {
+                    told.tags.push(NameTag {
+                        slot,
+                        left: u16::from(half_left) * 2,
+                        bottom,
+                        width,
+                    });
+                }
+            }
+        }
+        Ok(Some(told))
+    }
+
     /// Tells the game its bridge is still here. Call it as often as players are drawn: a game
     /// left without it for `BRIDGE_LEASE` of its frames takes the bridge for gone, as one that
     /// was killed is, and removes the session from itself.
@@ -1227,8 +1303,8 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{game, make_ready, publish, raw, written};
     use super::{
-        Mailbox, OBJECTS_IN_ENTRIES, ObjectsOut, Outfit, Person, Progress, RemoteSlot, RingCoin,
-        Role, VERSION,
+        Mailbox, NameTag, NameTags, OBJECTS_IN_ENTRIES, ObjectsOut, Outfit, Person, Progress,
+        RemoteSlot, RingCoin, Role, VERSION,
     };
     use crate::layout::len;
     use crate::ram::N64Ram;
@@ -1651,6 +1727,53 @@ mod tests {
         assert_eq!(first(ring - 1)?, [0, 16, 1, 0, 0, 10, 3, 3]);
         assert_eq!(first(0)?, [0, 16, 1, 0, 0, 11, 3, 3]);
         assert_eq!(first(29)?, [0, 16, 1, 0, 0, 40, 3, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn where_the_game_drew_names_is_read_from_its_ring_of_frames() -> io::Result<()> {
+        let process = game();
+        let target = mailbox(&process);
+        // A game built before it said where it drew names leaves the record zero.
+        assert_eq!(target.name_tags()?, None);
+
+        // struct MpMailbox puts the local slot at 0x58 and its nameTags at 0x24 in it: which
+        // frame was written last, plus one, three spare bytes, then three frames of 0x1C
+        // bytes, each six tags of slot, width, bottom and half the left, then whether the
+        // list was drawn.
+        let mut record = [0_u8; 0x58];
+        let mut put = |at: usize, bytes: &[u8]| {
+            if let Some(part) = record.get_mut(at..at + bytes.len()) {
+                part.copy_from_slice(bytes);
+            }
+        };
+        put(0, &[2]);
+        put(4, &[3, 30, 150, 50]);
+        // The second frame: a tag of no width, which is none, the sixth tag, and the list.
+        put(4 + 0x1C, &[0, 0, 90, 90]);
+        put(4 + 0x1C + 5 * 4, &[14, 10, 20, 1, 1]);
+        // The third: a slot the game has no player in, which is none either.
+        put(4 + 2 * 0x1C, &[15, 5, 5, 5]);
+        N64Ram::new(&process, 0).write(0x807C_0200 + 0x58 + 0x24, &record)?;
+        let slot = |index| RemoteSlot::new(index).ok_or_else(|| io::Error::other("a slot"));
+        let expected = NameTags {
+            tags: vec![
+                NameTag {
+                    slot: slot(3)?,
+                    left: 100,
+                    bottom: 150,
+                    width: 30,
+                },
+                NameTag {
+                    slot: slot(14)?,
+                    left: 2,
+                    bottom: 20,
+                    width: 10,
+                },
+            ],
+            list: true,
+        };
+        assert_eq!(target.name_tags()?, Some(expected));
         Ok(())
     }
 
