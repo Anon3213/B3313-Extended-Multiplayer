@@ -15,11 +15,16 @@ change.
   yourself:** with your name, and still the host or a moderator if you were, even if your
   internet address changed. Nobody else can take your name or the host's role meanwhile,
   even with the host password.
+- **If your game or the panel was started again,** you get your name back by joining from
+  the same internet connection. You are the host again only with the host password, and a
+  moderator needs to be made one again.
 - **When the host leaves, or is not back within two minutes, the host's role passes** to the
   player longest in the session who joined with the host password. A server's owner can
   still hand it on at once with `host <player>`.
 - **Security:** someone who recorded a player joining could send that recording from
   elsewhere to take up places in a session, with no password. That no longer works.
+- **Banning an address** also drops the name and role kept for anyone whose connection
+  dropped there.
 
 - **Closing the game and loading it again no longer ends your session.** If you close the
   game in RetroArch and load it again while in a session, it is found again and you are
