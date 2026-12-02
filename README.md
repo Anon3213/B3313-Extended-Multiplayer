@@ -181,6 +181,13 @@ after ten seconds your Mario goes from their games. You stay in the session eith
 he is back when you are in a level again. After a crash, close the emulator and join again,
 or reset the game.
 
+### If something goes wrong
+
+**Save a report**, on the Play page under the session's state, saves what the panel and your
+session did lately to a file and shows you where it is. Send that file with a description of
+what you saw. It leaves out IP addresses, server names, players' names, the chat and
+passwords, and the panel sends it nowhere itself.
+
 ## Versions of B3313
 
 The versions of B3313 have different levels, so players can only share a session if they have

@@ -37,6 +37,11 @@ use std::time::{Duration, Instant};
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 /// Things that happened in the session, listed newest first.
 const EVENTS: usize = 8;
+/// What Save a report does, where its button is hovered.
+const REPORT_MEANING: &str = "Saves what the panel and your session did lately to a file, to \
+                              send with a problem you saw. IP addresses, server names, \
+                              players' names, the chat and passwords are left out, and \
+                              nothing is sent anywhere: the file is yours to pass on.";
 /// Where the game comes from and what runs it, under the Game heading here and on the Overview.
 pub(super) const GAME_MEANING: &str = "Built once from your own Super Mario 64 ROM and a B3313 \
                                        patch, and run in Parallel Launcher's emulator.";
@@ -373,6 +378,19 @@ impl Play {
             || format!("player {}", player.get()),
             |entry| entry.name.as_str().to_owned(),
         )
+    }
+
+    /// The link as last measured, in a line for a report: its round trip and what it lost.
+    pub(super) fn link_in_words(&self) -> Option<String> {
+        let link = self.link.as_ref()?;
+        let round_trip = link
+            .round_trips
+            .mean()
+            .map_or_else(|| "not measured".to_owned(), millis);
+        Some(format!(
+            "round trip {round_trip}, {:.1}% lost",
+            link.losses.rate() * 100.0
+        ))
     }
 
     /// Whether a session is under way, joined or still joining.
@@ -1041,6 +1059,16 @@ impl Panel {
             .child(self.play_state(theme, cx))
             .children(self.render_link(theme))
             .children(self.render_play_events(theme))
+            .child(
+                div().flex().child(
+                    Button::new("save-session-report", "Save a report")
+                        .icon(IconName::FileText)
+                        .tone(Tone::Quiet)
+                        .small()
+                        .tooltip(REPORT_MEANING)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_session_report(cx))),
+                ),
+            )
             .into_any_element()
     }
 

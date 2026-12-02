@@ -9,6 +9,11 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 
 It plays with 0.4.11. The game did not change.
 
+- **Save a report**, on the Play page under the session's state, saves what the panel and
+  your session did lately to a file in the panel's `reports` folder and shows it there, to
+  send with a problem you saw. It keeps back what a crash report does: IP addresses, server
+  names, players' names, the chat and passwords. Nothing is sent anywhere; the file is yours
+  to pass on.
 - The Play page's **Remember the password for this server** now says what the padlock on a
   recent server means: that its password is saved on this PC, not that the server has one.
 

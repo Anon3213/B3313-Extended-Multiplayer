@@ -43,6 +43,8 @@ pub enum What {
     /// The system stopped the panel, as for an access violation in a driver, which Rust cannot
     /// catch: Windows, for an exception, or Linux, for a signal.
     Native { thread: String, exception: String },
+    /// Nothing did: the player asked for a report, to send with a problem seen in a session.
+    Asked,
 }
 
 /// What the panel was doing, as it last said.
@@ -53,6 +55,8 @@ pub struct State {
     pub server: String,
     /// The Play page's session.
     pub play: String,
+    /// The session's link as last measured, if it has been.
+    pub link: Option<String>,
     /// The settings file being edited, if it has one, by its file name.
     pub settings_file: Option<String>,
     /// The settings the running server started with, as a settings file writes them.
@@ -89,7 +93,9 @@ impl Report<'_> {
     #[must_use]
     pub fn text(&self) -> String {
         let mut text = String::new();
-        let title = format!("{} control panel: crash report", crate::APP_NAME);
+        let asked = matches!(self.what, What::Asked);
+        let kind = if asked { "session" } else { "crash" };
+        let title = format!("{} control panel: {kind} report", crate::APP_NAME);
         let _ = writeln!(text, "{title}\n{}\n", "=".repeat(title.len()));
         heading(&mut text, "What happened");
         describe(&mut text, self.what);
@@ -117,8 +123,10 @@ impl Report<'_> {
         }
         describe_dump(&mut text, self.dump);
         self.panel_state(&mut text);
-        heading(&mut text, "Stack trace of the failing thread");
-        let _ = writeln!(text, "{}", self.backtrace.unwrap_or(NO_TRACE).trim_end());
+        if !asked {
+            heading(&mut text, "Stack trace of the failing thread");
+            let _ = writeln!(text, "{}", self.backtrace.unwrap_or(NO_TRACE).trim_end());
+        }
         heading(&mut text, "Recent activity, oldest first");
         match self.activity {
             Some([]) => text.push_str("(nothing yet)\n"),
@@ -151,6 +159,9 @@ impl Report<'_> {
         let _ = writeln!(text, "Page:      {}", state.page);
         let _ = writeln!(text, "Server:    {}", state.server);
         let _ = writeln!(text, "Play:      {}", state.play);
+        if let Some(link) = &state.link {
+            let _ = writeln!(text, "Link:      {link}");
+        }
         let _ = writeln!(
             text,
             "Settings:  {}",
@@ -206,8 +217,9 @@ pub fn another(
         (None, What::Native { .. }) => {
             let _ = writeln!(text, "\n{NO_TRACE}");
         }
-        // Rust's second panic, whose trace is the first one's again.
-        (None, What::Panic { .. }) => {}
+        // Rust's second panic, whose trace is the first one's again; and a report asked for
+        // has none to give.
+        (None, What::Panic { .. } | What::Asked) => {}
     }
     text
 }
@@ -251,6 +263,13 @@ fn describe(text: &mut String, what: &What) {
         What::Native { thread, exception } => {
             let _ = writeln!(text, "{STOPPED_BY} stopped the panel on thread '{thread}':");
             let _ = writeln!(text, "    {exception}");
+        }
+        What::Asked => {
+            let _ = writeln!(
+                text,
+                "Nothing crashed. This report was saved from the panel because it was asked \
+                 for, to go with a problem seen in a session."
+            );
         }
     }
 }
@@ -414,8 +433,23 @@ pub fn file_name(path: &str) -> &str {
 /// order.
 #[must_use]
 pub fn file_stem(when: LocalTime) -> String {
+    format!("crash-{}", stamp(when))
+}
+
+/// What begins the file name of a report the player asked for.
+pub const SESSION_PREFIX: &str = "session-";
+
+/// The file name, without its extension, of a report the player asked for at `when`: named
+/// apart from a crash's, so that nothing takes one for a crash.
+#[must_use]
+pub fn session_stem(when: LocalTime) -> String {
+    format!("{SESSION_PREFIX}{}", stamp(when))
+}
+
+/// `2026-11-09-140322`, which sorts in time order.
+fn stamp(when: LocalTime) -> String {
     format!(
-        "crash-{:04}-{:02}-{:02}-{:02}{:02}{:02}",
+        "{:04}-{:02}-{:02}-{:02}{:02}{:02}",
         when.year, when.month, when.day, when.hour, when.minute, when.second
     )
 }
@@ -500,8 +534,8 @@ fn bytes(count: u64) -> String {
 mod tests {
     use super::{
         DUMP_WARNING, NO_TRACE, Report, STOPPED_BY, State, What, activity_line, another,
-        describe_exception, describe_signal, file_stem, for_sharing, stem_time, trim_backtrace,
-        unread,
+        describe_exception, describe_signal, file_stem, for_sharing, session_stem, stem_time,
+        trim_backtrace, unread,
     };
     use crate::preferences::{Passwords, Preferences};
     use crate::system::{LocalTime, Memory};
@@ -553,6 +587,7 @@ mod tests {
             page: "Overview",
             server: "running on 0.0.0.0:41313 for 10:02, 3 players".to_owned(),
             play: "not joined".to_owned(),
+            link: None,
             settings_file: Some("C:\\Hosting\\server.conf".to_owned()),
             running_settings: Some("max_players = 16\npassword = open sesame\n".to_owned()),
             servers: Vec::new(),
@@ -585,6 +620,38 @@ mod tests {
         with_dump.dump = Some(Ok("crash-2026-11-09-140322.dmp"));
         let text = with_dump.text();
         assert_eq!(text.matches(DUMP_WARNING).count(), 2, "{text}");
+    }
+
+    /// A report the player asked for is read by whoever they send it to, who must not take
+    /// it for a crash, and still must not be told what a crash's report keeps back.
+    #[test]
+    fn a_report_asked_for_says_nothing_crashed_and_gives_the_session() {
+        let state = State {
+            page: "Play",
+            play: "playing as player 2 for 12:41".to_owned(),
+            link: Some("round trip 48 ms, 0.3% lost".to_owned()),
+            running_settings: Some("password = open sesame\n".to_owned()),
+            ..State::default()
+        };
+        let activity = ["14:01:02.123  play       Joined as player 2".to_owned()];
+        let text = report(&What::Asked, Some(&state), &activity).text();
+        for expected in [
+            "session report",
+            "Nothing crashed",
+            "Play:      playing as player 2 for 12:41",
+            "Link:      round trip 48 ms, 0.3% lost",
+            "Joined as player 2",
+            "commit 97f43fe",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        for wrong in ["crash report", "Stack trace", "open sesame", "hunter2"] {
+            assert!(!text.contains(wrong), "{wrong:?} in:\n{text}");
+        }
+        // A crash's report has no line for a link never measured.
+        let text = report(&panic(), Some(&State::default()), &[]).text();
+        assert!(!text.contains("Link:"), "{text}");
+        assert!(text.contains("crash report"), "{text}");
     }
 
     #[test]
@@ -794,6 +861,9 @@ mod tests {
         assert!(later > stem);
         assert_eq!(stem_time("crash-notes"), None);
         assert_eq!(stem_time("other-2026-11-09-140322"), None);
+        // A report asked for is no crash's, and sorts by its time as they do.
+        assert_eq!(stem_time(&session_stem(WHEN)), None);
+        assert_eq!(session_stem(WHEN), "session-2026-11-09-140322");
     }
 
     #[test]

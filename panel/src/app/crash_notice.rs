@@ -181,6 +181,23 @@ impl Panel {
         )
     }
 
+    /// Saves a report of the session as it stands and shows where it is, for the player to
+    /// send with a problem they saw. Nothing is sent from here.
+    pub(super) fn save_session_report(&mut self, cx: &mut Context<Self>) {
+        self.share_state();
+        match crash::save_session_report() {
+            Ok(path) => {
+                cx.reveal_path(&path);
+                self.show_toast(
+                    ToastTone::Success,
+                    format!("Saved the report as {}", display_name(&path)),
+                );
+            }
+            Err(error) => self.report_problem(format!("could not save the report: {error}")),
+        }
+        cx.notify();
+    }
+
     /// Tells the crash reporter what the panel is doing now, for a report to give.
     pub(super) fn share_state(&self) {
         let server = self.running.as_ref().map_or_else(
@@ -213,10 +230,12 @@ impl Panel {
         let settings_file = self.form.path().map(display_name);
         let running_settings = self.running.as_ref().map(|running| running.config.format());
         let servers = self.known_servers().map(str::to_owned).collect();
+        let link = self.play.link_in_words();
         crash::update_state(|state| {
             state.page = self.page.title();
             state.server = server;
             state.play = play;
+            state.link = link;
             state.settings_file = settings_file;
             state.running_settings = running_settings;
             state.servers = servers;

@@ -23,7 +23,7 @@ use report::{Report, What};
 use std::backtrace::Backtrace;
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::panic::{self, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +34,8 @@ use std::time::Instant;
 const ACTIVITY_LINES: usize = 300;
 /// Reports kept; older ones are removed as the panel opens.
 const REPORTS_KEPT: usize = 20;
+/// Reports the player asked for that are kept; older ones go as a new one is saved.
+const SESSION_REPORTS_KEPT: usize = 20;
 /// Set to `panic`, `thread`, `native` or `overflow` to crash the panel on purpose two seconds
 /// after it opens, to check that reports are written.
 const TEST_VARIABLE: &str = "B3313_PANEL_CRASH_TEST";
@@ -67,6 +69,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     page: "",
     server: String::new(),
     play: String::new(),
+    link: None,
     settings_file: None,
     running_settings: None,
     servers: Vec::new(),
@@ -192,18 +195,69 @@ fn report_path(written: Option<&MutexGuard<'_, Option<PathBuf>>>) -> Option<Path
     if let Some(path) = written.and_then(|written| written.as_ref()) {
         return Some(path.clone());
     }
-    let folder = FOLDER.get()?;
-    let stem = report::file_stem(system::local_now());
-    // Two reports in one second, as from two runs crashing at once, each keep their own.
+    unused_path(FOLDER.get()?, &report::file_stem(system::local_now()))
+}
+
+/// A report's path in `folder` that no file has yet, named `stem`: two reports in one second,
+/// as from two runs crashing at once, each keep their own.
+fn unused_path(folder: &Path, stem: &str) -> Option<PathBuf> {
     (1..100).find_map(|count| {
         let name = if count == 1 {
-            stem.clone()
+            stem.to_owned()
         } else {
             format!("{stem}-{count}")
         };
         let path = folder.join(name).with_extension("txt");
         (!path.exists()).then_some(path)
     })
+}
+
+/// `text` with what a report keeps back hidden wherever it appears: the servers joined, and
+/// the user's folder.
+fn hidden(text: &str) -> String {
+    let servers = try_lock(&STATE).map_or_default(|state| state.servers.clone());
+    let text = privacy::hide_servers(text, servers.iter().map(String::as_str));
+    privacy::hide_in_text(&text, system::home_folder().as_deref())
+}
+
+/// Saves a report of what the panel is doing and did lately, as a crash's report gives it and
+/// with the same things kept back, because the player asked for one to send with a problem
+/// they saw. It goes in the `reports` folder of the panel's own, where the newest
+/// `SESSION_REPORTS_KEPT` stay, and nowhere else: sending it is the player's to do.
+///
+/// # Errors
+///
+/// If the panel's folder is not known, or the file could not be written.
+pub fn save_session_report() -> io::Result<PathBuf> {
+    let folder = preferences::path()
+        .map(|path| path.with_file_name("reports"))
+        .ok_or_else(|| io::Error::other("the panel's folder was not found"))?;
+    fs::create_dir_all(&folder)?;
+    let path = unused_path(&folder, &report::session_stem(system::local_now()))
+        .ok_or_else(|| io::Error::other("too many reports were saved this second"))?;
+    fs::write(&path, hidden(&gather(&What::Asked, None, None)))?;
+    remove_old_session_reports(&folder);
+    Ok(path)
+}
+
+/// Removes all but the newest reports the player asked for; their names sort by time.
+fn remove_old_session_reports(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let mut reports: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(report::SESSION_PREFIX))
+        })
+        .collect();
+    reports.sort_unstable_by(|a, b| b.cmp(a));
+    for old in reports.iter().skip(SESSION_REPORTS_KEPT) {
+        let _ = fs::remove_file(old);
+    }
 }
 
 /// Writes the report of a crash, or adds it to this run's report. `dump` is the minidump
@@ -226,9 +280,7 @@ fn save(
     } else {
         gather(what, backtrace, dump)
     };
-    let servers = try_lock(&STATE).map_or_default(|state| state.servers.clone());
-    let text = privacy::hide_servers(&text, servers.iter().map(String::as_str));
-    let text = privacy::hide_in_text(&text, system::home_folder().as_deref());
+    let text = hidden(&text);
     if let Some(folder) = path.parent() {
         let _ = fs::create_dir_all(folder);
         let readme = folder.join("README.txt");
