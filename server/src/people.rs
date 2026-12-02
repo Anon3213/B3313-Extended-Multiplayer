@@ -4,9 +4,15 @@
 //! The server cannot see who is at a keyboard, so a name is only what a bridge sent, made unlike
 //! everyone else's, and the host is whoever's bridge knew the host password first, or whoever
 //! the host or the server's owner passed the role to.
+//!
+//! A player the session loses (their bridge went silent, or said it will join again) keeps a
+//! seat: their name and role, which nobody else may take until their bridge comes back with the
+//! token it was given (`secure::Token`) or `REJOIN_WINDOW` has passed. One who leaves for good,
+//! or is removed, keeps none.
 
 use crate::commands::{self, Rule};
 use crate::limits::Bucket;
+use b3313_protocol::secure::Token;
 use b3313_protocol::{
     Ack, ChatLine, Inbox, MAX_LINES_PER_PACKET, MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH, Message, Name,
     Outbox, Outfit, Packet, PlayerId, Role, RosterEntry, SESSION_SIZE, Stream,
@@ -100,6 +106,51 @@ pub enum Spoken {
     Command(ChatCommand, Rule),
 }
 
+/// The most seats kept at once for players who may come back. Each player lost holds one, so
+/// one who joined and went silent over and over could otherwise keep any number of names from
+/// others: past this, the seat held longest of one with no role goes first.
+const SEATS_KEPT: usize = 2 * SESSION_SIZE;
+
+/// What a player lost to the session keeps for as long as their bridge may join again: their
+/// name and role, for whoever shows their token, and from everyone else.
+#[derive(Debug)]
+pub struct Seat {
+    /// The token the player was given as they joined, and the one they came back with, if they
+    /// did: their bridge shows the latter until the server's roster has told it it is in.
+    tokens: (Token, Option<Token>),
+    name: Option<Name>,
+    role: Role,
+    outfit: Option<Outfit>,
+    knows_host_password: bool,
+    /// When it is kept no longer.
+    until: Instant,
+}
+
+/// Whether `token` is one of a player's `tokens`: the one they were given, or the one they came
+/// back with.
+fn answers_to((given, came_with): (Token, Option<Token>), token: Token) -> bool {
+    // Both compared, whatever the first said, as each comparison is in constant time: nothing
+    // of how far a guess got shows in how long it took.
+    let is_given = given == token;
+    let is_came_with = came_with.is_some_and(|came_with| came_with == token);
+    is_given | is_came_with
+}
+
+impl Seat {
+    /// The role the player is to have back.
+    #[must_use]
+    pub const fn role(&self) -> Role {
+        self.role
+    }
+}
+
+/// A seat a token claimed, and the player still here who had it, if one is.
+#[derive(Debug)]
+pub struct Claimed {
+    pub seat: Seat,
+    pub from: Option<PlayerId>,
+}
+
 #[derive(Debug)]
 struct Member {
     /// None until the bridge has said, or the grace has passed.
@@ -108,6 +159,12 @@ struct Member {
     /// None until the player chooses one; the roster then gives the one their number does.
     outfit: Option<Outfit>,
     joined: Instant,
+    /// What the player's bridge shows when it joins again: the token it was given now, or the
+    /// one it came back with.
+    tokens: (Token, Option<Token>),
+    /// Whether the bridge gave the host password, so that the role is theirs once nobody
+    /// holds it and nobody may come back to claim it.
+    knows_host_password: bool,
     /// Whether the bridge has introduced itself: it may once.
     introduced: bool,
     /// When the player last changed their name with `/name`.
@@ -126,6 +183,18 @@ struct Member {
 }
 
 impl Member {
+    /// What this player keeps until `until` if the session loses them.
+    fn seat(&self, until: Instant) -> Seat {
+        Seat {
+            tokens: self.tokens,
+            name: self.name.clone(),
+            role: self.role,
+            outfit: self.outfit,
+            knows_host_password: self.knows_host_password,
+            until,
+        }
+    }
+
     /// Takes one message from the player's allowance, if it has one.
     fn may_say(&mut self, now: Instant) -> bool {
         let rate = SAY_INTERVAL.as_secs_f64().recip();
@@ -143,6 +212,9 @@ impl Member {
 #[derive(Debug, Default)]
 pub struct People {
     members: [Option<Member>; SESSION_SIZE],
+    /// Kept for players lost to the session, oldest first, until they come back or are given
+    /// up.
+    seats: Vec<Seat>,
     /// Raised whenever the roster changes; never 0 once anyone is listed.
     roster_version: u64,
 }
@@ -160,14 +232,17 @@ impl People {
         self.members.get_mut(usize::from(player.get()))?.as_mut()
     }
 
-    /// Takes in a player who has just joined; they are listed once they have a name.
-    pub fn join(&mut self, player: PlayerId, now: Instant) {
+    /// Takes in a player who has just joined and was given `token`; they are listed once they
+    /// have a name.
+    pub fn join(&mut self, player: PlayerId, token: Token, now: Instant) {
         if let Some(slot) = self.members.get_mut(usize::from(player.get())) {
             *slot = Some(Member {
                 name: None,
                 role: Role::Player,
                 outfit: None,
                 joined: now,
+                tokens: (token, None),
+                knows_host_password: false,
                 introduced: false,
                 renamed: None,
                 says: Inbox::default(),
@@ -178,6 +253,114 @@ impl People {
                 roster_resends: 0,
             });
         }
+    }
+
+    /// The token `player` was given as they joined.
+    #[must_use]
+    pub fn token_of(&self, player: PlayerId) -> Option<Token> {
+        self.member(player).map(|member| member.tokens.0)
+    }
+
+    /// Keeps the name and role of `player`, who is being lost to the session, until `until`,
+    /// for their token to claim; `leave` then forgets them as ever. One with neither name nor
+    /// role has nothing to keep.
+    pub fn hold_seat(&mut self, player: PlayerId, until: Instant) {
+        let Some(member) = self.member(player) else {
+            return;
+        };
+        if member.name.is_none() && member.role == Role::Player {
+            return;
+        }
+        let seat = member.seat(until);
+        if self.seats.len() >= SEATS_KEPT {
+            let roleless = self.seats.iter().position(|seat| seat.role == Role::Player);
+            self.seats.remove(roleless.unwrap_or(0));
+        }
+        self.seats.push(seat);
+    }
+
+    /// Gives up the seats kept until before `now`: their players can no longer come back.
+    pub fn give_up_seats(&mut self, now: Instant) {
+        self.seats.retain(|seat| seat.until > now);
+    }
+
+    /// Whether a player who may come back holds the host's role.
+    #[must_use]
+    pub fn host_seat_held(&self) -> bool {
+        self.seats.iter().any(|seat| seat.role == Role::Host)
+    }
+
+    /// The name of the host who may come back, if one may.
+    #[must_use]
+    pub fn host_seat_name(&self) -> Option<&Name> {
+        let seat = self.seats.iter().find(|seat| seat.role == Role::Host);
+        seat.and_then(|seat| seat.name.as_ref())
+    }
+
+    /// The seat of the player whose token `token` is, if one is kept or the player is still
+    /// here under another number than `player`'s: what `player`, who showed it, is to have
+    /// back. A seat kept is claimed by this, and none is kept for the player still here, who
+    /// the caller removes.
+    pub fn claim(&mut self, token: Token, player: PlayerId) -> Option<Claimed> {
+        let kept = (self.seats.iter()).position(|seat| answers_to(seat.tokens, token));
+        if let Some(index) = kept {
+            let seat = self.seats.remove(index);
+            return Some(Claimed { seat, from: None });
+        }
+        let here = self.members.iter().enumerate().find_map(|(index, slot)| {
+            let member = slot.as_ref()?;
+            let is_theirs = answers_to(member.tokens, token);
+            (index != usize::from(player.get()) && is_theirs).then_some((index, member))
+        });
+        let (index, member) = here?;
+        // Its time is of no account: the caller removes the player, and gives the seat on.
+        let seat = member.seat(member.joined);
+        let from = PlayerId::new(u8::try_from(index).ok()?)?;
+        Some(Claimed {
+            seat,
+            from: Some(from),
+        })
+    }
+
+    /// Gives `player`, whose bridge came back with `token`, what `seat` kept for them: their
+    /// name and role, and the outfit they wore unless they chose another now. Returns the name.
+    pub fn come_back(
+        &mut self,
+        player: PlayerId,
+        (seat, token): (Seat, Token),
+        outfit: Option<Outfit>,
+        knows_host_password: bool,
+    ) -> Option<Name> {
+        let member = self.member_mut(player)?;
+        member.introduced = true;
+        member.tokens.1 = Some(token);
+        member.knows_host_password = seat.knows_host_password || knows_host_password;
+        member.outfit = outfit.or(seat.outfit);
+        member.role = Role::Player;
+        match seat.role {
+            Role::Host => self.crown(player),
+            role => self.set_role(player, role),
+        }
+        let fallback = Name::new(&default_name(player))?;
+        self.set_name(player, seat.name.as_ref().unwrap_or(&fallback));
+        self.member(player)?.name.clone()
+    }
+
+    /// Gives the host's role to the player longest here who knows the host password, if
+    /// nobody has it and nobody who may come back holds it, and returns them.
+    pub fn crown_one_who_knows(&mut self) -> Option<PlayerId> {
+        if self.host().is_some() || self.host_seat_held() {
+            return None;
+        }
+        let (index, _) = (self.members.iter().enumerate())
+            .filter_map(|(index, slot)| Some((index, slot.as_ref()?)))
+            .filter(|(_, member)| member.knows_host_password && member.name.is_some())
+            .min_by_key(|(_, member)| member.joined)?;
+        let player = PlayerId::new(u8::try_from(index).ok()?)?;
+        self.crown(player);
+        let name = self.name_of(player);
+        self.announce(&format!("{name} is now the host"));
+        Some(player)
     }
 
     /// Forgets a player who has gone, and tells the others, with `how` they went, as "left".
@@ -206,24 +389,24 @@ impl People {
             .map_or(Role::Player, |member| member.role)
     }
 
-    /// Who has the name `wanted`, whatever the case of its letters, other than `player`, who
-    /// may have it themself.
-    #[must_use]
-    pub fn holder_of(&self, wanted: &str, player: PlayerId) -> Option<PlayerId> {
-        let index = self.members.iter().enumerate().position(|(index, slot)| {
-            index != usize::from(player.get())
-                && slot
-                    .as_ref()
-                    .and_then(|member| member.name.as_ref())
-                    .is_some_and(|name| name.as_str().eq_ignore_ascii_case(wanted))
-        })?;
-        PlayerId::new(u8::try_from(index).ok()?)
+    /// Whether the name `wanted`, whatever the case of its letters, is another's than
+    /// `player`'s: a player's here, or one's who may come back.
+    fn is_taken(&self, wanted: &str, player: PlayerId) -> bool {
+        let is_wanted = |name: Option<&Name>| {
+            name.is_some_and(|name| name.as_str().eq_ignore_ascii_case(wanted))
+        };
+        let mut others = self.members.iter().enumerate().filter_map(|(index, slot)| {
+            let member = slot.as_ref()?;
+            (index != usize::from(player.get())).then_some(member)
+        });
+        others.any(|member| is_wanted(member.name.as_ref()))
+            || self.seats.iter().any(|seat| is_wanted(seat.name.as_ref()))
     }
 
     /// `wanted`, or `wanted` with the lowest number after it that makes it unlike every other
     /// player's name, whatever the case of the letters.
     fn unlike_the_others(&self, player: PlayerId, wanted: &Name) -> Name {
-        let taken = |candidate: &str| self.holder_of(candidate, player).is_some();
+        let taken = |candidate: &str| self.is_taken(candidate, player);
         if !taken(wanted.as_str()) {
             return wanted.clone();
         }
@@ -273,24 +456,31 @@ impl People {
         PlayerId::new(u8::try_from(index).ok()?)
     }
 
-    /// Gives `player` the host's role, which whoever had it loses, so that one player has it.
+    /// Gives `player` the role `role`, as `crown` does the host's.
+    fn set_role(&mut self, player: PlayerId, role: Role) {
+        if let Some(member) = self.member_mut(player) {
+            member.role = role;
+            self.roster_version += 1;
+        }
+    }
+
+    /// Gives `player` the host's role, which whoever had it loses, so that one player has it:
+    /// a host who may come back too, who comes back as a player.
     fn crown(&mut self, player: PlayerId) {
         for member in self.members.iter_mut().flatten() {
             if member.role == Role::Host {
                 member.role = Role::Player;
             }
         }
+        for seat in &mut self.seats {
+            if seat.role == Role::Host {
+                seat.role = Role::Player;
+            }
+        }
         if let Some(member) = self.member_mut(player) {
             member.role = Role::Host;
         }
         self.roster_version += 1;
-    }
-
-    /// Whether `player` has a name, their own or one the server gave them.
-    #[must_use]
-    pub fn is_named(&self, player: PlayerId) -> bool {
-        self.member(player)
-            .is_some_and(|member| member.name.is_some())
     }
 
     /// Whether a player's bridge has said who they are, which it may once.
@@ -300,21 +490,22 @@ impl People {
     }
 
     /// Takes a bridge's word on who its player is: the name, or one made up if it gave none, and
-    /// the host's role if `is_host`, from whoever had it. A bridge may say once; anything after
-    /// is ignored.
+    /// the host's role if `is_host`, from whoever had it; and whether it `knows` the host
+    /// password. A bridge may say once; anything after is ignored.
     ///
     /// Returns the name the player now has, if this was their introduction.
     pub fn introduce(
         &mut self,
         player: PlayerId,
         name: Option<&Name>,
-        is_host: bool,
+        (is_host, knows): (bool, bool),
     ) -> Option<Name> {
         let member = self.member_mut(player)?;
         if member.introduced {
             return None;
         }
         member.introduced = true;
+        member.knows_host_password = knows;
         if is_host {
             self.crown(player);
         }
@@ -374,7 +565,7 @@ impl People {
         if reads_as_number(name.as_str()) {
             return Err(format!("{} {READS_AS_NUMBER}.", name.as_str()));
         }
-        if self.holder_of(name.as_str(), player).is_some() {
+        if self.is_taken(name.as_str(), player) {
             return Err(format!(
                 "{} is taken; /list shows the names in use.",
                 name.as_str()
@@ -714,6 +905,7 @@ mod tests {
     use super::{
         ChatCommand, INTRODUCTION_GRACE, People, SAY_INTERVAL, Spoken, Target, WEAR_INTERVAL,
     };
+    use b3313_protocol::secure::Token;
     use b3313_protocol::{Message, Name, Outfit, Packet, PlayerId, Role};
     use std::time::{Duration, Instant};
 
@@ -725,6 +917,10 @@ mod tests {
         Name::new(text).unwrap_or_else(|| unreachable!("the test's name is not empty"))
     }
 
+    fn token() -> Token {
+        Token::generate().unwrap_or_else(|_| unreachable!("the system gives random numbers"))
+    }
+
     fn message(text: &str) -> Message {
         Message::new(text).unwrap_or_else(|| unreachable!("the test's message is not empty"))
     }
@@ -734,8 +930,8 @@ mod tests {
         let mut people = People::default();
         for (index, text) in names.iter().enumerate() {
             let player = id(u8::try_from(index).unwrap_or(0));
-            people.join(player, now);
-            people.introduce(player, Some(&name(text)), index == 0);
+            people.join(player, token(), now);
+            people.introduce(player, Some(&name(text)), (index == 0, index == 0));
         }
         people
     }
@@ -771,7 +967,7 @@ mod tests {
     fn a_chat_line_is_sent_until_its_player_has_it() {
         let mut people = People::default();
         let now = Instant::now();
-        people.join(id(0), now);
+        people.join(id(0), token(), now);
         people.tell(id(0), "hello");
         let said = |people: &mut People| -> Vec<u16> {
             let packets = people.packets_for(id(0), false, false);
@@ -818,7 +1014,7 @@ mod tests {
     fn a_name_already_taken_gets_a_number_and_a_silent_bridge_gets_one_made_up() {
         let now = Instant::now();
         let mut people = people(&["Mario", "mario"], now);
-        people.join(id(2), now);
+        people.join(id(2), token(), now);
         assert_eq!(people.name_the_silent(now), []);
         let late = now + INTRODUCTION_GRACE;
         assert_eq!(people.name_the_silent(late), [(id(2), name("Player 2"))]);
@@ -853,12 +1049,33 @@ mod tests {
         );
     }
 
+    /// A player who joins and goes silent over and over keeps a seat each time; the seats kept
+    /// are few, and the host's is not the one to go.
+    #[test]
+    fn seats_kept_are_bounded_and_a_hosts_outlasts_the_others() {
+        let now = Instant::now();
+        let mut people = people(&["Mario"], now);
+        let until = now + Duration::from_secs(60);
+        people.hold_seat(id(0), until);
+        people.leave(id(0), "lost their connection");
+        for round in 0..3 * super::SEATS_KEPT {
+            people.join(id(1), token(), now);
+            people.introduce(id(1), Some(&name(&format!("Toad {round}"))), (false, false));
+            people.hold_seat(id(1), until);
+            people.leave(id(1), "lost their connection");
+        }
+        assert!(people.seats.len() <= super::SEATS_KEPT);
+        assert!(people.host_seat_held());
+        assert_eq!(people.host_seat_name().map(Name::as_str), Some("Mario"));
+    }
+
     #[test]
     fn a_bridge_introduces_itself_once() {
         let now = Instant::now();
         let mut people = people(&["Mario", "Luigi"], now);
         // Not the host by saying so later, and not renamed.
-        assert_eq!(people.introduce(id(1), Some(&name("Wario")), true), None);
+        let as_host = (true, true);
+        assert_eq!(people.introduce(id(1), Some(&name("Wario")), as_host), None);
         assert_eq!(people.name_of(id(1)), "Luigi");
         assert_eq!(people.role_of(id(1)), Role::Player);
     }

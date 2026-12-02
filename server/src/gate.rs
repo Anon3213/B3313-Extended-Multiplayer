@@ -552,8 +552,9 @@ mod tests {
             !owning.sessions.is_player(client(1)),
             "asking joins nothing"
         );
+        let bye = Packet::Bye { returning: false };
         assert!(
-            gate.seal(client(1), &Packet::Bye).is_none(),
+            gate.seal(client(1), &bye).is_none(),
             "nor is a channel kept"
         );
         // The same again, as the save is the same; and another game's is another save.
@@ -700,6 +701,14 @@ mod tests {
         PlayerId::new(value).unwrap_or_else(|| unreachable!())
     }
 
+    /// The number an answer welcomed its receiver as, if it did.
+    fn welcomed(answer: Option<Packet>) -> Option<PlayerId> {
+        match answer? {
+            Packet::Welcome { player, .. } => Some(player),
+            _ => None,
+        }
+    }
+
     #[test]
     fn the_right_password_joins_and_only_sealed_packets_reach_the_session() -> TestResult {
         let now = Instant::now();
@@ -707,7 +716,7 @@ mod tests {
         let mut session = Session::new();
         let joined = join(&mut gate, &mut session, client(1), "hunter2", now);
         let (answer, mut channel) = joined.map_err(|reply| format!("refused: {reply:?}"))?;
-        assert_eq!(answer, Packet::Welcome { player: id(0) });
+        assert_eq!(welcomed(Some(answer)), Some(id(0)));
 
         // A ping in the clear is ignored; sealed, it is answered, sealed.
         let ping = Packet::Ping { id: 3 }.encode();
@@ -760,7 +769,7 @@ mod tests {
         let later = start + LOCKOUT;
         let joined = join(&mut gate, &mut session, client(9), "hunter2", later);
         let answer = joined.ok().map(|(answer, _)| answer);
-        assert_eq!(answer, Some(Packet::Welcome { player: id(0) }));
+        assert_eq!(welcomed(answer), Some(id(0)));
         Ok(())
     }
 
@@ -809,7 +818,7 @@ mod tests {
         let mut gate = Gate::new(&config, now)?;
         let mut session = Session::with_config(config);
         let first = join(&mut gate, &mut session, client(0), "", now).map(|(answer, _)| answer);
-        assert_eq!(first.ok(), Some(Packet::Welcome { player: id(0) }));
+        assert_eq!(welcomed(first.ok()), Some(id(0)));
         let second = join(&mut gate, &mut session, client(1), "", now).map(|(answer, _)| answer);
         assert_eq!(second.ok(), Some(Packet::Rejected(RejectReason::Full)));
         // The refused client got no channel.
@@ -837,10 +846,10 @@ mod tests {
             .map(|(answer, _)| answer)
             .ok()
         };
-        assert_eq!(answer_to(0, 2), Some(Packet::Welcome { player: id(0) }));
+        assert_eq!(welcomed(answer_to(0, 2)), Some(id(0)));
         let refused = Packet::Rejected(RejectReason::WrongGame(2));
         assert_eq!(answer_to(1, 3), Some(refused));
-        assert_eq!(answer_to(2, 2), Some(Packet::Welcome { player: id(1) }));
+        assert_eq!(welcomed(answer_to(2, 2)), Some(id(1)));
         // The refused client got no channel.
         assert_eq!(gate.seal(client(1), &Packet::Ping { id: 1 }), None);
         Ok(())
@@ -1046,6 +1055,58 @@ mod tests {
         let reply = decode(gate.receive(&mut session, client(1), &own.encode(), now));
         assert!(matches!(reply, Some(Packet::Accept { .. })), "{reply:?}");
         assert!(session.is_player(client(1)));
+        Ok(())
+    }
+
+    /// Seals `packet` on `channel` and passes it through the gate from `from`.
+    fn send_sealed(
+        gate: &mut Gate,
+        session: &mut Session,
+        (from, channel): (SocketAddr, &mut Channel),
+        packet: &Packet,
+        now: Instant,
+    ) -> TestResult {
+        let (nonce, sealed) = channel.seal(&packet.encode())?;
+        let datagram = Packet::Sealed { nonce, sealed }.encode();
+        gate.receive(session, from, &datagram, now);
+        Ok(())
+    }
+
+    /// What a player's bridge is told as it joins, and shows only over the sealed channel as
+    /// it joins again: a router that gives the player another address in between, as many do,
+    /// changes nothing of who they are.
+    #[test]
+    fn a_player_back_from_another_address_is_known_by_the_token_they_were_given() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut session = Session::new();
+        let introduce = |returning| Packet::Introduce {
+            name: b3313_protocol::Name::new("Mario"),
+            outfit: None,
+            host_password: String::new(),
+            returning,
+        };
+        let joined = join(&mut gate, &mut session, client(1), "", now);
+        let (answer, mut first) = joined.map_err(|reply| format!("refused: {reply:?}"))?;
+        let Packet::Welcome { token, .. } = answer else {
+            return Err(format!("not welcomed: {answer:?}").into());
+        };
+        let link = (client(1), &mut first);
+        send_sealed(&mut gate, &mut session, link, &introduce(None), now)?;
+
+        let later = now + Duration::from_secs(3);
+        let joined = join(&mut gate, &mut session, client(2), "", later);
+        let (_, mut again) = joined.map_err(|reply| format!("refused: {reply:?}"))?;
+        let link = (client(2), &mut again);
+        let returning = introduce(Some(token));
+        send_sealed(&mut gate, &mut session, link, &returning, later)?;
+
+        let names: Vec<(SocketAddr, String)> = session
+            .listing(later)
+            .into_iter()
+            .map(|listed| (listed.address, listed.name))
+            .collect();
+        assert_eq!(names, [(client(2), "Mario".to_owned())]);
         Ok(())
     }
 

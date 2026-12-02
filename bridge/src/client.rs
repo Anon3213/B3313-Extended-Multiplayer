@@ -6,7 +6,9 @@ use crate::mailbox::{
 use crate::objects::ObjectNews;
 use crate::ram::ProcessMemory;
 use b3313_protocol::metrics::{LinkMeter, LinkReport};
-use b3313_protocol::secure::{Binding, Channel, Initiator, Key, PublicKey, Salt, derive_key};
+use b3313_protocol::secure::{
+    Binding, Channel, Initiator, Key, PublicKey, Salt, Token, derive_key,
+};
 use b3313_protocol::{
     Ack, ChatLine, Claim, Coin, DecodeError, Hit, HitKind, Hurt, Inbox, Interaction,
     MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET,
@@ -195,6 +197,15 @@ pub struct Received {
 pub struct Connection {
     socket: UdpSocket,
     player: PlayerId,
+    /// What the server gave this player as they joined, for their bridge to show if it joins
+    /// again; never sent anywhere else.
+    token: Token,
+    /// The token of the connection before this one, if this one is joining again: shown in
+    /// the introduction, so the server knows the player.
+    returning: Option<Token>,
+    /// Whether the server's roster has listed this player, so that it took the introduction
+    /// and the token is this connection's own from now on.
+    listed: bool,
     /// The key the server proved it holds in the handshake.
     server_key: PublicKey,
     /// Seals every packet sent and opens every packet received after the handshake.
@@ -454,9 +465,9 @@ impl Connection {
         let playing = playing.into();
         let shaken = Self::shake_hands(server, password, playing, limit, go_on)?;
         match Packet::decode(&shaken.payload) {
-            Ok(Packet::Welcome { player }) => {
+            Ok(Packet::Welcome { player, token }) => {
                 let met = shaken.met;
-                let mut joined = Self::joined(shaken.socket, player, shaken.channel, met)?;
+                let mut joined = Self::joined(shaken.socket, (player, token), shaken.channel, met)?;
                 match key {
                     Some(expected) if expected != met => {
                         // It has this player down as joined: free the place.
@@ -497,8 +508,8 @@ impl Connection {
         let met = shaken.met;
         let terms = match Packet::decode(&shaken.payload) {
             Ok(Packet::Terms(terms)) => terms,
-            Ok(Packet::Welcome { player }) => {
-                Self::joined(shaken.socket, player, shaken.channel, met)?.leave();
+            Ok(Packet::Welcome { player, token }) => {
+                Self::joined(shaken.socket, (player, token), shaken.channel, met)?.leave();
                 Terms::default()
             }
             Ok(Packet::Rejected(reason)) => return Err(refusal(reason, game)),
@@ -635,7 +646,7 @@ impl Connection {
 
     fn joined(
         socket: UdpSocket,
-        player: PlayerId,
+        (player, token): (PlayerId, Token),
         channel: Channel,
         server_key: PublicKey,
     ) -> io::Result<Self> {
@@ -644,6 +655,9 @@ impl Connection {
         Ok(Self {
             socket,
             player,
+            token,
+            returning: None,
+            listed: false,
             server_key,
             channel,
             sequence: 0,
@@ -677,7 +691,22 @@ impl Connection {
             name: name.cloned(),
             outfit,
             host_password: host_password.to_owned(),
+            returning: self.returning,
         })
+    }
+
+    /// Takes this connection, which joins again, for the player of `before`, whose server
+    /// went silent or was started again: its introduction shows the token that says so.
+    ///
+    /// That is `before`'s own, if the server's roster listed `before`, as it took its
+    /// introduction then; otherwise the one `before` showed, which the server still knows
+    /// the player by.
+    pub fn come_back_from(&mut self, before: &Self) {
+        let token = match before.returning {
+            Some(shown) if !before.listed => shown,
+            _ => before.token,
+        };
+        self.returning = Some(token);
     }
 
     /// Tells the server the outfit this player now chooses. Nothing acknowledges it but the
@@ -923,7 +952,10 @@ impl Connection {
                 self.take_coins(coins, received);
                 self.acknowledge(Stream::Coins);
             }
-            Packet::Roster(roster) => received.roster = Some(roster),
+            Packet::Roster(roster) => {
+                self.listed |= roster.iter().any(|entry| entry.player == self.player);
+                received.roster = Some(roster);
+            }
             Packet::Said(lines) => {
                 self.take_said(lines, received);
                 self.acknowledge(Stream::Chat);
@@ -1095,9 +1127,17 @@ impl Connection {
         now.saturating_duration_since(self.last_heard) < SERVER_TIMEOUT
     }
 
-    /// Tells the server this player is leaving. Best effort: the server times out silent players.
+    /// Tells the server this player is leaving for good, so their name and role are free at
+    /// once. Best effort: the server times out silent players.
     pub fn leave(&mut self) {
-        let _ = self.send(&Packet::Bye);
+        let _ = self.send(&Packet::Bye { returning: false });
+    }
+
+    /// Tells the server this connection is over and the player will join again, as before
+    /// each try to: a server that still has them frees their place and keeps their name and
+    /// role for the token. Best effort, as `leave`.
+    pub fn leave_to_return(&mut self) {
+        let _ = self.send(&Packet::Bye { returning: true });
     }
 }
 
@@ -1197,7 +1237,14 @@ mod tests {
                 } else {
                     let binding = Binding { cookie, game };
                     let accepted = Responder::accept(&key, &identity, binding, &handshake);
-                    let welcome = Packet::Welcome { player: id(3) }.encode();
+                    let Ok(token) = b3313_protocol::secure::Token::generate() else {
+                        return;
+                    };
+                    let welcome = Packet::Welcome {
+                        player: id(3),
+                        token,
+                    }
+                    .encode();
                     match accepted.and_then(|(responder, _)| responder.finish(&welcome)) {
                         Ok((_, handshake)) => Packet::Accept { handshake },
                         Err(_) => Packet::Rejected(RejectReason::WrongPassword),

@@ -292,6 +292,68 @@ impl ServerKey {
     }
 }
 
+/// The size of a `Token`: far more than anyone could guess within the time it is honoured.
+pub const TOKEN_SIZE: usize = 16;
+
+/// A secret the server gives a player as they join, inside the handshake's encrypted reply,
+/// and that player's bridge alone shows again, sealed, when it joins again after losing the
+/// server: what tells the server it is the same player, wherever they now join from.
+///
+/// Never shown: its `Debug` says nothing of it, and two are compared in constant time, so that
+/// how long a comparison took tells nothing of how much of a guess was right.
+#[derive(Clone, Copy)]
+pub struct Token([u8; TOKEN_SIZE]);
+
+impl Token {
+    /// A new token, from the system's random numbers.
+    ///
+    /// # Errors
+    /// Fails if the system gives no random numbers.
+    pub fn generate() -> Result<Self, SecureError> {
+        // A new private key is nothing but random bytes from the system (snow's resolver
+        // fills it with `getrandom`), the source the server's own key comes from.
+        let pair = builder(&[0; 32], &[])?.generate_keypair()?;
+        let bytes = pair
+            .private
+            .first_chunk::<TOKEN_SIZE>()
+            .copied()
+            .ok_or_else(|| SecureError("the new key has the wrong size".to_owned()))?;
+        Ok(Self(bytes))
+    }
+
+    /// The token as the wire carries it.
+    #[must_use]
+    pub(crate) const fn bytes(&self) -> &[u8; TOKEN_SIZE] {
+        &self.0
+    }
+
+    /// The token the wire carried.
+    #[must_use]
+    pub(crate) const fn from_bytes(bytes: [u8; TOKEN_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl PartialEq for Token {
+    fn eq(&self, other: &Self) -> bool {
+        // Every byte is looked at whatever the first that differs: no early way out.
+        let differences = self
+            .0
+            .iter()
+            .zip(other.0)
+            .fold(0, |seen, (mine, theirs)| seen | (mine ^ theirs));
+        std::hint::black_box(differences) == 0
+    }
+}
+
+impl Eq for Token {}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
 /// The client's half of a handshake in progress.
 #[derive(Debug)]
 pub struct Initiator(HandshakeState);
@@ -481,7 +543,7 @@ impl Channel {
 mod tests {
     use super::{
         Binding, Channel, Initiator, KEY_TEXT_LENGTH, Key, PublicKey, Responder, SecureError,
-        ServerKey, derive_key, join_code, split_join_code,
+        ServerKey, Token, derive_key, join_code, split_join_code,
     };
 
     const SALT: [u8; 16] = [7; 16];
@@ -574,6 +636,29 @@ mod tests {
         assert_eq!(key_met(&restored)?, server.public());
         assert!(!format!("{server:?}").contains(&kept), "shown in a log");
         assert!(ServerKey::from_private_text("not a key").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tokens_are_unlike_each_other_and_never_shown() -> Result<(), SecureError> {
+        let tokens: Result<Vec<Token>, _> = (0..64).map(|_| Token::generate()).collect();
+        let tokens = tokens?;
+        for (index, token) in tokens.iter().enumerate() {
+            let alike = tokens.iter().filter(|other| *other == token).count();
+            assert_eq!(alike, 1, "token {index} drawn twice");
+        }
+        let token = tokens.first().copied().ok_or(SecureError(String::new()))?;
+        assert_eq!(Token::from_bytes(*token.bytes()), token);
+        // One byte off is another token, wherever the byte is.
+        for at in 0..super::TOKEN_SIZE {
+            let mut bytes = *token.bytes();
+            if let Some(byte) = bytes.get_mut(at) {
+                *byte ^= 1;
+            }
+            assert_ne!(Token::from_bytes(bytes), token, "byte {at}");
+        }
+        // Nothing of it in a log line, nor in a packet's, which shows its fields.
+        assert_eq!(format!("{token:?}"), "Token(..)");
         Ok(())
     }
 

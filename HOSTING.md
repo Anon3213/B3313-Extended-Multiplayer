@@ -310,14 +310,19 @@ A session has one host at a time.
 
 - The first player to join with the server's host password becomes the host and keeps the
   role. Anyone who joins with the same password later is an ordinary player, and both they and
-  the server owner are told about it, unless nothing has come from the host's game for two
-  seconds: then the newcomer takes the role. (When you host from the panel, it makes up a host
+  the server owner are told about it. (When you host from the panel, it makes up a host
   password for you and uses it when you join, so you don't need to set one.)
 - The host can hand the role to another player with `/host <player>`, and is then an ordinary
   player.
-- If the host leaves without handing the role on, the session has no host until the server
-  owner names one, or a player joins with the host password.
-- A host who joined with the host password gets the role back after a dropped connection. A
-  host who was named by someone else has to be named again.
+- If the host's connection drops, the role is kept for them for two minutes, the time their
+  game tries to reconnect, and they have it back when it does, whatever their address is by
+  then. Nobody else can take it meanwhile, even with the host password, unless you name
+  someone with `host <player>`.
+- If the host leaves, or the two minutes pass, the role goes to the player longest in the
+  session who joined with the host password, if one did. Otherwise the session has no host
+  until the server owner names one, or a player joins with the host password.
 
-Moderators keep their role until they leave the session.
+Moderators keep their role until they leave the session, and, like the host, get it back if
+their connection drops and their game reconnects within two minutes. The same goes for every
+player's name: nobody else can take it while its player may still come back. After a server
+restart nothing is kept: everyone joins it as new.

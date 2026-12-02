@@ -941,6 +941,7 @@ mod tests {
                 name: b3313_protocol::Name::new(name),
                 outfit: None,
                 host_password: String::new(),
+                returning: None,
             };
             sessions.receive(client(port), introduce, now);
         }
