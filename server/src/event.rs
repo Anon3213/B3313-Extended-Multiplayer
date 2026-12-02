@@ -192,6 +192,13 @@ pub enum Event {
     /// What a game being played said to everyone in the chat: that it began, who was found,
     /// and how it ended.
     Game(String),
+    /// A player's bridge said their Mario collected a star where the server did not have them:
+    /// in another area, too far from it, or with no Mario running. It did not count, for the
+    /// stars the server knows nor for a race. Logged at most every two seconds per player.
+    StarRefused(PlayerId),
+    /// A game's record of the stars its players found is kept only until the server stops,
+    /// though it was to be kept: its file could not be read or written, for the reason given.
+    StarsNotKept(String),
 }
 
 /// Something a server reports, and which of its sessions it is about.
@@ -307,6 +314,7 @@ impl fmt::Display for Event {
             | Self::HostPasswordWrong(_)
             | Self::HostRefused(..)
             | Self::WrongGame { .. }
+            | Self::StarRefused(_)
             | Self::SaveNotPlayed { .. } => self.fmt_refusal(f),
             Self::Named(player, name) => {
                 write!(f, "Player {} is {}", player.get(), name.as_str())
@@ -326,6 +334,7 @@ impl fmt::Display for Event {
             Self::ProgressKept(_)
             | Self::ProgressNotKept(_)
             | Self::ProgressReset
+            | Self::StarsNotKept(_)
             | Self::RulesChanged { .. } => self.fmt_kept(f),
         }
     }
@@ -357,6 +366,11 @@ impl Event {
                 "The session's shared progress was emptied; nothing was taken from any \
                  player's own save"
             ),
+            Self::StarsNotKept(why) => write!(
+                f,
+                "The stars the session's players find, which a race may be for, are kept only \
+                 until the server stops: {why}"
+            ),
             Self::RulesChanged { rule, allowed, by } => {
                 let who = by.map_or_else(
                     || "The server's owner".to_owned(),
@@ -384,6 +398,13 @@ impl Event {
                 f,
                 "FLAG: player {} reported {count} new progress faster than play allows; it is \
                  taken only as their allowance comes back. `ban {}` removes them",
+                player.get(),
+                player.get()
+            ),
+            Self::StarRefused(player) => write!(
+                f,
+                "FLAG: player {} reported collecting a star where the server did not have \
+                 them; it did not count. `ban {}` removes them",
                 player.get(),
                 player.get()
             ),

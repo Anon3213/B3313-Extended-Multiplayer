@@ -370,7 +370,9 @@ impl Panel {
                     | Event::RulesChanged { .. }
                     | Event::ProgressReset
                     | Event::ProgressKept(_) => self.report(report.to_string()),
-                    Event::ProgressNotKept(_) => self.report_problem(report.to_string()),
+                    Event::ProgressNotKept(_) | Event::StarsNotKept(_) => {
+                        self.report_problem(report.to_string());
+                    }
                     Event::Chat { from, name, text } => {
                         let speaker = from.and_then(seat_of);
                         let speaker = speaker.and_then(|seat| self.dashboard.player(seat));

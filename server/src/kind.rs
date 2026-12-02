@@ -153,7 +153,8 @@ impl Kind {
             | Event::CoinsRefused(_)
             | Event::ProgressRefused(..)
             | Event::HostPasswordWrong(_)
-            | Event::HostRefused(..) => Self::Flag,
+            | Event::HostRefused(..)
+            | Event::StarRefused(_) => Self::Flag,
             Event::Chat { .. } => Self::Chat,
             Event::Hit { .. }
             | Event::HitRejected { .. }
@@ -165,7 +166,9 @@ impl Kind {
             | Event::Players(_)
             | Event::Status(_)
             | Event::Bans(_) => Self::Report,
-            Event::CommandFailed(_) | Event::ProgressNotKept(_) => Self::Problem,
+            Event::CommandFailed(_) | Event::ProgressNotKept(_) | Event::StarsNotKept(_) => {
+                Self::Problem
+            }
         }
     }
 }

@@ -5,12 +5,14 @@ use crate::coins::{CoinAllowance, CollectedCoins};
 use crate::commands;
 use crate::hide_and_seek::{HideAndSeek, Start};
 use crate::limits::LogLimit;
-use crate::mode::{Present as InGame, Said, SessionMode};
+use crate::mode::{Collected, Judged, Present as InGame, Said, SessionMode};
 use crate::movement::{Movement, Verdict};
 use crate::objects::{self, Objects, Present, Report};
 use crate::people::{ChatCommand, Claimed, People, Spoken};
 use crate::progress::{Allowance, Outcome, SessionProgress};
+use crate::race::{self, Race};
 use crate::rules::{self, SessionRules, Told};
+use crate::stars::StarRecord;
 use crate::{Command, Config, Event, HitRejection, Listed, Status, TickReport};
 
 use b3313_protocol::metrics::{LinkMeter, LinkReport, REPORT_INTERVAL};
@@ -19,7 +21,7 @@ use b3313_protocol::{
     Ack, Coin, Hit, Hurt, Inbox, Interaction, MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Message,
     Name, Outbox, Outfit, PING_SHOWN, PLAYER_STATE_SIZE, Packet, Ping, PlayerId, PlayerState,
     PlayerUpdate, Position, Progress, REJOIN_WINDOW, RejectReason, RemoveReason, Role, Rule, Rules,
-    SESSION_SIZE, Stream, Whereabouts, WorldInputs,
+    SESSION_SIZE, Sighting, StarNews, Stream, Whereabouts, WorldInputs,
 };
 use std::hash::{BuildHasher as _, RandomState};
 use std::net::{IpAddr, SocketAddr};
@@ -151,6 +153,10 @@ struct Player {
     pings: Vec<(Ping, u8)>,
     /// Which of the session's games this player's bridge was sent last.
     mode_told: Told,
+    /// Which of the stars this player's bridge reported have been taken, so repeats are
+    /// dropped; and keep its stars refused from filling the log.
+    stars_taken: Inbox,
+    star_refusals: LogLimit,
 }
 
 impl Player {
@@ -166,6 +172,7 @@ impl Player {
             Stream::Attacks => self.hits,
             Stream::Interactions => self.interactions,
             Stream::Coins => self.coins_taken,
+            Stream::Stars => self.stars_taken,
             // The chat's numbers are kept with the names; see `People::ack`.
             Stream::Chat => return None,
         };
@@ -177,8 +184,9 @@ impl Player {
         match ack.stream {
             Stream::Attacks => self.hurts.acknowledge(ack.id),
             Stream::Coins => self.coins.acknowledge(ack.id),
-            // Nothing of these is sent to a player: a claim is answered by who owns what.
-            Stream::Interactions | Stream::Chat => {}
+            // Nothing of these is sent to a player: a claim is answered by who owns what, and
+            // a star by nothing.
+            Stream::Interactions | Stream::Chat | Stream::Stars => {}
         }
     }
 }
@@ -219,6 +227,8 @@ pub struct Session {
     pings_made: u16,
     /// The game the session plays, if any, which each player's bridge is sent.
     mode: SessionMode,
+    /// The stars of its game the server knows of, which a race may be for.
+    stars: StarRecord,
 }
 
 impl Session {
@@ -261,6 +271,24 @@ impl Session {
             progress: SessionProgress::kept(progress),
             ..Self::with_config(config)
         }
+    }
+
+    /// This session, knowing the stars of `stars`: those an earlier session's players found,
+    /// kept by the server.
+    #[must_use]
+    pub fn knowing_stars(self, stars: StarRecord) -> Self {
+        Self { stars, ..self }
+    }
+
+    /// The stars the session knows of, which its players' bridges reported.
+    #[must_use]
+    pub const fn stars(&self) -> &StarRecord {
+        &self.stars
+    }
+
+    /// Takes the stars the session knows of, for a session of the same game begun later.
+    pub fn take_stars(&mut self) -> StarRecord {
+        std::mem::take(&mut self.stars)
     }
 
     /// What the session allows its players now: as chosen, less what a game holds off while
@@ -346,6 +374,88 @@ impl Session {
         self.say(said);
         self.follow_mode();
         Ok(())
+    }
+
+    /// Starts a race to one star as `start` asks, by the host or, with no player `by`, the
+    /// server's owner; everyone is told, and every bridge sent the game.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, while a game is played, while nobody is listed,
+    /// or if the session knows no star of the kind asked for.
+    pub fn start_race(
+        &mut self,
+        start: &race::Start,
+        by: Option<PlayerId>,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.mode.may_start()?;
+        let random = RandomState::new().hash_one(self.tick);
+        let mut said = Said::default();
+        let pool = self.stars.pool(start.pool);
+        let game = Race::new(start, &pool, &self.roll(), (random, now), &mut said)?;
+        self.mode.start(Box::new(game))?;
+        let who = self.who(by);
+        self.events
+            .push(Event::Game(format!("{who} started a race to one star.")));
+        self.say(said);
+        self.follow_mode();
+        Ok(())
+    }
+
+    /// Takes a star the bridge of the player at `index` reported, unless it repeats one
+    /// already taken: into what the session knows, and, one their Mario collected, to the game
+    /// being played. Taken only from a player whose game runs and whom the server's own latest
+    /// state has in the star's level and area, and for one collected, within reach of where
+    /// their bridge says it was: a bridge's word on a star elsewhere counts for nothing.
+    fn take_star(&mut self, index: usize, news: &StarNews, now: Instant) {
+        let (Some(player), Some(id)) = (
+            self.players.get_mut(index).and_then(Option::as_mut),
+            Self::id(index),
+        ) else {
+            return;
+        };
+        if !player.stars_taken.take(news.id) {
+            return;
+        }
+        let star = &news.star;
+        let at = (player.latest)
+            .filter(|_| player.is_running(now))
+            .map(|(_, state)| Whereabouts::of(&state));
+        let is_there = at.is_some_and(|at| {
+            let [x, y, z] = star.position.get();
+            let [at_x, at_y, at_z] = at.position;
+            let in_reach = (at_x - x).hypot(at_z - z) <= race::STAR_REACH
+                && (at_y - y).abs() <= race::STAR_HEIGHT;
+            (at.level, at.area) == (star.level, star.area)
+                && (news.sighting == Sighting::Seen || in_reach)
+        });
+        let (Some(at), true) = (at, is_there) else {
+            if news.sighting == Sighting::Collected && player.star_refusals.allow(now) {
+                self.events.push(Event::StarRefused(id));
+            }
+            return;
+        };
+        self.stars.take(news.sighting, star);
+        if news.sighting == Sighting::Seen {
+            return;
+        }
+        let collected = Collected {
+            name: self.people.name_of(id),
+            star,
+            at,
+        };
+        let mut said = Said::default();
+        let judged = self.mode.star_collected(&collected, now, &mut said);
+        if judged == Judged::Refused
+            && let Some(player) = self.players.get_mut(index).and_then(Option::as_mut)
+            && player.star_refusals.allow(now)
+        {
+            self.events.push(Event::StarRefused(id));
+        }
+        self.say(said);
+        if judged == Judged::Won {
+            self.follow_mode();
+        }
     }
 
     /// Ends the game being played, as the host or, with no player `by`, the server's owner
@@ -569,6 +679,7 @@ impl Session {
                 | Packet::Hits(_)
                 | Packet::Coins(_)
                 | Packet::Interactions(_)
+                | Packet::Stars(_)
                 | Packet::Acks(_)),
                 Some(index),
             ) => self.receive_events(index, packet, now),
@@ -685,6 +796,12 @@ impl Session {
                 }
                 Stream::Interactions
             }
+            Packet::Stars(list) => {
+                for news in &list {
+                    self.take_star(index, news, now);
+                }
+                Stream::Stars
+            }
             Packet::Acks(acks) => {
                 let player = self.players.get_mut(index)?.as_mut()?;
                 for ack in acks {
@@ -736,6 +853,7 @@ impl Session {
                 self.world = None;
                 self.progress = SessionProgress::default();
                 self.collected = CollectedCoins::default();
+                self.stars = StarRecord::default();
             }
             self.kept_for_game = Some(game);
         }
@@ -768,6 +886,8 @@ impl Session {
                 pinged_at: None,
                 pings: Vec::new(),
                 mode_told: Told::default(),
+                stars_taken: Inbox::default(),
+                star_refusals: LogLimit::default(),
             });
             self.joins += 1;
         }
@@ -1053,6 +1173,7 @@ impl Session {
             ChatCommand::Forbid(which) => self.set_rule(*which, false, Some(actor))?,
             ChatCommand::Ping => self.ping(actor, now)?,
             ChatCommand::Hide(start) => self.start_hide_and_seek(start, Some(actor), now)?,
+            ChatCommand::Race(start) => self.start_race(start, Some(actor), now)?,
             ChatCommand::EndGame => self.end_game(Some(actor), now)?,
         }
         Ok(())

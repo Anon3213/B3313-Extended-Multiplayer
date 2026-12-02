@@ -221,6 +221,7 @@ impl Table {
     fn game(&self, port: u16) -> Option<Told> {
         match self.modes.get(&port).copied().flatten()? {
             Mode::HideAndSeek(game) => Some(game),
+            Mode::Race(_) => None,
         }
     }
 

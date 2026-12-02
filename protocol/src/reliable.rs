@@ -1,4 +1,4 @@
-//! Events that must arrive: hits, touches on objects, coins and chat.
+//! Events that must arrive: hits, touches on objects, coins, chat and stars.
 //!
 //! UDP may lose a packet, and a poor connection loses several in a row, so an event is sent again
 //! in every packet of its stream until the receiver's acknowledgement reaches it. Each stream
@@ -20,10 +20,18 @@ pub enum Stream {
     Coins,
     /// `Say` to the server, `Said` from it.
     Chat,
+    /// `Stars` to the server; nothing comes back.
+    Stars,
 }
 
 impl Stream {
-    pub const ALL: [Self; 4] = [Self::Attacks, Self::Interactions, Self::Coins, Self::Chat];
+    pub const ALL: [Self; 5] = [
+        Self::Attacks,
+        Self::Interactions,
+        Self::Coins,
+        Self::Chat,
+        Self::Stars,
+    ];
 
     /// The stream's code on the wire.
     #[must_use]
@@ -33,6 +41,7 @@ impl Stream {
             Self::Interactions => 2,
             Self::Coins => 3,
             Self::Chat => 4,
+            Self::Stars => 5,
         }
     }
 
@@ -43,6 +52,7 @@ impl Stream {
             2 => Some(Self::Interactions),
             3 => Some(Self::Coins),
             4 => Some(Self::Chat),
+            5 => Some(Self::Stars),
             _ => None,
         }
     }

@@ -18,6 +18,7 @@ use crate::pointer::SystemPointer;
 use crate::process::Process;
 use crate::progress::ProgressSync;
 use crate::ram::{N64Ram, ProcessMemory, Search, attach};
+use crate::stars::StarWatch;
 use crate::text::{self, ChatSize};
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
@@ -890,6 +891,7 @@ struct Session {
     rings: HitRings,
     objects: ObjectSync,
     progress: ProgressSync,
+    stars: StarWatch,
     /// How the game was when the local player was last sent.
     play: Play,
     /// The count of its Mario's publishings the game last showed, and for how many send
@@ -938,6 +940,7 @@ impl Session {
             rings: HitRings::default(),
             objects: ObjectSync::default(),
             progress: ProgressSync::default(),
+            stars: StarWatch::default(),
         }
     }
 
@@ -1056,6 +1059,26 @@ impl Session {
         Ok(())
     }
 
+    /// Queues for the server the stars the game shows now (`StarWatch::look`): `published` is
+    /// the state the game published its Mario in, if he runs.
+    fn look_for_stars<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        connection: &mut Connection,
+        published: Option<&PlayerState>,
+        now: Instant,
+    ) -> io::Result<()> {
+        let here = published.map(|state| {
+            let here = Whereabouts::of(state);
+            (here.level, here.area)
+        });
+        let loads = mailbox.area_loads()?;
+        for (sighting, star) in self.stars.look(mailbox.ram(), here, loads, now)? {
+            connection.queue_star(sighting, star);
+        }
+        Ok(())
+    }
+
     /// One turn of the session: sends what is due, draws the others, and takes in what arrived.
     /// `over_chat` says the mouse rests on the game's chat, which then shows. Returns why the
     /// server removed this player, if it did.
@@ -1089,6 +1112,7 @@ impl Session {
             self.shown = ShownPlayers::default();
             self.frames_run = None;
             self.objects.game_started_again();
+            self.stars = StarWatch::default();
             people.game_started_again();
             // The session's world again, before the game makes its first level: the server
             // sends it only now and then, and a level made from the game's own world numbers
@@ -1143,7 +1167,12 @@ impl Session {
             if ready {
                 self.objects.send(mailbox, connection, now, running)?;
                 self.progress.send(mailbox, connection, now)?;
+                // Only while he runs: his last state stays published at the menus and while
+                // paused.
+                let here = published.filter(|_| running).map(|(state, _)| state);
+                self.look_for_stars(mailbox, connection, here.as_ref(), now)?;
             }
+            connection.send_stars()?;
         }
         if ready {
             self.offer_world_if_due(mailbox, connection, now)?;

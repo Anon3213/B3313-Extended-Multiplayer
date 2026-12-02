@@ -15,6 +15,7 @@ use std::io;
 const MARIO_STATE: u32 = 0x8033_B170;
 const MARIO_STATE_SIZE: usize = 0xB0;
 const MARIO_ACTION: usize = 0x0C;
+const MARIO_ACTION_ADDRESS: u32 = MARIO_STATE + 0x0C;
 const MARIO_FACE_YAW: usize = 0x2E;
 const MARIO_POS: usize = 0x3C;
 const MARIO_POS_ADDRESS: u32 = MARIO_STATE + 0x3C;
@@ -23,6 +24,8 @@ const MARIO_FORWARD_VEL: usize = 0x54;
 /// The surface he stands on or is over, a pointer, and its height where he is.
 const MARIO_FLOOR: usize = 0x68;
 const MARIO_FLOOR_HEIGHT: usize = 0x70;
+/// `usedObj`: the object Mario last used, which a star he touches is as he takes it.
+const MARIO_USED_OBJECT: u32 = MARIO_STATE + 0x80;
 const MARIO_AREA: usize = 0x90;
 const MARIO_COINS: usize = 0xA8;
 const MARIO_STARS: usize = 0xAA;
@@ -153,6 +156,16 @@ const PLAY_MODE_PAUSED: u16 = 2;
 pub const PAINTING_ENTRY_NODE: u8 = 0x0A;
 /// Mario's action flags: in the air, and in water; and the bits that say which group of
 /// actions his is in.
+/// Mario's actions as he takes a star or a key, by `sm64.h`: falling after the grab, and the
+/// dance that sends him out of the level. Both were seen as A2AE's Mario took a star in
+/// 10-1 (`HANDOFF.md`); the dance that leaves him in the level and the one in water are
+/// vanilla's and were not seen.
+const STAR_GRAB_ACTIONS: [u32; 4] = [
+    0x0000_1904, // ACT_FALL_AFTER_STAR_GRAB
+    0x0000_1302, // ACT_STAR_DANCE_EXIT
+    0x0000_1307, // ACT_STAR_DANCE_NO_EXIT
+    0x0000_3303, // ACT_STAR_DANCE_WATER
+];
 const ACTION_AIR: u32 = 0x0000_0800;
 const ACTION_SWIMMING: u32 = 0x0000_2000;
 const ACTION_GROUP_MASK: u32 = 0x0000_01C0;
@@ -725,16 +738,66 @@ fn surface_records<M: ProcessMemory>(
     Ok(order.map(|order| (order, pool_bytes)))
 }
 
+/// Whether `object` is the address of one of the pool's objects, in use or not.
+fn is_pool_object(object: u32) -> bool {
+    let pool_end = OBJECT_POOL + OBJECT_POOL_SLOTS * OBJECT_SIZE;
+    (OBJECT_POOL..pool_end).contains(&object) && (object - OBJECT_POOL).is_multiple_of(OBJECT_SIZE)
+}
+
 /// Whether `object` is an object of the pool that is in use.
 fn is_live_object<M: ProcessMemory>(ram: &N64Ram<'_, M>, object: u32) -> io::Result<bool> {
-    let pool_end = OBJECT_POOL + OBJECT_POOL_SLOTS * OBJECT_SIZE;
-    if !(OBJECT_POOL..pool_end).contains(&object)
-        || !(object - OBJECT_POOL).is_multiple_of(OBJECT_SIZE)
-    {
+    if !is_pool_object(object) {
         return Ok(false);
     }
     // `activeFlags` is the s16 in the upper half of its word.
     Ok(ram.read_u32(object + OBJECT_ACTIVE_FLAGS_WORD)? & 0x0001_0000 != 0)
+}
+
+/// A star, or a key, that Mario is taking, as its object was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TakenStar {
+    pub parameters: u32,
+    pub position: [f32; 3],
+}
+
+/// What Mario does with a star now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StarGrab {
+    /// He is taking none: his action is not one of a star's grab.
+    None,
+    /// He is taking this one.
+    Taking(TakenStar),
+    /// His action is a star's grab, but the object he used is not one: none of the pool's, or
+    /// no star's or key's, as once the game has given its slot to another object.
+    Unknown,
+}
+
+/// What Mario does with a star: in the actions of taking one, his `usedObj` is the star he
+/// touched. The game marks the star for deletion at once, and then leaves its slot as it was
+/// for about a second, until another object takes it (seen in A2AE): so its slot is read
+/// whether or not it is in use, and its interaction says whether it is still the star.
+///
+/// # Errors
+/// Fails if the game's memory cannot be read.
+pub fn star_grab<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<StarGrab> {
+    if !STAR_GRAB_ACTIONS.contains(&ram.read_u32(MARIO_ACTION_ADDRESS)?) {
+        return Ok(StarGrab::None);
+    }
+    let used = ram.read_u32(MARIO_USED_OBJECT)?;
+    if !is_pool_object(used) || ram.read_u32(used + OBJECT_INTERACTION)? & INTERACT_STAR_OR_KEY == 0
+    {
+        return Ok(StarGrab::Unknown);
+    }
+    let mut position = [0; 12];
+    ram.read(used + OBJECT_POS, &mut position)?;
+    Ok(StarGrab::Taking(TakenStar {
+        parameters: ram.read_u32(used + OBJECT_PARAMETERS)?,
+        position: [
+            float(&position, 0),
+            float(&position, 4),
+            float(&position, 8),
+        ],
+    }))
 }
 
 /// Every area of the level loaded now, with its warp nodes; where the nodes of the area loaded
@@ -1008,6 +1071,72 @@ pub fn teleport<M: ProcessMemory>(ram: &N64Ram<'_, M>, position: [f32; 3]) -> io
         slot.copy_from_slice(&value.to_be_bytes());
     }
     ram.write(MARIO_POS_ADDRESS, &bytes)
+}
+
+/// The game's state as the tests of what reads it set it up in a fake process.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{
+        AREA_WORD, INTERACT_STAR_OR_KEY, LEVEL_WORD, MARIO_ACTION_ADDRESS, MARIO_USED_OBJECT,
+        OBJECT_ACTIVE_FLAGS_WORD, OBJECT_INTERACTION, OBJECT_PARAMETERS, OBJECT_POOL, OBJECT_POS,
+        OBJECT_SIZE,
+    };
+    use crate::ram::N64Ram;
+    use crate::ram::testing::FakeProcess;
+    use std::io;
+
+    /// Where the fake's RAM begins in its process, and how much of it there is: all of it.
+    pub const BASE: usize = 0x1000;
+    pub const RAM_BYTES: usize = 0x0080_0000;
+
+    pub fn write(ram: &N64Ram<'_, FakeProcess>, address: u32, value: u32) -> io::Result<()> {
+        ram.write(address, &value.to_be_bytes())
+    }
+
+    /// The level and area the game keeps, as it changes them while an area loads.
+    pub fn put_place(ram: &N64Ram<'_, FakeProcess>, level: i16, area: u8) -> io::Result<()> {
+        let [high, low] = level.to_be_bytes();
+        write(ram, LEVEL_WORD, u32::from_be_bytes([high, low, 0, 0]))?;
+        write(ram, AREA_WORD, u32::from(area))
+    }
+
+    /// The pool's object in `slot` as a star with `parameters` at `position`, in use or, as
+    /// once Mario has taken it, not.
+    pub fn put_star(
+        ram: &N64Ram<'_, FakeProcess>,
+        slot: u32,
+        (parameters, position): (u32, [f32; 3]),
+        in_use: bool,
+    ) -> io::Result<u32> {
+        let object = OBJECT_POOL + slot * OBJECT_SIZE;
+        write(
+            ram,
+            object + OBJECT_ACTIVE_FLAGS_WORD,
+            u32::from(in_use) << 16,
+        )?;
+        write(ram, object + OBJECT_INTERACTION, INTERACT_STAR_OR_KEY)?;
+        write(ram, object + OBJECT_PARAMETERS, parameters)?;
+        let place: Vec<u8> = position
+            .iter()
+            .flat_map(|along| along.to_be_bytes())
+            .collect();
+        ram.write(object + OBJECT_POS, &place)?;
+        Ok(object)
+    }
+
+    /// The object in `slot` given over to something that is no star, as the game does with a
+    /// taken star's slot after a while.
+    pub fn clear_object(ram: &N64Ram<'_, FakeProcess>, slot: u32) -> io::Result<()> {
+        let object = OBJECT_POOL + slot * OBJECT_SIZE;
+        write(ram, object + OBJECT_INTERACTION, 0)?;
+        write(ram, object + OBJECT_PARAMETERS, 0)
+    }
+
+    /// Mario doing `action`, having last used `used`.
+    pub fn put_mario(ram: &N64Ram<'_, FakeProcess>, action: u32, used: u32) -> io::Result<()> {
+        write(ram, MARIO_ACTION_ADDRESS, action)?;
+        write(ram, MARIO_USED_OBJECT, used)
+    }
 }
 
 #[cfg(test)]

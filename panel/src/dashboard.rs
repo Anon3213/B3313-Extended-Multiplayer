@@ -327,7 +327,8 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::Named(id, _)
         | Event::RoleChanged(id, _)
         | Event::HostPasswordWrong(id)
-        | Event::HostRefused(id, _) => vec![*id],
+        | Event::HostRefused(id, _)
+        | Event::StarRefused(id) => vec![*id],
         // The server owner's own lines are about nobody.
         Event::Chat { from, .. } => from.iter().copied().collect(),
         Event::Hit {
@@ -353,6 +354,7 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::Ended
         | Event::ProgressKept(_)
         | Event::ProgressNotKept(_)
+        | Event::StarsNotKept(_)
         | Event::ProgressReset => Vec::new(),
     }
 }
@@ -444,7 +446,8 @@ impl Dashboard {
             | Event::CoinsRefused(id)
             | Event::ProgressRefused(id, _)
             | Event::HostPasswordWrong(id)
-            | Event::HostRefused(id, _) => {
+            | Event::HostRefused(id, _)
+            | Event::StarRefused(id) => {
                 if let Some(row) = self.players.get_mut(&seat(id)) {
                     row.flags += 1;
                 }
@@ -486,6 +489,7 @@ impl Dashboard {
             | Event::SaveNotPlayed { .. }
             | Event::ProgressKept(_)
             | Event::ProgressNotKept(_)
+            | Event::StarsNotKept(_)
             | Event::ProgressReset
             | Event::RulesChanged { .. }
             | Event::Game(_) => {}

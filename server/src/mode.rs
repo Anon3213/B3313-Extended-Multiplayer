@@ -5,15 +5,16 @@
 //! A game is a `Game`: the session tells it each tick who is in the session and where, and of
 //! players lost and come back; it says what the chat is to say, and whether it is over. While
 //! it runs it may hold rules off (`holds_off`), dress players (`dress`), keep a player's place
-//! from another (`shows`), and refuse a ping, a color or a hit; each has a default that changes
-//! nothing, so a game asks only for what it needs. A mode more is a type that is a `Game`, a
-//! command that starts it (`crate::commands`), and a variant of the protocol's `Mode`.
+//! from another (`shows`), refuse a ping, a color or a hit, and judge a star a player
+//! collected (`star_collected`); each has a default that changes nothing, so a game asks only
+//! for what it needs. A mode more is a type that is a `Game`, a command that starts it
+//! (`crate::commands`), and a variant of the protocol's `Mode`.
 
 use crate::rules::Told;
 use b3313_protocol::secure::Token;
-use b3313_protocol::{Mode, Outfit, Packet, PlayerId, Rules, Whereabouts};
+use b3313_protocol::{Mode, Outfit, Packet, PlayerId, Rules, Star, Whereabouts};
 use std::fmt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A player in the session as a game is told of them each tick: only those listed, with a name.
 #[derive(Clone, Debug)]
@@ -51,6 +52,28 @@ pub(crate) enum Going {
     On,
     /// It ended by its own rules, and said how.
     Over,
+}
+
+/// A player's word, through their bridge, that their Mario collected a star; and where the
+/// server's own latest state of them, which came within a second, has them.
+#[derive(Debug)]
+pub(crate) struct Collected<'a> {
+    /// The player's name, as the chat says it.
+    pub name: String,
+    pub star: &'a Star,
+    pub at: Whereabouts,
+}
+
+/// What a game made of a star collected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Judged {
+    /// Nothing: it is no star the game is about.
+    Nothing,
+    /// It won the game, which is over and said how.
+    Won,
+    /// It is the game's star, but the server did not have the player where it was: it did
+    /// not count.
+    Refused,
 }
 
 /// A game a session plays.
@@ -124,6 +147,13 @@ pub(crate) trait Game: fmt::Debug {
     fn allows_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
         let _ = (attacker, target);
         true
+    }
+
+    /// A player collected a star, and what the game makes of it; what it says goes into
+    /// `said`.
+    fn star_collected(&mut self, collected: &Collected<'_>, now: Instant, said: &mut Said) -> Judged {
+        let _ = (collected, now, said);
+        Judged::Nothing
     }
 }
 
@@ -270,6 +300,36 @@ impl SessionMode {
         let game = self.game.as_ref();
         game.is_none_or(|game| game.allows_hit(attacker, target))
     }
+
+    /// Tells the game being played, if one is, of a star collected; it is gone once the star
+    /// wins it.
+    pub(crate) fn star_collected(
+        &mut self,
+        collected: &Collected<'_>,
+        now: Instant,
+        said: &mut Said,
+    ) -> Judged {
+        let Some(game) = self.game.as_mut() else {
+            return Judged::Nothing;
+        };
+        let judged = game.star_collected(collected, now, said);
+        if judged == Judged::Won {
+            self.game = None;
+            self.version += 1;
+        }
+        judged
+    }
+}
+
+/// A span of a game as the chat says it, as `1:05`.
+pub(crate) fn clock(time: Duration) -> String {
+    let seconds = time.as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Whole seconds of `time`, any part of one counted as one.
+pub(crate) fn seconds_up(time: Duration) -> u64 {
+    time.as_secs() + u64::from(time.subsec_nanos() > 0)
 }
 
 /// Words and their items in as few lines of the chat as hold them: `lead` before the first,

@@ -9,6 +9,7 @@
 use crate::console::Command;
 use crate::hide_and_seek::Start;
 use crate::people::{ChatCommand, Target};
+use crate::race;
 use b3313_protocol::{PlayerId, Role, rules};
 
 /// Who may give a command in the chat.
@@ -118,7 +119,7 @@ const fn of_a_rule(
 /// Who starts and ends a game, as who changes the rules: the host.
 const GAME_MASTER: Rule = only(May::Host, "Only the host can start or end a game.");
 
-static WORDS: [Word; 16] = [
+static WORDS: [Word; 17] = [
     Word {
         names: &["help"],
         rule: ANYONE,
@@ -184,6 +185,14 @@ static WORDS: [Word; 16] = [
         form: Form::Game {
             chat: |words| Start::parse(words).map(ChatCommand::Hide),
             console: |words| Start::parse(words).map(Command::Hide),
+        },
+    },
+    Word {
+        names: &["race"],
+        rule: GAME_MASTER,
+        form: Form::Game {
+            chat: |words| race::Start::parse(words).map(ChatCommand::Race),
+            console: |words| race::Start::parse(words).map(Command::Race),
         },
     },
     Word {

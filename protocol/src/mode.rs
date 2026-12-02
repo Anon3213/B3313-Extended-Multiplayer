@@ -3,7 +3,8 @@
 //! (`Packet::Mode`), as it sends the rules, and each player's own bridge obeys it: as a seeker
 //! of hide-and-seek, it shows its game no hider's name or mark, and holds its controller still
 //! while the hiders hide. So the server also keeps from a seeker what it cheaply can (see
-//! `server/src/hide_and_seek.rs`), and what it sends a seeker binds only an honest bridge.
+//! `server/src/hide_and_seek.rs`), and what it sends a seeker binds only an honest bridge. A
+//! race to one star asks nothing of a bridge but what the rules already say.
 //!
 //! A mode more is a variant of `Mode`, with its own code on the wire and what follows it.
 
@@ -91,15 +92,26 @@ impl HideAndSeek {
     }
 }
 
+/// A race to one star as a bridge is told it: that one is run, and for how long yet. Which
+/// star, and the hints toward it, are the chat's, alike for everyone; a bridge needs nothing
+/// more, as warps, the one thing it must refuse meanwhile, are held off by the rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Race {
+    /// Whole seconds left, rounded up.
+    pub seconds_left: u16,
+}
+
 /// A game played within the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     HideAndSeek(HideAndSeek),
+    Race(Race),
 }
 
 /// On the wire, each mode's code, and in place of one, that no game is being played.
 pub(crate) const NO_MODE: u8 = 0;
 pub(crate) const HIDE_AND_SEEK: u8 = 1;
+pub(crate) const RACE: u8 = 2;
 
 const HIDING: u8 = 1;
 const SEEKING: u8 = 2;
@@ -119,6 +131,20 @@ pub(crate) fn encode(out: &mut Vec<u8>, mode: Option<&Mode>) {
             out.extend_from_slice(&game.seekers.bits().to_be_bytes());
             out.extend_from_slice(&game.hiders.bits().to_be_bytes());
         }
+        Some(Mode::Race(race)) => {
+            out.push(RACE);
+            out.extend_from_slice(&race.seconds_left.to_be_bytes());
+        }
+    }
+}
+
+/// The race the wire's field after its code says, if it says one: no more seconds than a phase
+/// of a game may have.
+pub(crate) const fn race(seconds_left: u16) -> Option<Race> {
+    if seconds_left <= MAX_PHASE_SECONDS {
+        Some(Race { seconds_left })
+    } else {
+        None
     }
 }
 

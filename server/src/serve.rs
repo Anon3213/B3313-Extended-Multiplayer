@@ -192,6 +192,7 @@ impl Server<'_> {
         let now = Instant::now();
         let outcome = match command {
             Command::Hide(start) => session.start_hide_and_seek(start, None, now),
+            Command::Race(start) => session.start_race(start, None, now),
             _ => session.end_game(None, now),
         };
         outcome.err().map(failed)
@@ -268,7 +269,9 @@ impl Server<'_> {
                 self.sessions.set_rule(game, rule, allowed);
                 (Vec::new(), None)
             }
-            Command::Hide(_) | Command::EndGame => one(self.obey_game(game, &command)),
+            Command::Hide(_) | Command::Race(_) | Command::EndGame => {
+                one(self.obey_game(game, &command))
+            }
             Command::End => self.obey_end(game, asker),
             // Whoever starts the server again says so, and where players reach the server is
             // known only to the program that runs it.

@@ -12,12 +12,18 @@
 //! the file is then all there is of it, players' games are started with a save apart from
 //! their own, and a session takes only games started with its save as it now is, by the
 //! save's number (`terms`).
+//!
+//! Beside each game's save is the record of the stars its players' bridges reported
+//! (`crate::stars`), which a race may be for: read and written with the save, emptied with it,
+//! and, under `progress = forget`, kept from one session of a game to the next only while the
+//! server runs.
 
 use crate::config::Keeping;
 use crate::console::{Command, Order};
 use crate::event::{Event, Report};
 use crate::gate::Door;
 use crate::progress::{KeptSave, kept_file_name, read_kept, write_kept};
+use crate::stars::{StarRecord, read_record, record_file_name, write_record};
 use crate::{Config, Session};
 use b3313_protocol::{Packet, PlayerId, Rule, Terms, game};
 use std::net::{IpAddr, SocketAddr};
@@ -43,12 +49,32 @@ struct Kept {
     at: Option<Instant>,
 }
 
+/// Where a session's record of stars is kept, and how much of it is there.
+#[derive(Debug)]
+struct KeptStars {
+    path: PathBuf,
+    /// The record's version as the file has it.
+    written: u64,
+    /// When the file was last written, or tried.
+    at: Option<Instant>,
+}
+
 #[derive(Debug)]
 struct Running {
     /// The game its players play, or `OTHER`.
     game: u8,
     session: Session,
     kept: Option<Kept>,
+    stars_kept: Option<KeptStars>,
+}
+
+/// The stars a game's session knew of when it ended, and where they are kept, for its next
+/// session while the server runs: under `progress = forget` they are kept nowhere else.
+#[derive(Debug)]
+struct StarsLeft {
+    game: u8,
+    record: StarRecord,
+    kept: Option<KeptStars>,
 }
 
 #[derive(Debug)]
@@ -58,6 +84,7 @@ pub struct Sessions {
     running: Vec<Running>,
     /// What the sessions' keeper has to say itself: of saves, and of sessions ended.
     reports: Vec<Report>,
+    stars_left: Vec<StarsLeft>,
 }
 
 /// The session a player of `game` is admitted to: their game's, if this program knows it.
@@ -76,6 +103,7 @@ impl Sessions {
             config,
             running: Vec::new(),
             reports: Vec::new(),
+            stars_left: Vec::new(),
         }
     }
 
@@ -125,9 +153,49 @@ impl Sessions {
     /// Where the save of `game`'s session is kept, if saves are kept and it has one: the
     /// games not known are no one game, whose stars would be another's.
     fn kept_path(&self, game: u8) -> Option<PathBuf> {
+        self.kept_beside(game, &kept_file_name(game))
+    }
+
+    /// Where the record of the stars of `game` is kept: beside its save, wherever that is.
+    fn stars_path(&self, game: u8) -> Option<PathBuf> {
+        self.kept_beside(game, &record_file_name(game))
+    }
+
+    /// The file named `name` in the folder saves are kept in, if `game`'s are kept.
+    fn kept_beside(&self, game: u8, name: &str) -> Option<PathBuf> {
         let folder = self.config.progress_folder.as_ref()?;
         let is_kept = self.config.progress != Keeping::Forget && game != OTHER;
-        is_kept.then(|| folder.join(kept_file_name(game)))
+        is_kept.then(|| folder.join(name))
+    }
+
+    /// The stars of `game` as a session is to begin with them: those the last session of the
+    /// game knew, while the server runs, or else what the file holds, and where they are kept.
+    /// A file that cannot be read is said, left as it is, and the record kept only until the
+    /// server stops.
+    fn open_stars(&mut self, game: u8) -> (StarRecord, Option<KeptStars>) {
+        if let Some(at) = self.stars_left.iter().position(|left| left.game == game) {
+            let left = self.stars_left.remove(at);
+            return (left.record, left.kept);
+        }
+        let Some(path) = self.stars_path(game) else {
+            return (StarRecord::default(), None);
+        };
+        match read_record(&path) {
+            Ok(found) => {
+                let record = found.unwrap_or_default();
+                let kept = KeptStars {
+                    path,
+                    written: record.version(),
+                    at: None,
+                };
+                (record, Some(kept))
+            }
+            Err(why) => {
+                self.reports
+                    .push(Report::of_game(game, Event::StarsNotKept(why)));
+                (StarRecord::default(), None)
+            }
+        }
     }
 
     fn not_kept(&mut self, game: u8, why: String) {
@@ -188,10 +256,12 @@ impl Sessions {
             }
             _ => (Session::with_config(config), None),
         };
+        let (stars, stars_kept) = self.open_stars(game);
         self.running.push(Running {
             game,
-            session,
+            session: session.knowing_stars(stars),
             kept,
+            stars_kept,
         });
         self.running.len() - 1
     }
@@ -212,9 +282,43 @@ impl Sessions {
         }
     }
 
+    /// Writes the save and the record of stars of the session at `index`, each if it is kept
+    /// and has changed.
+    fn save(&mut self, index: usize, now: Instant) {
+        self.save_progress(index, now);
+        self.save_stars(index, now);
+    }
+
+    /// Writes the record of stars of the session at `index`, if it is kept and has changed. A
+    /// record that cannot be written is said once and kept no longer.
+    fn save_stars(&mut self, index: usize, now: Instant) {
+        let Some(run) = self.running.get_mut(index) else {
+            return;
+        };
+        let record = run.session.stars();
+        let version = record.version();
+        let Some(kept) = run
+            .stars_kept
+            .as_mut()
+            .filter(|kept| kept.written != version)
+        else {
+            return;
+        };
+        kept.at = Some(now);
+        match write_record(&kept.path, run.game, record) {
+            Ok(()) => kept.written = version,
+            Err(error) => {
+                let why = format!("cannot write {}: {error}", kept.path.display());
+                self.reports
+                    .push(Report::of_game(run.game, Event::StarsNotKept(why)));
+                run.stars_kept = None;
+            }
+        }
+    }
+
     /// Writes the save of the session at `index`, if it is kept and has grown. A save that
     /// cannot be written is said once and kept no longer.
-    fn save(&mut self, index: usize, now: Instant) {
+    fn save_progress(&mut self, index: usize, now: Instant) {
         let Some(run) = self.running.get_mut(index) else {
             return;
         };
@@ -254,12 +358,16 @@ impl Sessions {
                 continue;
             };
             packets.extend(run.session.tick(now));
-            let is_due = run.kept.as_ref().is_some_and(|kept| {
-                kept.at
-                    .is_none_or(|at| now.saturating_duration_since(at) >= SAVE_INTERVAL)
-            });
-            if is_due {
-                self.save(index, now);
+            let is_due = |at: Option<Instant>| {
+                at.is_none_or(|at| now.saturating_duration_since(at) >= SAVE_INTERVAL)
+            };
+            let progress_due = run.kept.as_ref().is_some_and(|kept| is_due(kept.at));
+            let stars_due = run.stars_kept.as_ref().is_some_and(|kept| is_due(kept.at));
+            if progress_due {
+                self.save_progress(index, now);
+            }
+            if stars_due {
+                self.save_stars(index, now);
             }
         }
         packets
@@ -330,6 +438,12 @@ impl Sessions {
         }
         let mut run = self.running.remove(index);
         let game = run.game;
+        self.stars_left.retain(|left| left.game != game);
+        self.stars_left.push(StarsLeft {
+            game,
+            record: run.session.take_stars(),
+            kept: run.stars_kept.take(),
+        });
         let last = run.session.take_events().into_iter();
         self.reports
             .extend(last.map(|event| Report::of_game(game, event)));
@@ -357,9 +471,35 @@ impl Sessions {
         true
     }
 
+    /// Forgets the record of the stars of `game` kept while the server runs, and removes its
+    /// file, and says whether there was either. A file that is no record is said and left as
+    /// it is, as a save is.
+    fn empty_stars(&mut self, game: u8) -> bool {
+        let left = self.stars_left.iter().position(|left| left.game == game);
+        let had_left = left.is_some_and(|at| {
+            let left = self.stars_left.remove(at);
+            !left.record.is_empty()
+        });
+        let Some(path) = self.stars_path(game) else {
+            return had_left;
+        };
+        let emptied = match read_record(&path) {
+            Ok(None) => return had_left,
+            Err(why) => Err(why),
+            Ok(Some(_)) => std::fs::remove_file(&path)
+                .map_err(|error| format!("cannot remove {}: {error}", path.display())),
+        };
+        if let Err(why) = emptied {
+            self.reports
+                .push(Report::of_game(game, Event::StarsNotKept(why)));
+        }
+        true
+    }
+
     /// Empties the shared progress of `game`'s session, or of every session with none named:
-    /// in memory, by forgetting the session, and in its kept save. Returns the addresses of
-    /// those who were in a session emptied, whose session has ended with it.
+    /// in memory, by forgetting the session, and in its kept save; and the stars it knows of
+    /// with it. Returns the addresses of those who were in a session emptied, whose session has
+    /// ended with it.
     pub fn reset(&mut self, game: Option<u8>) -> Vec<SocketAddr> {
         let known = game::GAMES.iter().map(|(number, _)| *number);
         let games: Vec<u8> = match game {
@@ -374,7 +514,8 @@ impl Sessions {
             let had_file = path
                 .as_deref()
                 .is_some_and(|path| self.empty_save(game, path));
-            if running.is_none() && !had_file {
+            let had_stars = self.empty_stars(game);
+            if running.is_none() && !had_file && !had_stars {
                 continue;
             }
             emptied = true;
@@ -383,6 +524,9 @@ impl Sessions {
             if let Some(index) = running {
                 told.extend(self.forget(index));
             }
+            // What the session knew of stars goes with its progress: the stars collected are
+            // no longer the shared progress's.
+            self.stars_left.retain(|left| left.game != game);
         }
         if !emptied {
             let nothing = match game {
@@ -555,7 +699,11 @@ mod tests {
     use crate::event::{Event, Report};
     use crate::gate::Door as _;
     use crate::progress::{kept_file_name, read_kept};
-    use b3313_protocol::{PROGRESS_SIZE, Packet, PlayerId, Progress, RejectReason, Rule, Rules};
+    use crate::stars::{Pool, record_file_name};
+    use b3313_protocol::{
+        PROGRESS_SIZE, Packet, PlayerId, Position, Progress, RejectReason, Rule, Rules, Sighting,
+        Star, StarNews,
+    };
     use std::net::{Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
     use std::time::Instant;
@@ -755,6 +903,116 @@ mod tests {
         let reports = sessions.take_reports().into_iter();
         let of_game = reports.filter(|report| report.game == game);
         of_game.map(|report| report.event).collect()
+    }
+
+    /// The bridge at `port` says its Mario took the star of 10-1, from beside it, as the
+    /// server is first told by its state.
+    fn take_a_star(sessions: &mut Sessions, port: u16, now: Instant) {
+        let mut state = [0; b3313_protocol::PLAYER_STATE_SIZE];
+        let place: Vec<u8> = [1, 1, 0, 10]
+            .into_iter()
+            .chain(
+                [0.0_f32, 0.0, 0.0]
+                    .iter()
+                    .flat_map(|along| along.to_be_bytes()),
+            )
+            .collect();
+        for (slot, byte) in state.iter_mut().zip(place) {
+            *slot = byte;
+        }
+        sessions.receive(client(port), Packet::State { sequence: 1, state }, now);
+        let news = StarNews {
+            id: 0,
+            sighting: Sighting::Collected,
+            star: Star {
+                level: 10,
+                area: 1,
+                parameters: 0x7800_012A,
+                position: Position::new([10.0, 50.0, 0.0]).unwrap_or_else(|| unreachable!()),
+            },
+        };
+        sessions.receive(client(port), Packet::Stars(vec![news]), now);
+    }
+
+    fn stars_known(sessions: &mut Sessions, game: u8) -> usize {
+        let session = sessions.session_mut(game);
+        session.map_or(0, |session| session.stars().pool(Pool::Collected).len())
+    }
+
+    /// The stars a game's players found are kept beside its save: written as they come, a
+    /// session after a restart begins knowing them, and a reset empties them with the save.
+    #[test]
+    fn the_stars_found_are_kept_beside_the_save_and_emptied_with_it() {
+        let folder = Folder::new("stars");
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        join(&mut sessions, 1, 2, now);
+        take_a_star(&mut sessions, 1, now);
+        assert_eq!(stars_known(&mut sessions, 2), 1);
+        sessions.tick(now);
+        assert!(
+            folder.0.join(record_file_name(2)).exists(),
+            "written at the first tick after"
+        );
+        drop(sessions);
+
+        let mut again = Sessions::new(folder.keeping());
+        join(&mut again, 2, 2, now);
+        assert_eq!(stars_known(&mut again, 2), 1, "known after a restart");
+        again.reset(Some(2));
+        assert!(!folder.0.join(record_file_name(2)).exists());
+        join(&mut again, 3, 2, now);
+        assert_eq!(stars_known(&mut again, 2), 0, "emptied with the progress");
+    }
+
+    /// With nothing kept on disk, a game's stars last from one of its sessions to the next
+    /// while the server runs, and a reset empties them there too.
+    #[test]
+    fn under_forget_the_stars_found_last_while_the_server_runs() {
+        let now = Instant::now();
+        let mut sessions = Sessions::new(Config::default());
+        join(&mut sessions, 1, 2, now);
+        take_a_star(&mut sessions, 1, now);
+        sessions.end(2, now);
+        join(&mut sessions, 2, 2, now);
+        assert_eq!(stars_known(&mut sessions, 2), 1);
+        sessions.end(2, now);
+        sessions.take_reports();
+        sessions.reset(Some(2));
+        assert_eq!(events_of(&mut sessions, Some(2)), [Event::ProgressReset]);
+        join(&mut sessions, 3, 2, now);
+        assert_eq!(stars_known(&mut sessions, 2), 0);
+    }
+
+    /// A record of stars that cannot be read is said and left as it is, the record kept only
+    /// while the server runs; the save beside it is kept as ever.
+    #[test]
+    fn a_record_of_stars_that_cannot_be_read_is_said_and_left_with_the_save_kept()
+    -> Result<(), std::io::Error> {
+        let folder = Folder::new("stars-damaged");
+        std::fs::create_dir_all(&folder.0)?;
+        let record = folder.0.join(record_file_name(2));
+        std::fs::write(&record, "not a record")?;
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        join(&mut sessions, 1, 2, now);
+        let events = events_of(&mut sessions, Some(2));
+        let said = events.iter().any(|event| {
+            matches!(event, Event::StarsNotKept(why) if why.contains("not a record of stars"))
+        });
+        assert!(said, "{events:?}");
+        take_a_star(&mut sessions, 1, now);
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(3))), now);
+        sessions.tick(now);
+        sessions.save_all(now);
+        assert_eq!(
+            stars_known(&mut sessions, 2),
+            1,
+            "known while the server runs"
+        );
+        assert_eq!(std::fs::read_to_string(&record)?, "not a record");
+        assert!(folder.save_of(2).exists(), "the save is kept all the same");
+        Ok(())
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub mod progress;
 pub mod ram;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod session;
+#[cfg(any(windows, target_os = "linux"))]
+mod stars;
 pub mod text;
 #[cfg(any(windows, target_os = "linux"))]
 mod tracking;

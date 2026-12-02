@@ -25,11 +25,13 @@ pub mod objects;
 pub mod people;
 pub mod port_map;
 pub mod progress;
+pub mod race;
 mod rules;
 pub mod saving;
 mod serve;
 mod session;
 mod sessions;
+pub mod stars;
 mod upnp;
 
 pub use config::Config;

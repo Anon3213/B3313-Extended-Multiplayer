@@ -22,7 +22,7 @@
 //! all (a snapshot's `present`), the area of its own level where someone collected a coin
 //! (`CoinsCollected` names no collector), and what everyone's progress gained.
 
-use crate::mode::{Game, Going, Present, Said, packed};
+use crate::mode::{Game, Going, Present, Said, clock, packed, seconds_up};
 use crate::people::Target;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
@@ -207,17 +207,6 @@ fn touching(seeker: &Whereabouts, hider: &Whereabouts) -> bool {
     let [to_x, to_y, to_z] = hider.position;
     let (across, along, up) = (to_x - x, to_z - z, to_y - y);
     across.hypot(along) <= TAG_REACH && up.abs() <= TAG_HEIGHT
-}
-
-/// A span of the game as the chat says it, as `1:05`.
-fn clock(time: Duration) -> String {
-    let seconds = time.as_secs();
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
-/// Whole seconds of `time`, any part of one counted as one.
-fn seconds_up(time: Duration) -> u64 {
-    time.as_secs() + u64::from(time.subsec_nanos() > 0)
 }
 
 /// "1 player is" or "3 players are", for so many.

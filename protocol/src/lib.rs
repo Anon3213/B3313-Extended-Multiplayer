@@ -18,16 +18,18 @@ pub mod progress;
 pub mod reliable;
 pub mod rules;
 pub mod secure;
+pub mod stars;
 
 pub use chat::{
     ChatLine, MAX_HOST_PASSWORD_LENGTH, MAX_LINES_PER_PACKET, MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH,
     Message, Name, Outfit, Role, RosterEntry,
 };
 pub use joining::{Claim, Standing, Terms};
-pub use mode::{HideAndSeek, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet};
+pub use mode::{HideAndSeek, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet, Race};
 pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
 pub use rules::{Rule, Rules};
+pub use stars::{MAX_STARS_PER_PACKET, Sighting, Star, StarNews};
 
 pub use objects::{MAX_OBJECT_ID, OBJECT_STATE_SIZE, ObjectSet, ObjectState};
 use objects::{OBJECT_SET_SIZE, is_child_name, is_object_id, object_id};
@@ -109,7 +111,7 @@ pub fn is_oversized_datagram(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(MESSAGE_TOO_LONG)
 }
 
-// Each kind of packet's byte. A new message takes an unused number (36 and on, or 21), a
+// Each kind of packet's byte. A new message takes an unused number (37 and on, or 21), a
 // `Packet` variant, an arm in `encode` (or the group it
 // belongs to) and in `decode`, and a place in the tests' `every_packet`; a message a player's
 // bridge sends travels sealed, so `is_unsealed_kind` stays as it is. It changes what goes over
@@ -148,6 +150,7 @@ const KIND_TERMS: u8 = 32;
 const KIND_RULES: u8 = 33;
 const KIND_PINGED: u8 = 34;
 const KIND_MODE: u8 = 35;
+const KIND_STARS: u8 = 36;
 /// In an `Introduce`, the outfit number that stands for none chosen.
 const NO_OUTFIT: u8 = u8::MAX;
 /// In a `Said` line, the player number that stands for the server itself.
@@ -613,6 +616,10 @@ pub enum Packet {
     /// whenever it changes, and again now and then, as the rules are. The receiver's bridge
     /// obeys it.
     Mode(Option<Mode>),
+    /// Stars the client's game came to know of, oldest first: each its Mario collected, and
+    /// those its game placed in an area it loaded. Each is sent until acknowledged, at most
+    /// `MAX_STARS_PER_PACKET` in a packet.
+    Stars(Vec<StarNews>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -713,6 +720,15 @@ impl Packet {
             Self::Mode(mode) => {
                 out.push(KIND_MODE);
                 mode::encode(&mut out, mode.as_ref());
+            }
+            Self::Stars(list) => {
+                // The rest wait for the next packet, so that every packet decodes.
+                let list = list.get(..MAX_STARS_PER_PACKET).unwrap_or(list);
+                out.push(KIND_STARS);
+                out.push(u8::try_from(list.len()).unwrap_or(0));
+                for news in list {
+                    stars::encode(&mut out, news);
+                }
             }
         }
         out
@@ -900,6 +916,7 @@ impl Packet {
             KIND_RULES => Self::Rules(reader.rules()?),
             KIND_PINGED => Self::Pinged(reader.ping()?),
             KIND_MODE => Self::Mode(reader.mode()?),
+            KIND_STARS => Self::Stars(reader.stars()?),
             _ => return Err(DecodeError::Malformed),
         };
         if reader.0.is_empty() {
@@ -1221,8 +1238,24 @@ impl Reader<'_> {
                 let game = mode::hide_and_seek(phase, seconds_left, seekers, hiders);
                 Ok(Some(Mode::HideAndSeek(game.ok_or(DecodeError::Malformed)?)))
             }
+            mode::RACE => {
+                let race = mode::race(u16::from_be_bytes(self.array()?));
+                Ok(Some(Mode::Race(race.ok_or(DecodeError::Malformed)?)))
+            }
             _ => Err(DecodeError::Malformed),
         }
+    }
+
+    /// Reads a count and that many stars reported, `MAX_STARS_PER_PACKET` at most, each a
+    /// sighting there is at a place.
+    fn stars(&mut self) -> Result<Vec<StarNews>, DecodeError> {
+        let count = usize::from(self.byte()?);
+        if count > MAX_STARS_PER_PACKET {
+            return Err(DecodeError::Malformed);
+        }
+        (0..count)
+            .map(|_| stars::decode(self.array()?).ok_or(DecodeError::Malformed))
+            .collect()
     }
 
     /// Reads a ping, whose place must be one.
@@ -1453,8 +1486,9 @@ mod tests {
         MAX_COIN_VALUE, MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, MAX_PHASE_SECONDS, Message, Mode,
         Name, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE,
         PROGRESS_SIZE, Packet, Phase, Ping, PlayerId, PlayerSet, PlayerState, PlayerUpdate,
-        Position, Progress, RejectReason, RemoveReason, Role, RosterEntry, Rule, Rules, Stream,
-        Terms, WORLD_INPUTS_SIZE, Whereabouts, WorldInputs, is_newer_id,
+        Position, Progress, Race, RejectReason, RemoveReason, Role, RosterEntry, Rule, Rules,
+        Sighting, Star, StarNews, Stream, Terms, WORLD_INPUTS_SIZE, Whereabouts, WorldInputs,
+        is_newer_id,
     };
 
     fn message(text: &str) -> Message {
@@ -1725,8 +1759,76 @@ mod tests {
             Packet::Mode(None),
             hide_and_seek(Phase::Hiding, 30, 0b1, 0b1110),
             hide_and_seek(Phase::Seeking, MAX_PHASE_SECONDS, 0x8001, 0x7FFE),
+            Packet::Mode(Some(Mode::Race(Race { seconds_left: 0 }))),
+            Packet::Mode(Some(Mode::Race(Race {
+                seconds_left: MAX_PHASE_SECONDS,
+            }))),
+            Packet::Stars(Vec::new()),
+            Packet::Stars(vec![
+                star_news(0, Sighting::Collected),
+                star_news(u16::MAX, Sighting::Seen),
+            ]),
         ]);
         packets
+    }
+
+    /// A star of level 10's first area, as a probe of a running game found one.
+    fn star_news(id: u16, sighting: Sighting) -> StarNews {
+        StarNews {
+            id,
+            sighting,
+            star: Star {
+                level: 10,
+                area: 1,
+                parameters: 0x7800_012A,
+                position: Position::new([-1200.5, 300.0, 4500.25])
+                    .unwrap_or_else(|| unreachable!("the test's place is one")),
+            },
+        }
+    }
+
+    /// Only stars there can be read back: a sighting there is, at a place, no more of them
+    /// than a packet carries, and nothing cut short or added to. A race has no more seconds
+    /// than a phase may.
+    #[test]
+    fn stars_and_races_read_back_only_as_they_can_be() {
+        let good = Packet::Stars(vec![star_news(7, Sighting::Collected)]).encode();
+        let first = super::HEADER_SIZE + 1;
+        let changed = |at: usize, bytes: &[u8]| {
+            let mut packet = good.clone();
+            if let Some(field) = packet.get_mut(at..at + bytes.len()) {
+                field.copy_from_slice(bytes);
+            }
+            Packet::decode(&packet)
+        };
+        // The sighting, after the number; and the place's height, after the parameters.
+        assert_eq!(changed(first + 2, &[0]), Err(DecodeError::Malformed));
+        assert_eq!(changed(first + 2, &[3]), Err(DecodeError::Malformed));
+        let nan = f32::NAN.to_be_bytes();
+        assert_eq!(changed(first + 14, &nan), Err(DecodeError::Malformed));
+        assert_eq!(changed(first - 1, &[9]), Err(DecodeError::Malformed));
+        for length in super::HEADER_SIZE..good.len() {
+            let cut = good.get(..length).unwrap_or_default();
+            assert!(Packet::decode(cut).is_err(), "length {length}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert_eq!(Packet::decode(&longer), Err(DecodeError::Malformed));
+        // The encoder keeps a packet decodable by sending eight.
+        let many = Packet::Stars(vec![star_news(1, Sighting::Seen); 9]).encode();
+        let read = Packet::decode(&many);
+        assert!(matches!(read, Ok(Packet::Stars(list)) if list.len() == 8));
+
+        let race = Packet::Mode(Some(Mode::Race(Race { seconds_left: 5 }))).encode();
+        let mut too_long = race.clone();
+        let seconds_at = too_long.len() - 2;
+        if let Some(field) = too_long.get_mut(seconds_at..) {
+            field.copy_from_slice(&(MAX_PHASE_SECONDS + 1).to_be_bytes());
+        }
+        assert_eq!(Packet::decode(&too_long), Err(DecodeError::Malformed));
+        let cut = race.get(..race.len() - 1).unwrap_or_default();
+        assert_eq!(Packet::decode(cut), Err(DecodeError::Malformed));
+        assert_eq!(Stream::from_code(Stream::Stars.code()), Some(Stream::Stars));
     }
 
     /// A game of hide-and-seek as the wire carries it, its sides as bits by player number.
@@ -1761,7 +1863,7 @@ mod tests {
         // The mode's code, the phase, the seconds left, and the seekers, in turn.
         let (mode_at, phase_at) = (kind_at + 1, kind_at + 2);
         let (seconds_at, seekers_at) = (kind_at + 3, kind_at + 5);
-        assert_eq!(changed(mode_at, &[2]), Err(DecodeError::Malformed));
+        assert_eq!(changed(mode_at, &[3]), Err(DecodeError::Malformed));
         assert_eq!(changed(phase_at, &[0]), Err(DecodeError::Malformed));
         assert_eq!(changed(phase_at, &[3]), Err(DecodeError::Malformed));
         let too_long = (MAX_PHASE_SECONDS + 1).to_be_bytes();

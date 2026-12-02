@@ -11,6 +11,9 @@
 //! and the game's player list (held on the D-pad) then shows a row for them with no name and
 //! the level and area of the seeker's own: the list is the game's own drawing, from the slot
 //! its Mario is drawn from, which no bridge can change without hiding the Mario too.
+//!
+//! A race to one star asks nothing here: the rules hold warps off while it runs, and the hints
+//! toward its star come in the chat. Its own reports of stars are `stars`'.
 
 use b3313_protocol::{Mode, Phase, PlayerId};
 use std::time::{Duration, Instant};
@@ -25,24 +28,27 @@ impl GameMode {
     /// Takes what the server says is played now, which came at `now`, and says whether who
     /// is on which side, or whether anything is played, changed with it.
     pub(crate) fn take(&mut self, mode: Option<Mode>, now: Instant) -> bool {
-        let sides = |mode: Option<Mode>| {
-            mode.map(|Mode::HideAndSeek(game)| (game.seekers, game.hiders))
+        let sides = |mode: Option<Mode>| match mode {
+            Some(Mode::HideAndSeek(game)) => Some(Some((game.seekers, game.hiders))),
+            Some(Mode::Race(_)) => Some(None),
+            None => None,
         };
         let before = sides(self.told.map(|(mode, _)| mode));
         self.told = mode.map(|mode| (mode, now));
         before != sides(mode)
     }
 
-    /// Whether a game is played.
-    pub(crate) const fn is_playing(&self) -> bool {
-        self.told.is_some()
+    /// Whether a game that may have the player wear another outfit than their own is played:
+    /// hide-and-seek, whose seekers wear orange. A race dresses nobody.
+    pub(crate) const fn dresses(&self) -> bool {
+        matches!(self.told, Some((Mode::HideAndSeek(_), _)))
     }
 
     /// Whether `me` is to be shown nothing of `other` beyond what the game draws itself.
     pub(crate) fn hides(&self, me: PlayerId, other: PlayerId) -> bool {
         match self.told {
             Some((Mode::HideAndSeek(game), _)) => game.hides(me, other),
-            None => false,
+            Some((Mode::Race(_), _)) | None => false,
         }
     }
 
@@ -60,7 +66,7 @@ impl GameMode {
 #[cfg(test)]
 mod tests {
     use super::GameMode;
-    use b3313_protocol::{HideAndSeek, Mode, Phase, PlayerId, PlayerSet};
+    use b3313_protocol::{HideAndSeek, Mode, Phase, PlayerId, PlayerSet, Race};
     use std::time::{Duration, Instant};
 
     fn id(number: u8) -> PlayerId {
@@ -92,6 +98,20 @@ mod tests {
         mode.take(Some(told(Phase::Seeking, 300)), now);
         assert!(!mode.holds_still(id(0), now) && mode.hides(id(0), id(2)));
         mode.take(None, now);
-        assert!(!mode.is_playing() && !mode.hides(id(0), id(2)));
+        assert!(!mode.dresses() && !mode.hides(id(0), id(2)));
+    }
+
+    /// A race holds nobody still, hides nobody from anyone and dresses nobody: what changes
+    /// for it is that warps are off, which the rules say.
+    #[test]
+    fn a_race_asks_nothing_of_the_bridge_but_what_the_rules_say() {
+        let now = Instant::now();
+        let mut mode = GameMode::default();
+        mode.take(Some(told(Phase::Hiding, 20)), now);
+        assert!(mode.dresses());
+        assert!(mode.take(Some(Mode::Race(Race { seconds_left: 600 })), now));
+        assert!(!mode.holds_still(id(0), now) && !mode.hides(id(0), id(1)));
+        assert!(!mode.dresses());
+        assert!(!mode.take(Some(Mode::Race(Race { seconds_left: 599 })), now));
     }
 }

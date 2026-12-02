@@ -11,11 +11,14 @@ use std::net::IpAddr;
 pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
                         | unban <IP address> | bans | mod <player> | unmod <player> | \
                         host <player> | allow <rule> | forbid <rule> | say <message> | reset | \
-                        hide [player] [30s] [5m] | endgame | invite | restart | end. A player \
+                        hide [player] [30s] [5m] | race [10m] [new] | endgame | invite | \
+                        restart | end. A player \
                         is their number from list, or their name; a rule is warps or bots, \
                         which status shows; hide starts hide-and-seek, the player named or one \
                         chosen at random seeking first, with seconds to hide and minutes to \
-                        seek, and endgame ends it. The server has a \
+                        seek; race starts a race to one star the players collected, or with \
+                        new one seen that nobody has, for the minutes given; endgame ends \
+                        either. The server has a \
                         session for each version of the game: begin a command with a \
                         version's word (a2ae, v102h3, v102h3ua, or other for a version this \
                         server does not know) to mean that session alone, as `a2ae kick 3` \
@@ -58,12 +61,15 @@ pub enum Command {
     Forbid(Rule),
     /// Start a game of hide-and-seek in a session, as its host does with `/hide`.
     Hide(Start),
+    /// Start a race to one star in a session, as its host does with `/race`.
+    Race(crate::race::Start),
     /// End the game a session plays, as its host does with `/endgame`.
     EndGame,
     /// Say something to everyone in the chat, as the server.
     Say(Message),
-    /// Empty the progress a session's players share, in its kept save too, and end the
-    /// session for whoever is in it: one left in would hand the old progress straight back.
+    /// Empty the progress a session's players share, in its kept save too, and the stars it
+    /// knows of, and end the session for whoever is in it: one left in would hand the old
+    /// progress straight back.
     Reset,
     /// End the session: every player is told it has ended. Of one game's session, it begins
     /// afresh with whoever joins next; of the whole server's, the server stops, unless a

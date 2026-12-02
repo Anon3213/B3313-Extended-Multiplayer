@@ -1,0 +1,347 @@
+//! The stars a server knows of, for each game: those its players' bridges reported collecting,
+//! and the star objects they saw in areas they loaded (`b3313_protocol::stars`). A race to one
+//! star (`crate::race`) is for one of them.
+//!
+//! **What the server can know.** A star is known only as a bridge reports it: by level, area,
+//! behavior parameters and place, from the moment a bridge of this version first reports it.
+//! A kept save says which stars were collected only as bits of B3313's own numbering, which the
+//! server cannot turn into a place, so the stars a save had before this record began are not
+//! in it. A star a box or a boss gives is no object as an area loads, and is known only once
+//! someone collects it.
+//!
+//! **What it costs a changed bridge.** A report is taken only from a player whose game runs
+//! and whom the server last had in that star's level and area, and for a star collected,
+//! within reach of where it says the star was (`Session::take_star`). A changed bridge can
+//! still report stars that are not there, in the area it stands in: a race for one would have
+//! nobody win and end when its time is up. The record holds a bounded number, so it cannot be
+//! made to grow without end.
+//!
+//! It is kept where the shared progress is (`Config::progress_folder`), as a file of its own
+//! beside each game's save, written whole the way the save is; under `progress = forget` it is
+//! kept only while the server runs. A file that cannot be read is said in the log and left as
+//! it is, and the record begins empty and is kept only until the server stops.
+
+use b3313_protocol::{Sighting, Star, game};
+use std::fmt::Write as _;
+use std::path::Path;
+
+/// The most stars the record holds of one game, and of one area: far more than B3313 has,
+/// and few enough that a bridge reporting stars that are not there fills nothing for long.
+const MOST_STARS: usize = 1024;
+const MOST_IN_AN_AREA: usize = 32;
+
+/// A star the server knows of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KnownStar {
+    pub level: i16,
+    pub area: u8,
+    pub parameters: u32,
+    /// Where it was: where it was first collected, or else where it was first seen.
+    pub position: [f32; 3],
+    /// Whether a player was seen to collect it since the record began.
+    pub collected: bool,
+}
+
+impl KnownStar {
+    /// Whether this is the star `star` reports: the same level, area and parameters, which
+    /// tell an area's stars apart.
+    #[must_use]
+    pub fn is(&self, star: &Star) -> bool {
+        (self.level, self.area, self.parameters) == (star.level, star.area, star.parameters)
+    }
+
+    /// The level and area, as the players' list shows them: `9-2`.
+    #[must_use]
+    pub fn place(&self) -> String {
+        format!("{}-{}", self.level, self.area)
+    }
+}
+
+/// Which of the stars known a race may be for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pool {
+    /// Those a player collected: whatever gates them has been opened, as shared progress only
+    /// grows.
+    Collected,
+    /// Those seen and never collected: riskier, as one may be behind something nobody opened.
+    Uncollected,
+}
+
+/// The stars known of one game, and a number raised whenever that changes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StarRecord {
+    stars: Vec<KnownStar>,
+    version: u64,
+}
+
+impl StarRecord {
+    /// Takes a star a bridge reported, and says whether the record changed. A star collected
+    /// is known as collected from then on, at the place it was first collected; one seen adds
+    /// only a star not known. A star past what the record holds is not taken.
+    pub fn take(&mut self, sighting: Sighting, star: &Star) -> bool {
+        let position = star.position.get();
+        if let Some(known) = self.stars.iter_mut().find(|known| known.is(star)) {
+            let is_news = sighting == Sighting::Collected && !known.collected;
+            if is_news {
+                known.collected = true;
+                known.position = position;
+                self.version += 1;
+            }
+            return is_news;
+        }
+        let in_area = (self.stars.iter())
+            .filter(|known| (known.level, known.area) == (star.level, star.area))
+            .count();
+        if self.stars.len() >= MOST_STARS || in_area >= MOST_IN_AN_AREA {
+            return false;
+        }
+        self.stars.push(KnownStar {
+            level: star.level,
+            area: star.area,
+            parameters: star.parameters,
+            position,
+            collected: sighting == Sighting::Collected,
+        });
+        self.version += 1;
+        true
+    }
+
+    /// The stars a race may be for, of `pool`.
+    #[must_use]
+    pub fn pool(&self, pool: Pool) -> Vec<KnownStar> {
+        let wanted = pool == Pool::Collected;
+        (self.stars.iter())
+            .filter(|star| star.collected == wanted)
+            .copied()
+            .collect()
+    }
+
+    #[must_use]
+    pub const fn version(&self) -> u64 {
+        self.version
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.stars.is_empty()
+    }
+}
+
+/// The name of the file a game's stars are kept in, beside its save.
+#[must_use]
+pub fn record_file_name(game: u8) -> String {
+    format!("stars-{}.txt", game::word(game))
+}
+
+/// The first line that is not a comment, which says the file's format: only this program's
+/// is read.
+const FORMAT: &str = "b3313-stars 1";
+const STAR_WORD: &str = "star";
+const COLLECTED: &str = "collected";
+const SEEN: &str = "seen";
+
+/// Reads a game's record of stars, or none if there is no such file yet.
+///
+/// # Errors
+/// Fails, with a line for the server's owner, if the file is there and cannot be read or is
+/// not a record of stars of this program's: it is then left as it is.
+pub fn read_record(path: &Path) -> Result<Option<StarRecord>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let not_a_record = |line: usize| {
+        format!(
+            "{} is not a record of stars this program reads (line {line})",
+            path.display()
+        )
+    };
+    let mut lines = (1..)
+        .zip(text.lines().map(str::trim))
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
+    match lines.next() {
+        Some((_, FORMAT)) => {}
+        Some((number, _)) => return Err(not_a_record(number)),
+        None => return Err(not_a_record(1)),
+    }
+    let mut record = StarRecord::default();
+    for (number, line) in lines {
+        let star = parse_star(line).ok_or_else(|| not_a_record(number))?;
+        let is_new = !record.stars.iter().any(|known| {
+            (known.level, known.area, known.parameters) == (star.level, star.area, star.parameters)
+        });
+        if !is_new || record.stars.len() >= MOST_STARS {
+            return Err(not_a_record(number));
+        }
+        record.stars.push(star);
+    }
+    Ok(Some(record))
+}
+
+/// A line `star <level> <area> <parameters in hex> <x> <y> <z> collected|seen`.
+fn parse_star(line: &str) -> Option<KnownStar> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let [STAR_WORD, level, area, parameters, x, y, z, standing] = words.as_slice() else {
+        return None;
+    };
+    let along = |word: &str| word.parse::<f32>().ok().filter(|value| value.is_finite());
+    Some(KnownStar {
+        level: level.parse().ok()?,
+        area: area.parse().ok()?,
+        parameters: u32::from_str_radix(parameters, 16).ok()?,
+        position: [along(x)?, along(y)?, along(z)?],
+        collected: match *standing {
+            COLLECTED => true,
+            SEEN => false,
+            _ => return None,
+        },
+    })
+}
+
+/// Writes a game's record of stars at `path`, whole or not at all, making the folder it is in
+/// if that is not there.
+///
+/// # Errors
+/// Fails if the file cannot be written or put in place.
+pub fn write_record(path: &Path, game: u8, record: &StarRecord) -> std::io::Result<()> {
+    let mut text = format!(
+        "# B3313 Extended Multiplayer: the stars the players of {} collected or saw on this\n\
+         # server, which a race may be for. The server writes this file; `reset` at its console\n\
+         # empties it, with the shared progress beside it.\n{FORMAT}\n",
+        game::describe(game)
+    );
+    for star in &record.stars {
+        let [x, y, z] = star.position;
+        let standing = if star.collected { COLLECTED } else { SEEN };
+        // Writing to a String cannot fail; a float's own text reads back as the same float.
+        let _ = writeln!(
+            text,
+            "{STAR_WORD} {} {} {:08x} {x} {y} {z} {standing}",
+            star.level, star.area, star.parameters
+        );
+    }
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    crate::saving::replace_file_bytes(path, text.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MOST_IN_AN_AREA, Pool, StarRecord, read_record, record_file_name, write_record};
+    use b3313_protocol::{Position, Sighting, Star};
+
+    fn star(level: i16, area: u8, parameters: u32, x: f32) -> Star {
+        Star {
+            level,
+            area,
+            parameters,
+            position: Position::new([x, -0.5, 7.25]).unwrap_or_else(|| unreachable!("a place")),
+        }
+    }
+
+    /// A file of this test run's own, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let file = format!("b3313-stars-{}-{name}", std::process::id());
+            Self(std::env::temp_dir().join(file))
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// A star seen adds one not known; collected, it is collected from then on, where it was
+    /// first collected; each pool is the stars of its kind; and nothing repeated changes
+    /// anything.
+    #[test]
+    fn the_record_gains_what_is_new_and_each_pool_is_its_own() {
+        let mut record = StarRecord::default();
+        assert!(record.take(Sighting::Seen, &star(10, 1, 0x7800_012A, 1.0)));
+        assert!(!record.take(Sighting::Seen, &star(10, 1, 0x7800_012A, 2.0)));
+        assert!(record.take(Sighting::Seen, &star(10, 2, 0x7800_012A, 3.0)));
+        assert_eq!(record.pool(Pool::Collected), []);
+        assert_eq!(record.pool(Pool::Uncollected).len(), 2);
+        let before = record.version();
+        let first = star(10, 1, 0x7800_012A, 4.0);
+        assert!(record.take(Sighting::Collected, &first));
+        assert!(!record.take(Sighting::Collected, &star(10, 1, 0x7800_012A, 6.0)));
+        assert!(!record.take(Sighting::Seen, &star(10, 1, 0x7800_012A, 5.0)));
+        assert_eq!(record.version(), before + 1);
+        let collected = record.pool(Pool::Collected);
+        assert_eq!(collected.len(), 1);
+        assert!(collected.iter().all(|known| {
+            Position::new(known.position) == Some(first.position) && known.place() == "10-1"
+        }));
+        assert_eq!(record.pool(Pool::Uncollected).len(), 1);
+    }
+
+    /// An area holds no more than it may, so a bridge reporting stars that are not there
+    /// fills nothing for long.
+    #[test]
+    fn the_record_holds_no_more_than_an_area_may_have() {
+        let mut record = StarRecord::default();
+        let count = u32::try_from(MOST_IN_AN_AREA).unwrap_or(u32::MAX);
+        for parameters in 0..count + 5 {
+            record.take(Sighting::Seen, &star(9, 1, parameters, 0.0));
+        }
+        assert_eq!(record.pool(Pool::Uncollected).len(), MOST_IN_AN_AREA);
+        assert!(
+            record.take(Sighting::Collected, &star(9, 2, 1, 0.0)),
+            "another area's"
+        );
+    }
+
+    #[test]
+    fn a_record_reads_back_as_written_and_a_missing_one_is_none() -> Result<(), String> {
+        let scratch = Scratch::new("round-trip");
+        assert_eq!(read_record(&scratch.0)?, None);
+        let mut record = StarRecord::default();
+        record.take(Sighting::Collected, &star(10, 1, 0x7800_012A, -1200.125));
+        record.take(Sighting::Seen, &star(-1, 255, u32::MAX, 0.1));
+        write_record(&scratch.0, 1, &record).map_err(|error| error.to_string())?;
+        let read = read_record(&scratch.0)?.ok_or("not read")?;
+        for pool in [Pool::Collected, Pool::Uncollected] {
+            assert_eq!(read.pool(pool), record.pool(pool), "{pool:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_is_no_record_is_refused_and_left_alone() -> Result<(), String> {
+        let scratch = Scratch::new("damaged");
+        let good = "star 10 1 7800012a 1 2 3 collected";
+        for damaged in [
+            String::new(),
+            "# only a comment\n".to_owned(),
+            format!("b3313-stars 2\n{good}\n"),
+            format!("{good}\n"),
+            format!("b3313-stars 1\n{good} extra\n"),
+            format!("b3313-stars 1\n{}\n", good.replace("collected", "taken")),
+            format!("b3313-stars 1\n{}\n", good.replace(" 1 2 3", " 1 NaN 3")),
+            format!("b3313-stars 1\n{}\n", good.replace("7800012a", "zz")),
+            format!("b3313-stars 1\n{good}\n{good}\n"),
+        ] {
+            std::fs::write(&scratch.0, &damaged).map_err(|error| error.to_string())?;
+            let read = read_record(&scratch.0);
+            assert!(
+                read.as_ref()
+                    .is_err_and(|why| why.contains("not a record of stars")),
+                "{damaged:?}: {read:?}"
+            );
+            let left = std::fs::read_to_string(&scratch.0).map_err(|error| error.to_string())?;
+            assert_eq!(left, damaged);
+        }
+        // An empty record is one.
+        std::fs::write(&scratch.0, "# a comment\nb3313-stars 1\n").map_err(|e| e.to_string())?;
+        assert_eq!(read_record(&scratch.0)?, Some(StarRecord::default()));
+        assert_ne!(record_file_name(1), record_file_name(2));
+        Ok(())
+    }
+}

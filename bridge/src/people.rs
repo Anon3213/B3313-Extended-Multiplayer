@@ -727,11 +727,11 @@ impl People {
             }
         }
         // The roster is the only answer, so a lost request shows as one that is never worn;
-        // but while a game is played it may dress the player in another, so asked again
-        // only after.
+        // but while a game is played that may dress the player in another, asked again only
+        // after.
         if let Some((outfit, asked)) = self.wanted
             && self.listed
-            && !self.game.is_playing()
+            && !self.game.dresses()
             && now.saturating_duration_since(asked) >= INTRODUCTION_INTERVAL
         {
             connection.wear(outfit)?;
@@ -774,7 +774,7 @@ impl People {
             // What they wear now is what they come back in, should they have to join again:
             // under another number, the server would give them another. Not what a game has
             // them wear, as a seeker's orange, which is not theirs to keep after it.
-            if let Some(mine) = mine.filter(|_| !self.game.is_playing()) {
+            if let Some(mine) = mine.filter(|_| !self.game.dresses()) {
                 self.outfit = Some(mine.outfit);
             }
             self.roster.clone_from(&roster);

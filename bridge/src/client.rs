@@ -12,9 +12,10 @@ use b3313_protocol::secure::{
 use b3313_protocol::{
     Ack, ChatLine, Claim, Coin, DecodeError, Hit, HitKind, Hurt, Inbox, Interaction,
     MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET,
-    MAX_INTERACTIONS_PER_PACKET, Message, Mode, Name, ObjectState, Outbox, Outfit, PROTOCOL_VERSION,
-    Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason,
-    RosterEntry, Rules, Stream, Terms, Whereabouts, WorldInputs, game, is_oversized_datagram,
+    MAX_INTERACTIONS_PER_PACKET, MAX_STARS_PER_PACKET, Message, Mode, Name, ObjectState, Outbox,
+    Outfit, PROTOCOL_VERSION, Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress,
+    RejectReason, RemoveReason, RosterEntry, Rules, Sighting, Star, StarNews, Stream, Terms,
+    Whereabouts, WorldInputs, game, is_oversized_datagram,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -236,6 +237,8 @@ pub struct Connection {
     /// What this player typed, and the chat lines for them.
     says: Outbox<(u16, Message)>,
     said: Inbox,
+    /// Stars this game came to know of, each sent until the server has it.
+    stars: Outbox<StarNews>,
 }
 
 /// Which of a name's `addresses` to join at: the first IPv4 one, if it has any. A server
@@ -752,6 +755,7 @@ impl Connection {
             coins_collected: Inbox::default(),
             says: Outbox::default(),
             said: Inbox::default(),
+            stars: Outbox::default(),
         })
     }
 
@@ -835,8 +839,9 @@ impl Connection {
     fn acknowledge(&mut self, stream: Stream) {
         let inbox = match stream {
             Stream::Attacks => self.hurts,
-            // The server sends none of these: it answers a claim with who owns what.
-            Stream::Interactions => return,
+            // The server sends none of these: it answers a claim with who owns what, and a
+            // star with nothing.
+            Stream::Interactions | Stream::Stars => return,
             Stream::Coins => self.coins_collected,
             Stream::Chat => self.said,
         };
@@ -854,8 +859,27 @@ impl Connection {
                 Stream::Interactions => self.interactions.acknowledge(ack.id),
                 Stream::Coins => self.coins.acknowledge(ack.id),
                 Stream::Chat => self.says.acknowledge(ack.id),
+                Stream::Stars => self.stars.acknowledge(ack.id),
             }
         }
+    }
+
+    /// Queues a star this game came to know of; `send_stars` carries it until the server has
+    /// it.
+    pub fn queue_star(&mut self, sighting: Sighting, star: Star) {
+        self.stars.push(|id| StarNews { id, sighting, star });
+    }
+
+    /// Sends the stars the server has not acknowledged, if any. Call it once per send slot.
+    ///
+    /// # Errors
+    /// Fails if the socket fails.
+    pub fn send_stars(&mut self) -> io::Result<()> {
+        if self.stars.is_empty() {
+            return Ok(());
+        }
+        let batch = self.stars.batch(MAX_STARS_PER_PACKET);
+        self.send(&Packet::Stars(batch))
     }
 
     #[must_use]
