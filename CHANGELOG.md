@@ -5,7 +5,7 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
-## Not yet released
+## 0.4.11
 
 It plays with 0.4.1 to 0.4.10, in both directions, but for one thing: a server set to keep
 the save its players play (below) takes only this version and later, and tells an older one
