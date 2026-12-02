@@ -592,6 +592,9 @@ impl Panel {
                 }
                 self.play.note(text);
             }
+            // The chat says who changed them; the Bots page starts no bot game while bots are
+            // turned off.
+            Notice::Event(Event::Rules(rules)) => self.play.bots.session_rules(rules),
             Notice::Ended {
                 headline,
                 reason,

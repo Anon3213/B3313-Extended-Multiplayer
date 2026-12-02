@@ -12,8 +12,10 @@ pub mod invite;
 pub mod joining;
 pub mod metrics;
 pub mod objects;
+pub mod ping;
 pub mod progress;
 pub mod reliable;
+pub mod rules;
 pub mod secure;
 
 pub use chat::{
@@ -21,7 +23,9 @@ pub use chat::{
     Message, Name, Outfit, Role, RosterEntry,
 };
 pub use joining::{Claim, Standing, Terms};
+pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
+pub use rules::{Rule, Rules};
 
 pub use objects::{MAX_OBJECT_ID, OBJECT_STATE_SIZE, ObjectSet, ObjectState};
 use objects::{OBJECT_SET_SIZE, is_child_name, is_object_id, object_id};
@@ -103,7 +107,7 @@ pub fn is_oversized_datagram(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(MESSAGE_TOO_LONG)
 }
 
-// Each kind of packet's byte. A new message takes an unused number (33 and on, or 21), a
+// Each kind of packet's byte. A new message takes an unused number (35 and on, or 21), a
 // `Packet` variant, an arm in `encode` (or the group it
 // belongs to) and in `decode`, and a place in the tests' `every_packet`; a message a player's
 // bridge sends travels sealed, so `is_unsealed_kind` stays as it is. It changes what goes over
@@ -139,6 +143,8 @@ const KIND_SAID: u8 = 29;
 const KIND_ACKS: u8 = 30;
 const KIND_WEAR: u8 = 31;
 const KIND_TERMS: u8 = 32;
+const KIND_RULES: u8 = 33;
+const KIND_PINGED: u8 = 34;
 /// In an `Introduce`, the outfit number that stands for none chosen.
 const NO_OUTFIT: u8 = u8::MAX;
 /// In a `Said` line, the player number that stands for the server itself.
@@ -594,6 +600,12 @@ pub enum Packet {
     /// How far the sender has taken the events of each stream named, so the receiver stops
     /// sending those again. Sent in answer to every packet of a stream.
     Acks(Vec<Ack>),
+    /// The session's rules, whole: sent as a player joins and whenever they change, and again
+    /// now and then, as the roster is. The receiver's bridge obeys them.
+    Rules(Rules),
+    /// A player in the receiver's level marked their place (`/ping`), where the server last had
+    /// them. Sent in a few packets running, each with the same id.
+    Pinged(Ping),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -688,15 +700,9 @@ impl Packet {
                 self.encode_people(&mut out);
             }
             Self::Wear(outfit) => out.extend_from_slice(&[KIND_WEAR, outfit.code()]),
-            Self::Acks(acks) => {
-                let acks = acks.get(..Stream::ALL.len()).unwrap_or(acks);
-                out.push(KIND_ACKS);
-                out.push(u8::try_from(acks.len()).unwrap_or(0));
-                for ack in acks {
-                    out.push(ack.stream.code());
-                    out.extend_from_slice(&ack.id.to_be_bytes());
-                }
-            }
+            Self::Acks(acks) => encode_acks(&mut out, acks),
+            Self::Rules(rules) => out.extend_from_slice(&[KIND_RULES, rules.bits()]),
+            Self::Pinged(ping) => encode_ping(&mut out, ping),
         }
         out
     }
@@ -847,14 +853,7 @@ impl Packet {
             KIND_REMOVED => Self::Removed(
                 RemoveReason::from_code(reader.byte()?).ok_or(DecodeError::Malformed)?,
             ),
-            KIND_OBJECTS => Self::Objects {
-                level: i16::from_be_bytes(reader.array()?),
-                area: reader.byte()?,
-                sequence: u32::from_be_bytes(reader.array()?),
-                gone: ObjectSet::from_bytes(reader.array()?),
-                gone_children: reader.child_names()?,
-                states: reader.object_states(Reader::object_state)?,
-            },
+            KIND_OBJECTS => reader.objects()?,
             KIND_OBJECT_UPDATES => Self::ObjectUpdates {
                 level: i16::from_be_bytes(reader.array()?),
                 area: reader.byte()?,
@@ -887,6 +886,8 @@ impl Packet {
             },
             KIND_SAID => Self::Said(reader.said()?),
             KIND_ACKS => Self::Acks(reader.acks()?),
+            KIND_RULES => Self::Rules(reader.rules()?),
+            KIND_PINGED => Self::Pinged(reader.ping()?),
             _ => return Err(DecodeError::Malformed),
         };
         if reader.0.is_empty() {
@@ -895,6 +896,26 @@ impl Packet {
             Err(DecodeError::Malformed)
         }
     }
+}
+
+/// Writes a count and up to one acknowledgement a stream.
+fn encode_acks(out: &mut Vec<u8>, acks: &[Ack]) {
+    let acks = acks.get(..Stream::ALL.len()).unwrap_or(acks);
+    out.push(KIND_ACKS);
+    out.push(u8::try_from(acks.len()).unwrap_or(0));
+    for ack in acks {
+        out.push(ack.stream.code());
+        out.extend_from_slice(&ack.id.to_be_bytes());
+    }
+}
+
+/// Writes a `Pinged`: whose, its id, the level and area, and the place.
+fn encode_ping(out: &mut Vec<u8>, ping: &Ping) {
+    out.extend_from_slice(&[KIND_PINGED, ping.from.0]);
+    out.extend_from_slice(&ping.id.to_be_bytes());
+    out.extend_from_slice(&ping.level.to_be_bytes());
+    out.push(ping.area);
+    out.extend_from_slice(&ping.position.bytes());
 }
 
 /// Writes a count and up to `MAX_HITS_PER_PACKET` (player, kind, id) records. Callers send any
@@ -1158,6 +1179,34 @@ impl Reader<'_> {
             .collect()
     }
 
+    /// Reads an `Objects` after its kind.
+    fn objects(&mut self) -> Result<Packet, DecodeError> {
+        Ok(Packet::Objects {
+            level: i16::from_be_bytes(self.array()?),
+            area: self.byte()?,
+            sequence: u32::from_be_bytes(self.array()?),
+            gone: ObjectSet::from_bytes(self.array()?),
+            gone_children: self.child_names()?,
+            states: self.object_states(Self::object_state)?,
+        })
+    }
+
+    /// Reads rules, every bit of which must be a rule's.
+    fn rules(&mut self) -> Result<Rules, DecodeError> {
+        Rules::from_bits(self.byte()?).ok_or(DecodeError::Malformed)
+    }
+
+    /// Reads a ping, whose place must be one.
+    fn ping(&mut self) -> Result<Ping, DecodeError> {
+        Ok(Ping {
+            from: self.player()?,
+            id: u16::from_be_bytes(self.array()?),
+            level: i16::from_be_bytes(self.array()?),
+            area: self.byte()?,
+            position: Position::from_bytes(self.array()?).ok_or(DecodeError::Malformed)?,
+        })
+    }
+
     fn reject_reason(&mut self) -> Result<RejectReason, DecodeError> {
         match self.byte()? {
             1 => Ok(RejectReason::Full),
@@ -1373,9 +1422,10 @@ mod tests {
     use super::{
         Ack, ChatLine, Coin, DecodeError, Hit, HitKind, Hurt, Interaction, MAX_COIN_VALUE,
         MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, Message, Name, OBJECT_STATE_SIZE, ObjectSet,
-        ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, PlayerId,
-        PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason, Role, RosterEntry, Stream,
-        Terms, WORLD_INPUTS_SIZE, Whereabouts, WorldInputs, is_newer_id,
+        ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Ping,
+        PlayerId, PlayerState, PlayerUpdate, Position, Progress, RejectReason, RemoveReason, Role,
+        RosterEntry, Rule, Rules, Stream, Terms, WORLD_INPUTS_SIZE, Whereabouts, WorldInputs,
+        is_newer_id,
     };
 
     fn message(text: &str) -> Message {
@@ -1636,8 +1686,59 @@ mod tests {
                     })
                     .collect(),
             ),
+            Packet::Rules(Rules::ALLOWED),
+            Packet::Rules(
+                Rules::ALLOWED
+                    .with(Rule::Warps, false)
+                    .with(Rule::Bots, false),
+            ),
+            pinged(),
         ]);
         packets
+    }
+
+    fn pinged() -> Packet {
+        Packet::Pinged(Ping {
+            from: id(15),
+            id: u16::MAX,
+            level: -1,
+            area: 7,
+            position: Position::new([-6558.5, 0.0, 6464.25])
+                .unwrap_or_else(|| unreachable!("the test's place is one")),
+        })
+    }
+
+    #[test]
+    fn rules_and_pings_read_back_only_as_they_can_be() {
+        // A bit that is no rule's, and a place that is none.
+        let rules = Packet::Rules(Rules::ALLOWED).encode();
+        let mut unknown = rules.clone();
+        if let Some(bits) = unknown.last_mut() {
+            *bits = 0x80;
+        }
+        assert_eq!(Packet::decode(&unknown), Err(DecodeError::Malformed));
+        let mut nowhere = pinged().encode();
+        let at = nowhere.len() - 8;
+        if let Some(along) = nowhere.get_mut(at..at + 4) {
+            along.copy_from_slice(&f32::NAN.to_be_bytes());
+        }
+        assert_eq!(Packet::decode(&nowhere), Err(DecodeError::Malformed));
+        // A ping from outside the session is no ping.
+        let mut stranger = pinged().encode();
+        if let Some(from) = stranger.get_mut(super::HEADER_SIZE) {
+            *from = 16;
+        }
+        assert_eq!(Packet::decode(&stranger), Err(DecodeError::Malformed));
+        for packet in [Packet::decode(&rules), Ok(pinged())] {
+            let Ok(packet) = packet else {
+                unreachable!("both read");
+            };
+            let encoded = packet.encode();
+            for length in 5..encoded.len() {
+                let cut = encoded.get(..length).unwrap_or_default();
+                assert!(Packet::decode(cut).is_err(), "length {length}");
+            }
+        }
     }
 
     #[test]

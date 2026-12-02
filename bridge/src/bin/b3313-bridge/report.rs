@@ -60,7 +60,8 @@ impl Reporter {
                 println!("{} hit you ({kind:?}).", self.name_of(*attacker));
             }
             Event::Link(report) if self.reports => println!("Network: {report}"),
-            Event::Link(_) => {}
+            // A change of the rules the server says in the chat, with whom by, as it comes.
+            Event::Link(_) | Event::Rules(_) => {}
             // Empty while the server is being joined again, when there is nobody to name.
             Event::Roster(roster) if roster.is_empty() => {}
             Event::Roster(roster) => {

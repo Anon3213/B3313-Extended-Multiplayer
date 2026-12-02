@@ -251,16 +251,43 @@ There are two roles in charge of a session, and they're easy to confuse:
 - The **server owner** runs the server and can do everything, from outside the game. They
   don't need to be playing. Their chat messages are marked `[Server]`.
 - The **host** is one of the players, marked with a gold crown. They can appoint moderators,
-  remove players, hand the host role on, and end the session, all from the chat.
+  remove players, hand the host role on, turn warps and bots off or on, and end the session,
+  all from the chat.
 
 When you host from the panel and join your own server, you are both: you speak as `[Server]`
 in the panel's **Server chat**, and as yourself, wearing the crown, on **Play** and in the
 game.
 
 Players can move their own Mario anywhere with `/warp`, `/goto` and `/follow`, and a player may
-let a bot play their game (see [BOTS.md](BOTS.md)). Each player's own program carries these out,
-so the server neither sees nor stops them; a bot is a player like any other, and can be kicked
-or banned like one.
+let a bot play their game (see [BOTS.md](BOTS.md)). Each player's own program carries these out;
+a bot is a player like any other, and can be kicked or banned like one.
+
+### Warps and bots
+
+A session allows both unless you or its host say otherwise:
+
+- **In the settings,** `allow_warps = no` and `allow_bots = no` (on the panel's **Settings**
+  page, **Warps** and **Bots** under **Session**) turn them off in every session from its
+  start.
+- **During a session,** the host types `/forbid warps` or `/forbid bots` in the chat, and
+  `/allow warps` or `/allow bots` to allow them again; you type the same without the slash at
+  the console (`forbid bots`, or `a2ae forbid bots` for one version's session). Without a
+  version's word it is for every session, and for those begun later until the server stops;
+  the settings file is not changed. `status` says what each session allows, and anyone can
+  type `/rules` in the chat.
+
+Everyone in the session is told in the chat when either changes, and a player who joins is told
+if either is turned off. With warps turned off, `/warp`, `/goto` and `/follow` are refused and
+one under way stops, and so are a bot's `warp`, `goto`, `follow`, `exit` and `teleport`; a bot
+may still walk Mario, press his buttons and heal him. With bots turned off, no bot can connect
+to any player's game, one playing is let go and told why, and the panel's bot games are not
+started, or leave.
+
+The server cannot enforce either: it sees where each player's Mario is, and a warp looks like a
+painting or a door to it. Each player's own copy of this program obeys the rules it is sent, so
+they hold for everyone who plays with the program as released. A program changed to ignore them
+could, as a cheat could move Mario anywhere before; the movement checks still flag a jump
+within an area, and a player who breaks the agreement can be kicked or banned.
 
 ### Commands for the server owner
 
@@ -270,13 +297,14 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | Command | What it does |
 |---|---|
 | `list` | Lists who is in the session: numbers, names, roles, addresses, how long they've been in, and their connection |
-| `status` | Sums the session up: players, the host, the game, tick times, traffic, password and bans |
+| `status` | Sums the session up: players, the host, the game, tick times, traffic, password, bans, and whether warps and bots are allowed |
 | `kick <player>` | Removes a player |
 | `ban <player or IP>` | Removes a player and keeps their IP address out; nothing is kept for anyone whose connection dropped there |
 | `unban <IP>` | Lets a banned IP address in again |
 | `bans` | Lists the banned IP addresses |
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
+| `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `reset` | Empties the shared progress, kept or not, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
@@ -291,7 +319,8 @@ the **Ban file** setting names a file to keep them in.
 To mean one version's session, begin the command with that version's word: `a2ae kick 3`,
 `v102h3 list`, `v102h3ua say back in five`, `a2ae end`.
 
-- Without a word, `list`, `status`, `say` and `reset` are for every session.
+- Without a word, `list`, `status`, `say`, `reset`, `allow` and `forbid` are for every
+  session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A
   player named by name is found in whichever session they are in.

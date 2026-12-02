@@ -16,6 +16,7 @@ use crate::theme::{MONO, Theme, scaled};
 use crate::widgets::{Button, OneLine as _, Tone, card, card_header, dot, switch};
 use b3313_bridge::bots;
 use b3313_protocol::secure::{PublicKey, join_code};
+use b3313_protocol::{Rule, Rules};
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -39,6 +40,9 @@ pub(super) struct BotGames {
     /// Whether the command shown for a model has it hear every player's chat, and not its
     /// own player's alone.
     hear_everyone: bool,
+    /// What the player's session allows, as its server last said: no bot game is started
+    /// while it has bots turned off, and those running leave by themselves.
+    rules: Rules,
 }
 
 /// The longest the focus is held while bot games open; they are usually in the session, their
@@ -55,6 +59,7 @@ impl Default for BotGames {
             focus_held_until: None,
             own_port_when_off: None,
             hear_everyone: false,
+            rules: Rules::ALLOWED,
         }
     }
 }
@@ -94,10 +99,21 @@ impl BotGames {
     }
 
     /// Closes every bot game, as the player's session ends, and starts none until the player
-    /// joins again.
+    /// joins again, whose session allows what its server says.
     pub(super) fn end_session(&mut self) {
         self.joined_with = None;
+        self.rules = Rules::ALLOWED;
         self.stop_games();
+    }
+
+    /// Takes in what the player's session allows, as its server says.
+    pub(super) const fn session_rules(&mut self, rules: Rules) {
+        self.rules = rules;
+    }
+
+    /// Whether the player's session lets bot games join it.
+    const fn allows_bots(&self) -> bool {
+        self.rules.allows(Rule::Bots)
     }
 
     /// Takes every bot game out of the session and closes it. Done on a thread of its own:
@@ -384,13 +400,19 @@ impl Panel {
              They close when you stop them or leave.",
             changes.join(" ")
         );
+        let in_session = matches!(self.play.state, PlayState::Playing { .. })
+            && self.play.bots.joined_with.is_some();
         let body = if !self.play.bots.games.is_empty() {
             self.bot_game_rows(theme, cx)
+        } else if in_session && !self.play.bots.allows_bots() {
+            div().child(hint(
+                theme,
+                "Your session has bots turned off, so no bot game can join it. Its host can \
+                 allow them again with /allow bots in the chat.",
+            ))
         // Once the player is in, not while their game is still being built or started: a bot
         // game copies the player's ROM, which may be the one being replaced.
-        } else if matches!(self.play.state, PlayState::Playing { .. })
-            && self.play.bots.joined_with.is_some()
-        {
+        } else if in_session {
             self.bot_game_starter(theme, cx)
         } else {
             div()
@@ -423,7 +445,7 @@ impl Panel {
         let Some(joined) = self.play.bots.joined_with.clone() else {
             return;
         };
-        if !matches!(self.play.state, PlayState::Playing { .. }) {
+        if !matches!(self.play.state, PlayState::Playing { .. }) || !self.play.bots.allows_bots() {
             return;
         }
         // By the name the server gave the player, which may not be the one typed.

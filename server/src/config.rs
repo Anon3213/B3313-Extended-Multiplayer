@@ -4,7 +4,7 @@
 //! at startup instead of weakening the server. `server/server.example.conf` lists them all.
 
 use b3313_protocol::secure::ServerKey;
-use b3313_protocol::{MAX_HOST_PASSWORD_LENGTH, MAX_PLAYERS};
+use b3313_protocol::{MAX_HOST_PASSWORD_LENGTH, MAX_PLAYERS, Rule, Rules};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
@@ -18,8 +18,9 @@ pub struct Setting {
     pub help: &'static str,
 }
 
-/// Every setting, in the order `Config::format` writes them.
-pub const SETTINGS: [Setting; 14] = [
+/// Every setting, in the order `Config::format` writes them. A rule of `b3313_protocol::Rule`
+/// is set by `allow_` and its word.
+pub const SETTINGS: [Setting; 16] = [
     Setting {
         key: "max_players",
         help: "Players admitted at once (1-16).",
@@ -105,7 +106,27 @@ pub const SETTINGS: [Setting; 14] = [
                console empties what keep or own has kept; under own, everyone then starts\n\
                from nothing.",
     },
+    Setting {
+        key: "allow_warps",
+        help: "yes lets players warp about in their own games: /warp, /goto and /follow in the \
+               chat, and a bot's\nwarp, goto, follow, exit and teleport. no turns them off. \
+               The host changes it for a session with\n/allow warps and /forbid warps. Each \
+               player's own program obeys it; one changed to ignore it can.",
+    },
+    Setting {
+        key: "allow_bots",
+        help: "yes lets a program on a player's PC play their game: a bot, a model through the \
+               MCP server, or\nthe panel's bot games. no turns them off, and lets go of any \
+               playing. The host changes it for a\nsession with /allow bots and /forbid bots. \
+               Each player's own program obeys it; one changed to ignore\nit can.",
+    },
 ];
+
+/// The rule the setting `key` allows, as `allow_warps` does warps.
+fn rule_of_setting(key: &str) -> Option<Rule> {
+    let word = key.strip_prefix("allow_")?;
+    Rule::ALL.into_iter().find(|rule| rule.word() == word)
+}
 
 /// The settings only `b3313-server` reads, in the order `Config::format` writes them after
 /// `SETTINGS`. The control panel keeps its own for these, on its Overview and Preferences, and
@@ -276,6 +297,8 @@ pub struct Config {
     /// which puts them beside its key. None keeps none, whatever `progress` says: the server
     /// then forgets, and owns no save.
     pub progress_folder: Option<PathBuf>,
+    /// What each session allows at first, until its host or the server's owner changes it.
+    pub rules: Rules,
     /// What only `b3313-server` reads.
     pub standalone: Standalone,
 }
@@ -309,6 +332,7 @@ impl Default for Config {
             key: None,
             progress: Keeping::Forget,
             progress_folder: None,
+            rules: Rules::ALLOWED,
             standalone: Standalone::default(),
         }
     }
@@ -410,6 +434,9 @@ impl Config {
     /// A setting's value as a config file writes it, or None for an unknown key.
     #[must_use]
     pub fn value(&self, key: &str) -> Option<String> {
+        if let Some(rule) = rule_of_setting(key) {
+            return Some(yes_no(self.rules.allows(rule)).to_owned());
+        }
         Some(match key {
             "max_players" => self.max_players.to_string(),
             "player_timeout_seconds" => self.player_timeout.as_secs().to_string(),
@@ -456,6 +483,10 @@ impl Config {
         }
         if value.trim() != value {
             return Err(format!("{key} cannot start or end with a space"));
+        }
+        if let Some(rule) = rule_of_setting(key) {
+            self.rules = self.rules.with(rule, yes_or_no(key, value)?);
+            return Ok(());
         }
         match key {
             "max_players" => self.max_players = number(value, 1, MAX_PLAYERS)?,
@@ -514,6 +545,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::{Config, Keeping, Standalone};
+    use b3313_protocol::{Rule, Rules};
     use std::time::Duration;
 
     #[test]
@@ -583,6 +615,9 @@ mod tests {
             progress: Keeping::Own,
             // Named by whoever runs the server, not by its settings file.
             progress_folder: None,
+            rules: Rules::ALLOWED
+                .with(Rule::Warps, false)
+                .with(Rule::Bots, false),
             standalone: Standalone {
                 listen: "[::]:5000".parse().unwrap_or(super::DEFAULT_LISTEN),
                 invite_address: "home.example:6000".to_owned(),
@@ -610,6 +645,23 @@ mod tests {
             refused.is_some_and(|error| error.message.contains("forget, keep or own")),
             "a word of the setting it replaced is not taken for one of these"
         );
+    }
+
+    /// Every rule a session has is a setting of its own, allowed unless the file says no.
+    #[test]
+    fn each_rule_is_allowed_unless_its_setting_says_no() {
+        for rule in Rule::ALL {
+            let key = format!("allow_{}", rule.word());
+            assert!(
+                super::SETTINGS.iter().any(|setting| setting.key == key),
+                "{key}"
+            );
+            assert!(Config::default().rules.allows(rule), "{key}");
+            let off = Config::parse(&format!("{key} = no")).map(|config| config.rules);
+            assert_eq!(off, Ok(Rules::ALLOWED.with(rule, false)), "{key}");
+            assert!(Config::parse(&format!("{key} = maybe")).is_err(), "{key}");
+        }
+        assert!(Config::parse("allow_dancing = no").is_err());
     }
 
     #[test]

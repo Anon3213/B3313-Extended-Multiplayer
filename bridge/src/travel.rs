@@ -116,6 +116,27 @@ pub enum Order {
     Stop,
 }
 
+impl Order {
+    /// Whether it sends Mario elsewhere as no player could walk, which a session that turned
+    /// warps off (`b3313_protocol::Rule::Warps`) forbids: all but walking, and stopping. A
+    /// follow walks while its player is near, and warps after them when they are not.
+    #[must_use]
+    pub const fn warps(&self) -> bool {
+        matches!(
+            self,
+            Self::Warp { .. } | Self::Goto(_) | Self::Follow(_) | Self::Exit(_)
+        )
+    }
+}
+
+/// What a player or a bot is told of a warp asked for while the session has warps turned off.
+pub const WARPS_TURNED_OFF: &str = "Warps are turned off in this session: /warp, /goto and \
+                                    /follow, and a bot's warp, goto, follow, exit and teleport, \
+                                    do nothing until they are allowed again.";
+
+/// What the sender of a warp under way is told as warps are turned off.
+pub const STOPPED_FOR_WARPS: &str = "Stopped: warps were turned off in this session.";
+
 /// What a line typed for the chat asks of this player's own game, if it is one of the
 /// commands the bridge carries out itself: None for any other line, which goes to the server.
 /// A command with something wrong in it is the words that say what.
@@ -798,6 +819,25 @@ impl Travel {
     #[must_use]
     pub fn origin(&self) -> Option<Origin> {
         Some(self.task.as_ref()?.origin)
+    }
+
+    /// Whether what Mario is doing warps him, or may: anything but a walk, the menus pressed
+    /// through for a warp among it.
+    #[must_use]
+    pub fn may_warp(&self) -> bool {
+        self.task
+            .as_ref()
+            .is_some_and(|task| !matches!(task.kind, Kind::Go { .. }))
+    }
+
+    /// Ends what Mario is doing, its sender told `words`, and lets go of the controller.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be written.
+    pub fn halt(&mut self, words: &str, moves: &mut impl Moves) -> io::Result<Vec<Report>> {
+        let reports = self.end(words);
+        self.let_go(moves)?;
+        Ok(reports)
     }
 
     /// Takes an order: what Mario starts doing, in words, or why he cannot. Whatever he was

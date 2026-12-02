@@ -4,7 +4,7 @@
 use crate::health::{self, Health};
 use crate::movement::{MovementReport, Verdict};
 use b3313_protocol::metrics::{LinkReport, Timings};
-use b3313_protocol::{HitKind, Message, Name, PlayerId, Role, game};
+use b3313_protocol::{HitKind, Message, Name, PlayerId, Role, Rule, Rules, game};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -87,6 +87,8 @@ pub struct Status {
     pub traffic: (f64, f64),
     pub has_password: bool,
     pub banned: usize,
+    /// What the session allows now.
+    pub rules: Rules,
 }
 
 /// Something worth logging that the session did.
@@ -175,6 +177,14 @@ pub enum Event {
     /// their game was not started with it as it now is.
     SaveNotPlayed {
         address: SocketAddr,
+    },
+    /// A rule of the session was allowed or turned off: by the host in the chat, or by the
+    /// server's owner, who is nobody's number. Of the whole server's, it is what every
+    /// session begun from now on starts with.
+    RulesChanged {
+        rule: Rule,
+        allowed: bool,
+        by: Option<PlayerId>,
     },
 }
 
@@ -306,6 +316,26 @@ impl fmt::Display for Event {
             }
             Self::Chat { name, text, .. } => write!(f, "<{name}> {}", text.as_str()),
             Self::Ended => write!(f, "The session was ended"),
+            Self::ProgressKept(_)
+            | Self::ProgressNotKept(_)
+            | Self::ProgressReset
+            | Self::RulesChanged { .. } => self.fmt_kept(f),
+        }
+    }
+}
+
+impl Event {
+    /// Whether this is one of the reports made every few seconds, of links, movement and the
+    /// server's ticks, which a log leaves out unless asked for them.
+    #[must_use]
+    pub const fn is_routine(&self) -> bool {
+        matches!(self, Self::Link(..) | Self::Movement(..) | Self::Ticks(_))
+    }
+
+    /// Writes the line for what a session keeps beyond its players, its progress and its
+    /// rules; a part of `Display`, which is long enough without these.
+    fn fmt_kept(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
             Self::ProgressKept(count) => write!(
                 f,
                 "The session begins with {count} progress kept from before (stars, keys, \
@@ -320,16 +350,16 @@ impl fmt::Display for Event {
                 "The session's shared progress was emptied; nothing was taken from any \
                  player's own save"
             ),
+            Self::RulesChanged { rule, allowed, by } => {
+                let who = by.map_or_else(
+                    || "The server's owner".to_owned(),
+                    |player| format!("Player {}", player.get()),
+                );
+                let what = if *allowed { "allowed" } else { "turned off" };
+                write!(f, "{who} {what} {}", rule.word())
+            }
+            _ => Ok(()),
         }
-    }
-}
-
-impl Event {
-    /// Whether this is one of the reports made every few seconds, of links, movement and the
-    /// server's ticks, which a log leaves out unless asked for them.
-    #[must_use]
-    pub const fn is_routine(&self) -> bool {
-        matches!(self, Self::Link(..) | Self::Movement(..) | Self::Ticks(_))
     }
 
     /// Writes the line for something a player asked or reported that the session refused; a
@@ -438,7 +468,8 @@ impl fmt::Display for Status {
             1 => "1 IP address is banned".to_owned(),
             count => format!("{count} IP addresses are banned"),
         };
-        write!(f, "\n{password}; {banned}")
+        write!(f, "\n{password}; {banned}")?;
+        write!(f, "\n{}", crate::rules::listing(self.rules))
     }
 }
 
@@ -612,9 +643,14 @@ mod tests {
             traffic: (1500.0, 800.0),
             has_password: false,
             banned: 1,
+            rules: b3313_protocol::Rules::ALLOWED.with(b3313_protocol::Rule::Warps, false),
         };
         let text = status.to_string();
         assert!(text.contains("16 of 16 (watch) players"), "{text}");
+        assert!(
+            text.contains("Warps are turned off; bots are allowed"),
+            "{text}"
+        );
         assert!(text.contains("1.5 kB/s out, 800 B/s in"), "{text}");
         assert!(text.contains("anyone who has the address") && text.contains("1 IP address is"));
         status.players = 3;

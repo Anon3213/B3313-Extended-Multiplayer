@@ -3,14 +3,15 @@
 
 use crate::SERVER_NAME;
 use crate::commands::{self, AtConsole};
-use b3313_protocol::{MAX_MESSAGE_LENGTH, Message, PlayerId, game};
+use b3313_protocol::{MAX_MESSAGE_LENGTH, Message, PlayerId, Rule, game};
 use std::net::IpAddr;
 
 /// What the console's `help` prints.
 pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
                         | unban <IP address> | bans | mod <player> | unmod <player> | \
-                        host <player> | say <message> | reset | invite | restart | end. A \
-                        player is their number from list, or their name. The server has a \
+                        host <player> | allow <rule> | forbid <rule> | say <message> | reset | \
+                        invite | restart | end. A player is their number from list, or their \
+                        name; a rule is warps or bots, which status shows. The server has a \
                         session for each version of the game: begin a command with a \
                         version's word (a2ae, v102h3, v102h3ua, or other for a version this \
                         server does not know) to mean that session alone, as `a2ae kick 3` \
@@ -46,6 +47,11 @@ pub enum Command {
     Unmod(PlayerId),
     /// Make a player the host; whoever was is an ordinary player again.
     Host(PlayerId),
+    /// Let the players of a session do what the rule covers again; of every session with
+    /// none named, and of those begun later, until the server stops.
+    Allow(Rule),
+    /// Turn what the rule covers off, as `Allow` turns it on.
+    Forbid(Rule),
     /// Say something to everyone in the chat, as the server.
     Say(Message),
     /// Empty the progress a session's players share, in its kept save too, and end the
@@ -134,6 +140,10 @@ impl Command {
             [word, rest @ ..] => match (commands::at_console(word), rest) {
                 (Some(AtConsole::Alone(command)), []) => Ok(command()),
                 (Some(AtConsole::Player(command)), [number]) => Ok(command(player(number)?)),
+                (Some(AtConsole::Rule(command)), [] | [_]) => {
+                    let named = rest.first().copied().unwrap_or_default();
+                    commands::rule_named(word, named).map(command)
+                }
                 _ => Err(HELP.to_owned()),
             },
             [] => Err(HELP.to_owned()),

@@ -124,6 +124,13 @@ impl BotGame {
                     self.has_bot = false;
                     self.status = Status::Ended(why);
                 }
+                // Nor while the session has bots turned off, which its host may keep so.
+                BotNotice::TurnedOff => {
+                    self.stop();
+                    self.has_bot = false;
+                    let why = BotNotice::TurnedOff.describe();
+                    self.status = Status::Ended(why.trim_end_matches('.').to_owned());
+                }
                 BotNotice::Connected => {
                     self.has_bot = true;
                     // A bot that takes the controller ends the following; one that only
@@ -476,6 +483,35 @@ mod tests {
         assert_eq!(game.status, Status::Ended(why));
         // Nothing more comes from a session left, to say it plays again.
         assert!(!game.poll());
+    }
+
+    /// A bot game is for its bot: in a session that turns bots off, it leaves, and says why.
+    #[test]
+    fn a_bot_game_leaves_a_session_that_turns_bots_off() {
+        use super::{BotGame, Status};
+        use crate::assist::BotNotice;
+        use crate::join::{Bridge, Notice};
+        use crate::session::Event;
+        use std::sync::atomic::Ordering;
+        let (bridge, asked_to_leave) = Bridge::idle();
+        let mut game = BotGame {
+            name: "Bot 1".to_owned(),
+            address: None,
+            has_bot: true,
+            status: Status::Playing(3),
+            bridge: Some(bridge),
+            emulator: None,
+            follow: None,
+            following: None,
+        };
+        game.take(Notice::Event(Event::Bot(BotNotice::TurnedOff)));
+        assert!(
+            asked_to_leave.load(Ordering::SeqCst),
+            "it would play for no bot"
+        );
+        assert!(!game.has_bot);
+        let ended = matches!(&game.status, Status::Ended(why) if why.contains("turned off"));
+        assert!(ended, "{:?}", game.status);
     }
 
     #[test]

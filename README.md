@@ -110,7 +110,9 @@ page also covers passwords, your server's key, and running a server without the 
   the way to them. A player in another area of the level is a dot at the door, pipe or warp
   that leads straight there, if one does. With more than ten colors among the others, the
   rest are gray. Press **M** to hide or show it, or type `/map`; `/track <player>` marks one
-  player out on it.
+  player out on it. Type `/ping` to mark where you are for everyone in your level: their
+  minimaps show a ring growing from that place, in your color, for five seconds, and their
+  chat says you pinged.
 - **Change Mario's colors:** pick a swatch on the **Play** page, or type `/color` in the chat
   to list the colors and `/color green` to wear one.
 - **Chat:** press **T** in the game, type a line, and press **Enter** to send it. Press **/**
@@ -214,7 +216,7 @@ and you switch between them by choosing another patch.
 |---|---|---|---|
 | **Player** | Everyone who joins | — | Play and chat |
 | **Moderator** | A player the host appoints | Blue shield | Kick and ban ordinary players |
-| **Host** | The one player in charge of the session | Gold crown | Appoint moderators, remove anyone, pass on the host role, end the session |
+| **Host** | The one player in charge of the session | Gold crown | Appoint moderators, remove anyone, pass on the host role, turn warps and bots off or on, end the session |
 | **Server owner** | Whoever runs the server | `[Server]` in the chat | Everything, from outside the game |
 
 When you host from the panel and join your own server, you are both the server owner and the
@@ -230,11 +232,15 @@ Type these in the chat, in the game or on the **Play** page:
 | `/list` | Anyone | Lists who is in the session, with their numbers |
 | `/color [name]` | Anyone | Wears the colors you name, or lists them |
 | `/name [new name]` | Anyone | Changes your name, or shows the one you have |
+| `/ping` (or `/mark`) | Anyone | Marks where your Mario is on the minimap of everyone in your level, for five seconds, and tells them in the chat. Once every five seconds |
+| `/rules` | Anyone | Says whether warps and bots are allowed in this session |
 | `/kick <player>` | Host, moderators | Removes a player from the session |
 | `/ban <player>` | Host, moderators | Removes a player and keeps them out |
 | `/mod <player>` | Host | Makes a player a moderator |
 | `/unmod <player>` | Host | Makes a moderator an ordinary player again |
 | `/host <player>` | Host | Hands the host role to another player |
+| `/forbid warps`, `/allow warps` | Host | Turns off, or allows again, `/warp`, `/goto`, `/follow` and a bot's warps, for everyone in the session |
+| `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
 A `<player>` can be a name or a number from `/list`.
@@ -251,8 +257,16 @@ These six are carried out by your own game, and only change your own game:
 | `/track <player>` | Marks a player out on the minimap, by name or a number from `/list`: ringed, or an arrow at the map's edge pointing the way to them, and the chat says which level and area they are in whenever that changes. `/track` alone, or the same player again, stops it |
 
 Level and area numbers are the ones the player list shows, as "9-2". A number that is no level
-to play in, as 1, the title screen, or one that stops the game, is refused. Any player can use these in their own game; the host
-cannot turn them off.
+to play in, as 1, the title screen, or one that stops the game, is refused. Any player can use these in their own game, unless
+the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops. `/stop`, `/map`
+and `/track` always work.
+
+The server owner chooses whether a session allows warps and bots from the start (the settings
+`allow_warps` and `allow_bots`, on the panel's **Settings** page), and the host can change it
+during the session. Each player is told in the chat when they change, and as they join if
+either is turned off. Each player's own copy of this program obeys them: a program changed to
+ignore them could, so they keep honest players to an agreement, as the rules of any game do,
+and are no lock.
 
 ## Bots
 
@@ -268,7 +282,9 @@ game's warps. Everything for bots is on the panel's **Bots** page:
   them or leave.
 
 When a bot connects to a game, that game's player says so in the chat by itself, "A bot is
-playing my game now.", so that everyone in the session knows.
+playing my game now.", so that everyone in the session knows. A session can have bots turned
+off, by its server's settings or its host (`/forbid bots`): no bot can then connect, one
+playing is let go and told why, and bot games are not started, or leave.
 
 A language model such as Claude can be the bot with no program written: `b3313-bridge mcp`,
 beside the panel, is an MCP server that gives it the game as tools, to look around, see the
