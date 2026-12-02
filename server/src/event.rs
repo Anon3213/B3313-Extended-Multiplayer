@@ -173,7 +173,9 @@ pub enum Event {
     ProgressReset,
     /// Someone at `address` was not let in: the session's save is the server's own, and
     /// their game was not started with it as it now is.
-    SaveNotPlayed { address: SocketAddr },
+    SaveNotPlayed {
+        address: SocketAddr,
+    },
 }
 
 /// Something a server reports, and which of its sessions it is about.

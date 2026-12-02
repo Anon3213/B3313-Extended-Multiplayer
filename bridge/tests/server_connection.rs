@@ -720,8 +720,7 @@ fn only_a_game_started_with_the_servers_save_plays_where_the_save_is_the_servers
 }
 
 #[test]
-fn a_game_started_with_a_servers_save_is_kept_out_where_players_play_their_own() -> io::Result<()>
-{
+fn a_game_started_with_a_servers_save_is_kept_out_where_players_play_their_own() -> io::Result<()> {
     // What it got would never reach its player's save.
     with_server(|server| {
         let lost = join_saying(server, 2, Claim::ServerSave(7));

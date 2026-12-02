@@ -11,9 +11,7 @@ use crate::limits::{Limits, holder_of};
 use b3313_protocol::secure::{
     Binding, Channel, Key, Responder, Salt, SecureError, ServerKey, derive_key,
 };
-use b3313_protocol::{
-    Claim, DecodeError, Packet, RejectReason, Standing, Terms, is_unsealed_kind,
-};
+use b3313_protocol::{Claim, DecodeError, Packet, RejectReason, Standing, Terms, is_unsealed_kind};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::net::{IpAddr, SocketAddr};
@@ -649,8 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn where_players_play_their_own_saves_a_game_started_with_a_servers_is_refused() -> TestResult
-    {
+    fn where_players_play_their_own_saves_a_game_started_with_a_servers_is_refused() -> TestResult {
         let now = Instant::now();
         let mut gate = Gate::new(&Config::default(), now)?;
         // Where players play their own saves a game that says so joins; but not a game started

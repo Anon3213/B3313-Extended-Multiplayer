@@ -131,7 +131,15 @@ mod tests {
     #[test]
     fn what_is_not_known_is_taken_for_the_players_own_save() {
         // Nothing, a kind a newer program may say, and a server's save cut short or run over.
-        for unknown in [&[][..], &[9], &[3], &[3, 0, 0, 0], &[3; 12], &[1, 1], &[2, 0]] {
+        for unknown in [
+            &[][..],
+            &[9],
+            &[3],
+            &[3, 0, 0, 0],
+            &[3; 12],
+            &[1, 1],
+            &[2, 0],
+        ] {
             assert_eq!(Claim::decode(unknown), Claim::OwnSave, "{unknown:?}");
         }
     }
