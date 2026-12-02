@@ -337,6 +337,13 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         &self.ram
     }
 
+    /// Reaches the game through the RAM at `base` from now on, where the emulator keeps it
+    /// after loading it again (`crate::ram::find_moved`). The addresses inside it are the
+    /// same fixed ones.
+    pub const fn move_to(&mut self, base: usize) {
+        self.ram.move_to(base);
+    }
+
     /// Reports whether a multiplayer build of the expected version is running; it marks itself at boot.
     ///
     /// Without this check, a ROM built without multiplayer would get writes into RAM it may use.
@@ -1177,7 +1184,12 @@ pub(crate) mod testing {
     }
 
     pub fn make_ready(process: &FakeProcess) -> io::Result<()> {
-        let ram = N64Ram::new(process, 0);
+        make_ready_at(process, 0)
+    }
+
+    /// Marks the game whose RAM begins at `base` in `process` as one with this mailbox.
+    pub fn make_ready_at(process: &FakeProcess, base: usize) -> io::Result<()> {
+        let ram = N64Ram::new(process, base);
         ram.write(layout::MAILBOX_ADDR, &MAGIC.to_be_bytes())?;
         let version = layout::MAILBOX_ADDR + layout::MAILBOX_VERSION_OFFSET;
         ram.write(version, &VERSION.to_be_bytes())
