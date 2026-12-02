@@ -11,6 +11,7 @@ pub mod game;
 pub mod invite;
 pub mod joining;
 pub mod metrics;
+pub mod mode;
 pub mod objects;
 pub mod ping;
 pub mod progress;
@@ -23,6 +24,7 @@ pub use chat::{
     Message, Name, Outfit, Role, RosterEntry,
 };
 pub use joining::{Claim, Standing, Terms};
+pub use mode::{HideAndSeek, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet};
 pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
 pub use rules::{Rule, Rules};
@@ -107,7 +109,7 @@ pub fn is_oversized_datagram(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(MESSAGE_TOO_LONG)
 }
 
-// Each kind of packet's byte. A new message takes an unused number (35 and on, or 21), a
+// Each kind of packet's byte. A new message takes an unused number (36 and on, or 21), a
 // `Packet` variant, an arm in `encode` (or the group it
 // belongs to) and in `decode`, and a place in the tests' `every_packet`; a message a player's
 // bridge sends travels sealed, so `is_unsealed_kind` stays as it is. It changes what goes over
@@ -145,6 +147,7 @@ const KIND_WEAR: u8 = 31;
 const KIND_TERMS: u8 = 32;
 const KIND_RULES: u8 = 33;
 const KIND_PINGED: u8 = 34;
+const KIND_MODE: u8 = 35;
 /// In an `Introduce`, the outfit number that stands for none chosen.
 const NO_OUTFIT: u8 = u8::MAX;
 /// In a `Said` line, the player number that stands for the server itself.
@@ -606,6 +609,10 @@ pub enum Packet {
     /// A player in the receiver's level marked their place (`/ping`), where the server last had
     /// them. Sent in a few packets running, each with the same id.
     Pinged(Ping),
+    /// The game played within the session, whole, or that none is: sent as a player joins,
+    /// whenever it changes, and again now and then, as the rules are. The receiver's bridge
+    /// obeys it.
+    Mode(Option<Mode>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -703,6 +710,10 @@ impl Packet {
             Self::Acks(acks) => encode_acks(&mut out, acks),
             Self::Rules(rules) => out.extend_from_slice(&[KIND_RULES, rules.bits()]),
             Self::Pinged(ping) => encode_ping(&mut out, ping),
+            Self::Mode(mode) => {
+                out.push(KIND_MODE);
+                mode::encode(&mut out, mode.as_ref());
+            }
         }
         out
     }
@@ -888,6 +899,7 @@ impl Packet {
             KIND_ACKS => Self::Acks(reader.acks()?),
             KIND_RULES => Self::Rules(reader.rules()?),
             KIND_PINGED => Self::Pinged(reader.ping()?),
+            KIND_MODE => Self::Mode(reader.mode()?),
             _ => return Err(DecodeError::Malformed),
         };
         if reader.0.is_empty() {
@@ -1196,6 +1208,23 @@ impl Reader<'_> {
         Rules::from_bits(self.byte()?).ok_or(DecodeError::Malformed)
     }
 
+    /// Reads what is played in the session: a mode's code and what that mode has, or that
+    /// nothing is. A mode not known, or what is no game of it, is malformed.
+    fn mode(&mut self) -> Result<Option<Mode>, DecodeError> {
+        match self.byte()? {
+            mode::NO_MODE => Ok(None),
+            mode::HIDE_AND_SEEK => {
+                let phase = self.byte()?;
+                let seconds_left = u16::from_be_bytes(self.array()?);
+                let seekers = u16::from_be_bytes(self.array()?);
+                let hiders = u16::from_be_bytes(self.array()?);
+                let game = mode::hide_and_seek(phase, seconds_left, seekers, hiders);
+                Ok(Some(Mode::HideAndSeek(game.ok_or(DecodeError::Malformed)?)))
+            }
+            _ => Err(DecodeError::Malformed),
+        }
+    }
+
     /// Reads a ping, whose place must be one.
     fn ping(&mut self) -> Result<Ping, DecodeError> {
         Ok(Ping {
@@ -1420,12 +1449,12 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Ack, ChatLine, Coin, DecodeError, Hit, HitKind, Hurt, Interaction, MAX_COIN_VALUE,
-        MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, Message, Name, OBJECT_STATE_SIZE, ObjectSet,
-        ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Ping,
-        PlayerId, PlayerState, PlayerUpdate, Position, Progress, RejectReason, RemoveReason, Role,
-        RosterEntry, Rule, Rules, Stream, Terms, WORLD_INPUTS_SIZE, Whereabouts, WorldInputs,
-        is_newer_id,
+        Ack, ChatLine, Coin, DecodeError, HideAndSeek, Hit, HitKind, Hurt, Interaction,
+        MAX_COIN_VALUE, MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, MAX_PHASE_SECONDS, Message, Mode,
+        Name, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE,
+        PROGRESS_SIZE, Packet, Phase, Ping, PlayerId, PlayerSet, PlayerState, PlayerUpdate,
+        Position, Progress, RejectReason, RemoveReason, Role, RosterEntry, Rule, Rules, Stream,
+        Terms, WORLD_INPUTS_SIZE, Whereabouts, WorldInputs, is_newer_id,
     };
 
     fn message(text: &str) -> Message {
@@ -1693,8 +1722,64 @@ mod tests {
                     .with(Rule::Bots, false),
             ),
             pinged(),
+            Packet::Mode(None),
+            hide_and_seek(Phase::Hiding, 30, 0b1, 0b1110),
+            hide_and_seek(Phase::Seeking, MAX_PHASE_SECONDS, 0x8001, 0x7FFE),
         ]);
         packets
+    }
+
+    /// A game of hide-and-seek as the wire carries it, its sides as bits by player number.
+    fn hide_and_seek(phase: Phase, seconds_left: u16, seekers: u16, hiders: u16) -> Packet {
+        let set = |bits: u16| {
+            (0..16)
+                .filter(|number| bits & (1 << number) != 0)
+                .map(id)
+                .collect::<PlayerSet>()
+        };
+        Packet::Mode(Some(Mode::HideAndSeek(HideAndSeek {
+            phase,
+            seconds_left,
+            seekers: set(seekers),
+            hiders: set(hiders),
+        })))
+    }
+
+    /// Only a game there is reads as one: no mode or phase not known, no more seconds than a
+    /// phase may have, nobody on both sides, and nothing cut short or added to.
+    #[test]
+    fn a_mode_reads_back_only_as_a_game_there_can_be() {
+        let good = hide_and_seek(Phase::Seeking, 90, 0b1, 0b110).encode();
+        let kind_at = super::HEADER_SIZE - 1;
+        let changed = |at: usize, bytes: &[u8]| {
+            let mut packet = good.clone();
+            if let Some(field) = packet.get_mut(at..at + bytes.len()) {
+                field.copy_from_slice(bytes);
+            }
+            Packet::decode(&packet)
+        };
+        // The mode's code, the phase, the seconds left, and the seekers, in turn.
+        let (mode_at, phase_at) = (kind_at + 1, kind_at + 2);
+        let (seconds_at, seekers_at) = (kind_at + 3, kind_at + 5);
+        assert_eq!(changed(mode_at, &[2]), Err(DecodeError::Malformed));
+        assert_eq!(changed(phase_at, &[0]), Err(DecodeError::Malformed));
+        assert_eq!(changed(phase_at, &[3]), Err(DecodeError::Malformed));
+        let too_long = (MAX_PHASE_SECONDS + 1).to_be_bytes();
+        assert_eq!(changed(seconds_at, &too_long), Err(DecodeError::Malformed));
+        // Player 1 a seeker and a hider at once.
+        assert_eq!(changed(seekers_at, &[0, 0b11]), Err(DecodeError::Malformed));
+        for length in 5..good.len() {
+            let cut = good.get(..length).unwrap_or_default();
+            assert!(Packet::decode(cut).is_err(), "length {length}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert_eq!(Packet::decode(&longer), Err(DecodeError::Malformed));
+        // No game is the code alone.
+        let mut none = Packet::Mode(None).encode();
+        assert_eq!(Packet::decode(&none), Ok(Packet::Mode(None)));
+        none.push(1);
+        assert_eq!(Packet::decode(&none), Err(DecodeError::Malformed));
     }
 
     fn pinged() -> Packet {
