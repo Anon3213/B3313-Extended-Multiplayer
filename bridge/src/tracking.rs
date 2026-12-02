@@ -89,8 +89,14 @@ impl Tracking {
         self.tracked.as_ref().map(|tracked| tracked.player)
     }
 
-    /// Carries out a `/track`: what to tell the player.
-    pub(crate) fn ask(&mut self, asked: &Track, roster: &[RosterEntry], me: PlayerId) -> String {
+    /// Carries out a `/track`: what to tell the player. Nobody `hidden` says the game being
+    /// played hides from them is tracked.
+    pub(crate) fn ask(
+        &mut self,
+        asked: &Track,
+        roster: &[RosterEntry],
+        (me, hidden): (PlayerId, &dyn Fn(PlayerId) -> bool),
+    ) -> String {
         let found = match asked {
             Track::Alone => None,
             Track::Player(wanted) => match find(roster, wanted) {
@@ -101,6 +107,9 @@ impl Tracking {
         if let Some(found) = found {
             if found.player == me {
                 return "That is you: the white arrow in the middle of the minimap.".to_owned();
+            }
+            if hidden(found.player) {
+                return format!("{} hides from you: the minimap cannot track them.", found.name.as_str());
             }
             if self.player() != Some(found.player) {
                 let name = found.name.as_str().to_owned();
@@ -138,6 +147,16 @@ impl Tracking {
         Some(format!(
             "Nobody here is called {} now: the minimap no longer tracks them.",
             gone.name
+        ))
+    }
+
+    /// Stops tracking a player `hidden` says the game being played now hides, as one who hides
+    /// from a seeker; what to tell the player if it did.
+    pub(crate) fn let_go_hidden(&mut self, hidden: &dyn Fn(PlayerId) -> bool) -> Option<String> {
+        let tracked = self.tracked.take_if(|tracked| hidden(tracked.player))?;
+        Some(format!(
+            "{} hides from you now: the minimap no longer tracks them.",
+            tracked.name
         ))
     }
 
@@ -191,6 +210,30 @@ mod tests {
         Track::Player(player.to_owned())
     }
 
+    /// Whom no game hides.
+    fn nobody(_: PlayerId) -> bool {
+        false
+    }
+
+    /// A seeker tracks no hider: not when asked, and not one tracked before the game began.
+    #[test]
+    fn a_player_the_game_hides_is_not_tracked_and_one_tracked_is_let_go() {
+        let me = id(0);
+        let roster = roster();
+        let mut tracking = Tracking::default();
+        tracking.ask(&named("Wario"), &roster, (me, &nobody));
+        assert_eq!(tracking.let_go_hidden(&nobody), None);
+        let hides_wario = |player: PlayerId| player == id(3);
+        let said = tracking.let_go_hidden(&hides_wario);
+        assert!(said.is_some_and(|said| said.contains("Wario hides from you now")));
+        assert_eq!(tracking.player(), None);
+        let said = tracking.ask(&named("wario"), &roster, (me, &hides_wario));
+        assert!(said.contains("cannot track"), "{said}");
+        assert_eq!(tracking.player(), None);
+        tracking.ask(&named("Luigi"), &roster, (me, &hides_wario));
+        assert_eq!(tracking.player(), Some(id(1)), "a seeker tracks another");
+    }
+
     fn id(number: u8) -> PlayerId {
         PlayerId::new(number).unwrap_or_else(|| unreachable!("{number} is a player's number"))
     }
@@ -239,20 +282,20 @@ mod tests {
         let roster = roster();
         let mut tracking = Tracking::default();
         // By number, as /list shows it.
-        let said = tracking.ask(&named("3"), &roster, me);
+        let said = tracking.ask(&named("3"), &roster, (me, &nobody));
         assert_eq!(tracking.player(), Some(id(3)), "{said}");
         // By name, whatever the case: another player takes the place of the first.
-        tracking.ask(&named("luigi"), &roster, me);
+        tracking.ask(&named("luigi"), &roster, (me, &nobody));
         assert_eq!(tracking.player(), Some(id(1)));
         // The same again, by either, stops it, and says so.
-        let said = tracking.ask(&named("1"), &roster, me);
+        let said = tracking.ask(&named("1"), &roster, (me, &nobody));
         assert_eq!(tracking.player(), None);
         assert!(said.contains("no longer tracks Luigi"), "{said}");
         // By the start of a name only one has.
-        tracking.ask(&named("wa"), &roster, me);
+        tracking.ask(&named("wa"), &roster, (me, &nobody));
         assert_eq!(tracking.player(), Some(id(3)));
         // Alone, it stops.
-        let said = tracking.ask(&Track::Alone, &roster, me);
+        let said = tracking.ask(&Track::Alone, &roster, (me, &nobody));
         assert_eq!(tracking.player(), None);
         assert!(said.contains("Wario"), "{said}");
     }
@@ -262,28 +305,28 @@ mod tests {
         let me = id(0);
         let roster = roster();
         let mut tracking = Tracking::default();
-        tracking.ask(&named("Wario"), &roster, me);
+        tracking.ask(&named("Wario"), &roster, (me, &nobody));
         for (wanted, why) in [
             ("Peach", "Nobody here is called Peach"),
             ("9", "There is no player 9"),
             ("lu", "could be Luigi or Luigi Jr"),
             ("Mario", "That is you"),
         ] {
-            let said = tracking.ask(&named(wanted), &roster, me);
+            let said = tracking.ask(&named(wanted), &roster, (me, &nobody));
             assert!(said.contains(why), "{wanted}: {said}");
             // The tracked player is as they were.
             assert_eq!(tracking.player(), Some(id(3)), "{wanted}");
         }
-        let said = tracking.ask(&Track::Alone, &Vec::new(), me);
+        let said = tracking.ask(&Track::Alone, &Vec::new(), (me, &nobody));
         assert!(said.contains("no longer tracks Wario"), "{said}");
-        let said = tracking.ask(&Track::Alone, &roster, me);
+        let said = tracking.ask(&Track::Alone, &roster, (me, &nobody));
         assert!(said.starts_with("Usage"), "{said}");
     }
 
     #[test]
     fn tracking_follows_the_player_to_another_number_and_stops_when_they_leave() {
         let mut tracking = Tracking::default();
-        tracking.ask(&named("Luigi"), &roster(), id(0));
+        tracking.ask(&named("Luigi"), &roster(), (id(0), &nobody));
         // Joined again after a restart, as 5.
         let again = [entry(0, "Mario"), entry(5, "Luigi")];
         assert_eq!(tracking.follow_roster(&again), None);
@@ -299,7 +342,7 @@ mod tests {
     fn the_player_is_told_where_the_tracked_player_is_as_either_changes_area() {
         let mut tracking = Tracking::default();
         assert_eq!(tracking.tell_place(&[], (9, 1)), None, "nobody tracked");
-        tracking.ask(&named("Luigi"), &roster(), id(0));
+        tracking.ask(&named("Luigi"), &roster(), (id(0), &nobody));
         // Not in a level as tracking begins: said once, and not again as they come and go.
         let said = tracking.tell_place(&[], (9, 1));
         assert!(said.is_some_and(|said| said.contains("no level")));

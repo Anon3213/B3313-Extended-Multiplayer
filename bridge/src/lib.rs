@@ -14,6 +14,8 @@ pub mod client;
 pub mod emulator;
 pub mod files;
 pub mod game;
+#[cfg(any(windows, target_os = "linux"))]
+mod game_mode;
 pub mod game_setup;
 pub mod host;
 pub mod interpolation;

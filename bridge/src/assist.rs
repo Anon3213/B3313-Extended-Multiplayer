@@ -104,7 +104,19 @@ pub(crate) struct Assist {
     shooting: Option<Shooting>,
     /// When the others in the session were last told that a bot plays this game.
     announced: Option<Instant>,
+    /// Whether the game being played holds the controller still, as a seeker's while the
+    /// hiders hide.
+    held_still: bool,
 }
+
+/// What the player or a bot is told of what would move Mario while the game being played holds
+/// the controller still.
+const HELD_STILL: &str = "You seek: your controller is held still until the hiders have hidden.";
+/// How many of the game's frames each hold of the controller still lasts, and how few may be
+/// left of it before it is given again: two seconds at the game's thirty a second, so that one
+/// a bridge stopped giving lets go soon, given again long before it runs out.
+const STILL_FRAMES: u16 = 60;
+const STILL_RENEW_BELOW: u16 = 30;
 
 /// A picture a bot asked for with names kept back. The game draws each player's name over
 /// them, where no picture can be blanked as the chat's fixed rows are: so the game is told
@@ -187,6 +199,7 @@ impl Assist {
         let now = Instant::now();
         let rules = people.rules();
         self.obey_bots_rule(rules.allows(Rule::Bots), notices);
+        self.hold_still(mailbox, people, connection.player(), now)?;
         let (asked, bot_left) = match &mut self.bots {
             Some(bots) => bots.poll(now),
             None => (Vec::new(), false),
@@ -286,6 +299,49 @@ impl Assist {
         self.report(people, &reports);
         if self.tell(&seen, heard, people.name_of(me), ticking(mailbox)?) {
             self.bot_gone(&seen, mailbox, people, notices)?;
+        }
+        Ok(())
+    }
+
+    /// Holds the controller still while the game being played says to, as a seeker's while
+    /// the hiders hide, and lets go once it no longer does. What Mario was sent to do ends as
+    /// the hold begins, and a bot's press with it.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be read or written.
+    fn hold_still<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        people: &mut People,
+        me: PlayerId,
+        now: Instant,
+    ) -> io::Result<()> {
+        let still = people.game().holds_still(me, now);
+        if !(still || self.held_still) || !mailbox.is_ready()? {
+            return Ok(());
+        }
+        if !still {
+            self.held_still = false;
+            return mailbox.hold_pad(&HeldPad::default());
+        }
+        if !std::mem::replace(&mut self.held_still, true) {
+            let mut moves = GameMoves { mailbox };
+            if self.travel.doing().is_some() {
+                let reports = self.travel.halt(HELD_STILL, &mut moves)?;
+                self.report(people, &reports);
+            }
+            match &mut self.bots {
+                Some(bots) => end_press(&mut self.pressing, bots, false),
+                None => self.pressing = None,
+            }
+            self.bot_holds = false;
+        }
+        if mailbox.pad_frames_left()? < STILL_RENEW_BELOW {
+            let held = HeldPad {
+                frames: STILL_FRAMES,
+                ..HeldPad::default()
+            };
+            mailbox.hold_pad(&held)?;
         }
         Ok(())
     }
@@ -500,7 +556,14 @@ impl Assist {
         // Walking, the controller and healing play the game, as a bot may while bots are
         // allowed; whatever moves Mario as no player could is a warp.
         let warps_allowed = people.rules().allows(Rule::Warps);
+        let held = self.held_still;
         match request {
+            Request::Travel(order) if held && order != Order::Stop => {
+                bots.refuse(ticket, HELD_STILL);
+            }
+            Request::Pad(_) | Request::Press(_) | Request::Teleport(_) if held => {
+                bots.refuse(ticket, HELD_STILL);
+            }
             Request::Travel(order) if order.warps() && !warps_allowed => {
                 bots.refuse(ticket, travel::WARPS_TURNED_OFF);
             }
@@ -784,7 +847,9 @@ fn exit_place<M: ProcessMemory>(
         .map(|position| (position, None)))
 }
 
-/// The other players in a level, by the names the roster gives them.
+/// The other players in a level, by the names the roster gives them: whom the minimap marks,
+/// `/goto`, `/follow` and `/track` find, and a bot is told of. None the game being played
+/// hides from this player, as a hider from a seeker (`game_mode`).
 pub(crate) fn named(
     people: &People,
     me: PlayerId,
@@ -792,7 +857,7 @@ pub(crate) fn named(
 ) -> Vec<Other> {
     states
         .iter()
-        .filter(|(player, _)| *player != me)
+        .filter(|(player, _)| *player != me && !people.game().hides(me, *player))
         .filter_map(|(player, state)| {
             let whereabouts = Whereabouts::of(state);
             // Somewhere a warp may go, as `/warp` checks: another's word is all that says where
@@ -824,15 +889,15 @@ mod tests {
     use crate::interpolation::Interpolator;
     use crate::json::{self, Value};
     use crate::layout::len;
-    use crate::mailbox::Mailbox;
     use crate::mailbox::testing::{game, make_ready, raw};
+    use crate::mailbox::{HeldPad, Mailbox};
     use crate::people::People;
     use crate::ram::N64Ram;
     use crate::ram::testing::FakeProcess;
     use crate::session::Input;
     use crate::session::testing::options;
     use crate::travel::Origin;
-    use b3313_protocol::{ChatLine, Message, PlayerId, Rule, Rules};
+    use b3313_protocol::{ChatLine, HideAndSeek, Message, Mode, Phase, PlayerId, Rule, Rules};
     use b3313_server::{Config, StopOnDrop, serve};
     use std::io::{self, BufRead as _, BufReader, Write as _};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
@@ -860,6 +925,83 @@ mod tests {
         // Level 2 is the file select, and there is no level 300: a warp to either stops the
         // game of whoever goes after them.
         assert_eq!(places, [(9, 1)]);
+        Ok(())
+    }
+
+    /// Has `people` told the game of hide-and-seek in `phase`, `seconds_left` of it left, with
+    /// players 0 and 2 seeking and 1 hiding.
+    fn told_hide_and_seek(people: &mut People, me: PlayerId, (phase, seconds_left): (Phase, u16)) {
+        let id = |number| PlayerId::new(number).unwrap_or_else(|| unreachable!("a number"));
+        let mode = Mode::HideAndSeek(HideAndSeek {
+            phase,
+            seconds_left,
+            seekers: [id(0), id(2)].into_iter().collect(),
+            hiders: [id(1)].into_iter().collect(),
+        });
+        let mut received = Received {
+            mode: Some(Some(mode)),
+            ..Received::default()
+        };
+        people.receive(me, &mut received, &mut |_| {});
+    }
+
+    /// Who is marked on the minimap, and found by `/goto`, `/follow` and a bot: a seeker has
+    /// no hider among them, and a hider has everyone.
+    #[test]
+    fn a_seeker_is_given_no_hider_to_mark_go_to_or_tell_a_bot_of() -> io::Result<()> {
+        let id = |n| PlayerId::new(n).ok_or_else(|| io::Error::other("no such player"));
+        let in_level = |x: f32| {
+            let mut state = [0; b3313_protocol::PLAYER_STATE_SIZE];
+            state[..4].copy_from_slice(&[1, 1, 0, 9]);
+            state[4..8].copy_from_slice(&x.to_be_bytes());
+            state
+        };
+        let states = [
+            (id(0)?, in_level(0.0)),
+            (id(1)?, in_level(100.0)),
+            (id(2)?, in_level(200.0)),
+        ];
+        let seen_by = |me: PlayerId| -> Vec<PlayerId> {
+            let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+            told_hide_and_seek(&mut people, me, (Phase::Seeking, 60));
+            let others = super::named(&people, me, &states);
+            others.iter().map(|other| other.player).collect()
+        };
+        assert_eq!(seen_by(id(0)?), [id(2)?], "Mario seeks: not Luigi");
+        assert_eq!(seen_by(id(1)?), [id(0)?, id(2)?], "Luigi hides, and sees both");
+        Ok(())
+    }
+
+    /// A seeker's controller is held still while the hiders hide, given again before it runs
+    /// out, and let go as seeking begins; a hider's never is.
+    #[test]
+    fn a_seekers_controller_is_held_still_while_the_hiders_hide() -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let id = |n| PlayerId::new(n).ok_or_else(|| io::Error::other("no such player"));
+        for (me, held) in [(id(0)?, true), (id(1)?, false)] {
+            let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+            let mut assist = Assist::default();
+            told_hide_and_seek(&mut people, me, (Phase::Hiding, 20));
+            assist.hold_still(&mailbox, &mut people, me, Instant::now())?;
+            let frames = mailbox.pad_frames_left()?;
+            assert_eq!(frames > 0, held, "player {}: {frames}", me.get());
+            // The game counts the hold down; given again before it runs out.
+            mailbox.hold_pad(&HeldPad {
+                frames: 10,
+                ..HeldPad::default()
+            })?;
+            assist.hold_still(&mailbox, &mut people, me, Instant::now())?;
+            let renewed = mailbox.pad_frames_left()? > 10;
+            assert_eq!(renewed, held, "player {}", me.get());
+            told_hide_and_seek(&mut people, me, (Phase::Seeking, 300));
+            assist.hold_still(&mailbox, &mut people, me, Instant::now())?;
+            if held {
+                assert_eq!(mailbox.pad_frames_left()?, 0, "let go");
+            }
+            mailbox.hold_pad(&HeldPad::default())?;
+        }
         Ok(())
     }
 

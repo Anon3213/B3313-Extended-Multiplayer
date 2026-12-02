@@ -179,9 +179,17 @@ impl Minimap {
     /// longer has; not while this player is not listed either, as while the link is lost and
     /// nobody is.
     fn track_as_asked(&mut self, people: &mut People, me: PlayerId) {
+        let game = people.game();
+        let hidden = |other| game.hides(me, other);
+        if let Some(words) = self.tracking.let_go_hidden(&hidden) {
+            people.say_here(&words);
+            self.drawn = None;
+        }
         for asked in people.take_tracks() {
             let before = self.tracking.player();
-            let mut words = self.tracking.ask(&asked, people.roster(), me);
+            let game = people.game();
+            let hidden = |other| game.hides(me, other);
+            let mut words = self.tracking.ask(&asked, people.roster(), (me, &hidden));
             let began = self
                 .tracking
                 .player()

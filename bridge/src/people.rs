@@ -8,6 +8,7 @@
 
 use crate::bots::Shown;
 use crate::client::{Connection, Received, slot_for};
+use crate::game_mode::GameMode;
 use crate::mailbox::{CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
 use crate::ram::ProcessMemory;
 use crate::session::{Event, Input, Options};
@@ -112,6 +113,9 @@ pub(crate) struct People {
     rules: Rules,
     /// The places others marked, as the server sent them since the session last asked.
     pings: Vec<Ping>,
+    /// The game the session plays, as the server last said; kept while the link is lost, as
+    /// the rules are.
+    game: GameMode,
 }
 
 /// How the player asked to show or hide the minimap.
@@ -266,12 +270,18 @@ impl People {
             tracks: Vec::new(),
             rules: Rules::ALLOWED,
             pings: Vec::new(),
+            game: GameMode::default(),
         }
     }
 
     /// What the session allows, as the server last said.
     pub(crate) const fn rules(&self) -> Rules {
         self.rules
+    }
+
+    /// The game the session plays, as the server last said.
+    pub(crate) const fn game(&self) -> &GameMode {
+        &self.game
     }
 
     /// The places others marked that the server sent since the last call, repeats and all.
@@ -297,8 +307,10 @@ impl People {
     /// Whether the roster lists a player other than `me` whose name `shown` leaves out, and
     /// the game may so be drawing a name a picture is not to have.
     pub(crate) fn has_names_beyond(&self, shown: &Shown, me: PlayerId) -> bool {
-        let mut others = self.roster.iter().filter(|entry| entry.player != me);
-        others.any(|entry| !shown.shows(entry.name.as_str()))
+        let others = self.roster.iter().filter(|entry| entry.player != me);
+        // A hider's name the game is not drawing at all.
+        let mut drawn = others.filter(|entry| !self.game.hides(me, entry.player));
+        drawn.any(|entry| !shown.shows(entry.name.as_str()))
     }
 
     /// Has the game told the names of the players `shown` has and the others' numbers, for a
@@ -627,10 +639,14 @@ impl People {
             .told_game
             .is_none_or(|told| now.saturating_duration_since(told) >= PEOPLE_REFRESH_INTERVAL);
         if is_due && let Some(mine) = self.roster.iter().find(|entry| entry.player == me) {
-            // A player whose name is kept from a picture has their number in the game.
+            // A player whose name is kept from a picture has their number in the game, and a
+            // hider in a seeker's game has nothing at all over their Mario.
             let shown = self.names_shown.as_ref();
             let numbers: Vec<Option<String>> = (self.roster.iter())
                 .map(|entry| {
+                    if self.game.hides(me, entry.player) {
+                        return Some(String::new());
+                    }
                     let hidden = shown.is_some_and(|shown| !shown.shows(entry.name.as_str()));
                     hidden.then(|| player_label(entry.player))
                 })
@@ -710,9 +726,12 @@ impl People {
                 }
             }
         }
-        // The roster is the only answer, so a lost request shows as one that is never worn.
+        // The roster is the only answer, so a lost request shows as one that is never worn;
+        // but while a game is played it may dress the player in another, so asked again
+        // only after.
         if let Some((outfit, asked)) = self.wanted
             && self.listed
+            && !self.game.is_playing()
             && now.saturating_duration_since(asked) >= INTRODUCTION_INTERVAL
         {
             connection.wear(outfit)?;
@@ -735,6 +754,13 @@ impl People {
             self.rules = rules;
             events(Event::Rules(rules));
         }
+        // Before the roster too, whose outfits the game may have chosen.
+        if let Some(mode) = received.mode.take() {
+            // Whose names the game draws may have changed with it.
+            if self.game.take(mode, Instant::now()) {
+                self.told_game = None;
+            }
+        }
         self.pings.append(&mut received.pings);
         // A session whose map is never drawn keeps none for long.
         let over = self.pings.len().saturating_sub(PINGS_KEPT);
@@ -746,8 +772,9 @@ impl People {
                 self.wanted = None;
             }
             // What they wear now is what they come back in, should they have to join again:
-            // under another number, the server would give them another.
-            if let Some(mine) = mine {
+            // under another number, the server would give them another. Not what a game has
+            // them wear, as a seeker's orange, which is not theirs to keep after it.
+            if let Some(mine) = mine.filter(|_| !self.game.is_playing()) {
                 self.outfit = Some(mine.outfit);
             }
             self.roster.clone_from(&roster);
@@ -804,6 +831,77 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    /// Mario seeks, Luigi hides and Peach seeks, as the server says.
+    fn hide_and_seek() -> b3313_protocol::Mode {
+        let id = |number| PlayerId::new(number).unwrap_or_else(|| unreachable!("a number"));
+        b3313_protocol::Mode::HideAndSeek(b3313_protocol::HideAndSeek {
+            phase: b3313_protocol::Phase::Seeking,
+            seconds_left: 60,
+            seekers: [id(0), id(2)].into_iter().collect(),
+            hiders: [id(1)].into_iter().collect(),
+        })
+    }
+
+    /// The names the game of player `me` draws over the others' Marios, by slot, as `People`
+    /// is told the roster and the game played, while a game is played and after.
+    fn names_drawn_by(me: u8) -> io::Result<(Vec<String>, Vec<String>, Option<Outfit>)> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let me = PlayerId::new(me).ok_or_else(|| io::Error::other("no such player"))?;
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let orange = Outfit::named("orange");
+        let entry = |number: u8, name: &str, outfit: Option<Outfit>| {
+            let player = PlayerId::new(number)?;
+            Some(RosterEntry {
+                player,
+                role: b3313_protocol::Role::Player,
+                outfit: outfit.unwrap_or(Outfit::of_player(player)),
+                name: b3313_protocol::Name::new(name)?,
+            })
+        };
+        let roster = [(0, "Mario", orange), (1, "Luigi", None), (2, "Peach", orange)];
+        let roster: Option<Vec<RosterEntry>> = (roster.iter())
+            .map(|&(number, name, outfit)| entry(number, name, outfit))
+            .collect();
+        let names = |process: &crate::ram::testing::FakeProcess| -> io::Result<Vec<String>> {
+            let first = layout::len::MAILBOX_PEOPLE_OFFSET + layout::len::PEOPLE_NAMES_OFFSET;
+            (0..2)
+                .map(|slot| text_at(process, first + slot * layout::len::NAME_BYTES))
+                .collect()
+        };
+        let mut received = crate::client::Received {
+            mode: Some(Some(hide_and_seek())),
+            roster: roster.clone(),
+            ..Default::default()
+        };
+        people.receive(me, &mut received, &mut |_| {});
+        people.show(&mailbox, me, Instant::now(), false)?;
+        let during = names(&process)?;
+        let worn = people.outfit;
+        let mut received = crate::client::Received {
+            mode: Some(None),
+            roster,
+            ..Default::default()
+        };
+        people.receive(me, &mut received, &mut |_| {});
+        people.show(&mailbox, me, Instant::now(), false)?;
+        Ok((during, names(&process)?, worn))
+    }
+
+    /// A seeker's game draws no name over a hider's Mario, and takes no outfit a game dresses
+    /// its player in for their own; a hider's game draws everyone's names.
+    #[test]
+    fn a_seekers_game_draws_no_hiders_name_and_a_hiders_draws_all() -> io::Result<()> {
+        let (during, after, worn) = names_drawn_by(0)?;
+        assert_eq!(during, ["", "Peach"], "Luigi hides from Mario");
+        assert_eq!(after, ["Luigi", "Peach"], "and is named again once it ends");
+        assert_eq!(worn, None, "Mario's orange is the game's, not his own");
+        let (during, _, _) = names_drawn_by(1)?;
+        assert_eq!(during, ["Mario", "Peach"], "a hider sees the seekers' names");
+        Ok(())
+    }
 
     /// The player's side of a session with no game: what `run` does with names and outfits,
     /// against a real server, until `done` says the roster and the state are as wanted.

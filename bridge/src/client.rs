@@ -12,7 +12,7 @@ use b3313_protocol::secure::{
 use b3313_protocol::{
     Ack, ChatLine, Claim, Coin, DecodeError, Hit, HitKind, Hurt, Inbox, Interaction,
     MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET,
-    MAX_INTERACTIONS_PER_PACKET, Message, Name, ObjectState, Outbox, Outfit, PROTOCOL_VERSION,
+    MAX_INTERACTIONS_PER_PACKET, Message, Mode, Name, ObjectState, Outbox, Outfit, PROTOCOL_VERSION,
     Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason,
     RosterEntry, Rules, Stream, Terms, Whereabouts, WorldInputs, game, is_oversized_datagram,
 };
@@ -195,6 +195,8 @@ pub struct Received {
     pub rules: Option<Rules>,
     /// Places other players marked, as the server sent them: each comes more than once.
     pub pings: Vec<Ping>,
+    /// The game the session plays, or that none is, if the server sent it.
+    pub mode: Option<Option<Mode>>,
 }
 
 #[derive(Debug)]
@@ -994,7 +996,8 @@ impl Connection {
             | Packet::Said(_)
             | Packet::Acks(_)
             | Packet::Rules(_)
-            | Packet::Pinged(_)),
+            | Packet::Pinged(_)
+            | Packet::Mode(_)),
         ) = Packet::decode(&inner)
         else {
             return;
@@ -1042,6 +1045,7 @@ impl Connection {
             Packet::Acks(acks) => self.acknowledged(&acks),
             Packet::Rules(rules) => received.rules = Some(rules),
             Packet::Pinged(ping) => received.pings.push(ping),
+            Packet::Mode(mode) => received.mode = Some(mode),
             Packet::ObjectUpdates {
                 level,
                 area,
