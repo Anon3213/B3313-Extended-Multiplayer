@@ -23,6 +23,9 @@ pub enum HitRejection {
     OutOfReach,
     /// The attacker hit this target less than `Config::min_hit_interval` ago.
     TooSoon,
+    /// The game being played lets no hit land between these two now, as between a seeker and
+    /// a hider while the hiders hide.
+    Game,
 }
 
 /// The server's ticks over one reporting period.
@@ -186,6 +189,9 @@ pub enum Event {
         allowed: bool,
         by: Option<PlayerId>,
     },
+    /// What a game being played said to everyone in the chat: that it began, who was found,
+    /// and how it ended.
+    Game(String),
 }
 
 /// Something a server reports, and which of its sessions it is about.
@@ -315,6 +321,7 @@ impl fmt::Display for Event {
                 write!(f, "Player {} is an ordinary player again", player.get())
             }
             Self::Chat { name, text, .. } => write!(f, "<{name}> {}", text.as_str()),
+            Self::Game(line) => write!(f, "Game: {line}"),
             Self::Ended => write!(f, "The session was ended"),
             Self::ProgressKept(_)
             | Self::ProgressNotKept(_)

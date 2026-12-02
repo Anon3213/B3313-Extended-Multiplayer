@@ -345,6 +345,8 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::Status(_)
         | Event::Bans(_)
         | Event::CommandFailed(_)
+        // A game's lines name players by name, as the chat does.
+        | Event::Game(_)
         // Whoever was refused for their game, or the save it plays, never became a player.
         | Event::WrongGame { .. }
         | Event::SaveNotPlayed { .. }
@@ -485,7 +487,8 @@ impl Dashboard {
             | Event::ProgressKept(_)
             | Event::ProgressNotKept(_)
             | Event::ProgressReset
-            | Event::RulesChanged { .. } => {}
+            | Event::RulesChanged { .. }
+            | Event::Game(_) => {}
         }
         let kind = Kind::of(event);
         // What led to a crash, but not the routine reports, which would push it out.

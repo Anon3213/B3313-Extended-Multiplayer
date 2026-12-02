@@ -3,7 +3,9 @@
 
 use crate::coins::{CoinAllowance, CollectedCoins};
 use crate::commands;
+use crate::hide_and_seek::{HideAndSeek, Start};
 use crate::limits::LogLimit;
+use crate::mode::{Present as InGame, Said, SessionMode};
 use crate::movement::{Movement, Verdict};
 use crate::objects::{self, Objects, Present, Report};
 use crate::people::{ChatCommand, Claimed, People, Spoken};
@@ -15,10 +17,11 @@ use b3313_protocol::metrics::{LinkMeter, LinkReport, REPORT_INTERVAL};
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
     Ack, Coin, Hit, Hurt, Inbox, Interaction, MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Message,
-    Name, Outbox, Outfit, PING_SHOWN, Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Position,
-    Progress, REJOIN_WINDOW, RejectReason, RemoveReason, Role, Rule, Rules, SESSION_SIZE, Stream,
-    Whereabouts, WorldInputs,
+    Name, Outbox, Outfit, PING_SHOWN, PLAYER_STATE_SIZE, Packet, Ping, PlayerId, PlayerState,
+    PlayerUpdate, Position, Progress, REJOIN_WINDOW, RejectReason, RemoveReason, Role, Rule, Rules,
+    SESSION_SIZE, Stream, Whereabouts, WorldInputs,
 };
+use std::hash::{BuildHasher as _, RandomState};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -57,6 +60,9 @@ const ALLOWANCES_KEPT: usize = 64;
 /// A ping goes to each player it is for in this many ticks running, so that a lost packet
 /// does not lose it; their bridges mark it once, by its id.
 const PING_SENDS: u8 = 3;
+/// What a player is sent of another whose place a game keeps from them (`Game::shows`): a
+/// state with no Mario, in no level, which the receiver's game shows as nobody there.
+const NOWHERE: PlayerState = [0; PLAYER_STATE_SIZE];
 
 /// What the players of one address may still add for everyone: progress, and coins.
 #[derive(Debug)]
@@ -143,6 +149,8 @@ struct Player {
     pinged_at: Option<Instant>,
     /// Others' pings to send this player, each with the sends it has left.
     pings: Vec<(Ping, u8)>,
+    /// Which of the session's games this player's bridge was sent last.
+    mode_told: Told,
 }
 
 impl Player {
@@ -209,6 +217,8 @@ pub struct Session {
     rules: SessionRules,
     /// The pings made in the session, which number the next.
     pings_made: u16,
+    /// The game the session plays, if any, which each player's bridge is sent.
+    mode: SessionMode,
 }
 
 impl Session {
@@ -253,9 +263,10 @@ impl Session {
         }
     }
 
-    /// What the session allows its players now.
+    /// What the session allows its players now: as chosen, less what a game holds off while
+    /// it runs.
     #[must_use]
-    pub const fn rules(&self) -> Rules {
+    pub fn rules(&self) -> Rules {
         self.rules.get()
     }
 
@@ -271,13 +282,128 @@ impl Session {
         by: Option<PlayerId>,
     ) -> Result<(), String> {
         self.rules.set(rule, allowed)?;
-        let who = by.map_or_else(
-            || "The server's owner".to_owned(),
-            |player| self.people.name_of(player),
-        );
+        let who = self.who(by);
         self.people.announce(&rules::changed(&who, rule, allowed));
+        if allowed && self.rules.is_held_off(rule) {
+            self.people.announce(&format!(
+                "{} stay off until the game being played ends.",
+                rules::capitalized(rule.word())
+            ));
+        }
         self.events.push(Event::RulesChanged { rule, allowed, by });
         Ok(())
+    }
+
+    /// Who did something, as the chat says it: a player by name, or the server's owner.
+    fn who(&self, by: Option<PlayerId>) -> String {
+        by.map_or_else(
+            || "The server's owner".to_owned(),
+            |player| self.people.name_of(player),
+        )
+    }
+
+    /// Everyone listed, as a game is told of them: with their tokens, and where they are by
+    /// the server's own latest state of them.
+    fn roll(&self) -> Vec<InGame> {
+        let listed = self.players.iter().enumerate().filter_map(|(index, slot)| {
+            let player = slot.as_ref()?;
+            let id = Self::id(index).filter(|&id| self.people.is_listed(id))?;
+            Some(InGame {
+                player: id,
+                name: self.people.name_of(id),
+                token: self.people.token_of(id)?,
+                whereabouts: player.latest.map(|(_, state)| Whereabouts::of(&state)),
+            })
+        });
+        listed.collect()
+    }
+
+    /// Starts a game of hide-and-seek as `start` asks, by the host or, with no player `by`,
+    /// the server's owner; everyone is told, and every bridge sent the game.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, while a game is played, if the seeker named is
+    /// not here, or while fewer than two players have a Mario in a level.
+    pub fn start_hide_and_seek(
+        &mut self,
+        start: &Start,
+        by: Option<PlayerId>,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.mode.may_start()?;
+        let seeker = (start.seeker.as_ref())
+            .map(|target| self.people.find(target))
+            .transpose()?;
+        // The system's randomness, which the standard library seeds its hash maps' keys from:
+        // enough to choose who seeks, with no crate for it.
+        let random = RandomState::new().hash_one(self.tick);
+        let mut said = Said::default();
+        let game = HideAndSeek::new(start, &self.roll(), seeker, (random, now), &mut said)?;
+        self.mode.start(Box::new(game))?;
+        let who = self.who(by);
+        self.events
+            .push(Event::Game(format!("{who} started hide-and-seek.")));
+        self.say(said);
+        self.follow_mode();
+        Ok(())
+    }
+
+    /// Ends the game being played, as the host or, with no player `by`, the server's owner
+    /// asked; everyone is told how it stood.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, if no game is being played.
+    pub fn end_game(&mut self, by: Option<PlayerId>, now: Instant) -> Result<(), String> {
+        let mut said = Said::default();
+        let who = self.who(by);
+        self.mode.stop(&who, now, &mut said)?;
+        self.say(said);
+        self.follow_mode();
+        Ok(())
+    }
+
+    /// Says in the chat what a game said: each line to everyone reported too.
+    fn say(&mut self, said: Said) {
+        for line in said.everyone {
+            self.people.announce(&line);
+            self.events.push(Event::Game(line));
+        }
+        for (player, line) in said.to {
+            self.people.tell(player, &line);
+        }
+    }
+
+    /// One tick of the game being played, if one is, and what it asks of the session after.
+    fn mode_turn(&mut self, now: Instant) {
+        if !self.mode.is_playing() {
+            return;
+        }
+        let roll = self.roll();
+        let mut said = Said::default();
+        let people = &self.people;
+        let may_come_back = |token| people.has_seat_for(token);
+        self.mode.tick(&roll, &may_come_back, now, &mut said);
+        self.say(said);
+        self.follow_mode();
+    }
+
+    /// Holds the rules off that the game being played holds off, and dresses each player as
+    /// it asks: or, with none played, lets the rules be as chosen and everyone wear their own.
+    fn follow_mode(&mut self) {
+        self.rules.hold_off(self.mode.holds_off());
+        let owns: Vec<(PlayerId, Outfit)> = (0..self.players.len())
+            .filter_map(Self::id)
+            .filter(|&id| self.people.is_listed(id))
+            .map(|id| (id, self.people.own_outfit(id)))
+            .collect();
+        for &(player, own) in &owns {
+            let others: Vec<Outfit> = (owns.iter())
+                .filter(|&&(other, _)| other != player)
+                .map(|&(_, outfit)| outfit)
+                .collect();
+            let dressed = self.mode.dress(player, own, &others);
+            self.people.dress(player, dressed);
+        }
     }
 
     /// Marks where `player`'s Mario is, by the server's own latest state of them, for the
@@ -286,8 +412,10 @@ impl Session {
     ///
     /// # Errors
     /// Fails, with a line for the player, if they have no Mario in a level, pinged a moment
-    /// ago, or nobody else is in their level to see it.
+    /// ago, or nobody else is in their level to see it, or the game being played keeps their
+    /// place from someone.
     fn ping(&mut self, player: PlayerId, now: Instant) -> Result<(), String> {
+        self.mode.may_ping(player)?;
         let index = usize::from(player.get());
         let pinger = self.players.get(index).and_then(Option::as_ref);
         let here = pinger
@@ -639,6 +767,7 @@ impl Session {
                 rules_told: Told::default(),
                 pinged_at: None,
                 pings: Vec::new(),
+                mode_told: Told::default(),
             });
             self.joins += 1;
         }
@@ -775,6 +904,11 @@ impl Session {
         outfit: Option<Outfit>,
         knows: bool,
     ) {
+        // Before the connection they had goes: the game knows them as this one from now on,
+        // and not as one who left.
+        if let Some(given) = self.people.token_of(player) {
+            self.mode.came_back(player, token, given);
+        }
         if let Some(from) = claimed.from {
             let how = "lost their connection";
             self.remove(usize::from(from.get()), Event::TimedOut, how);
@@ -903,22 +1037,37 @@ impl Session {
                 let target = self.people.find(target)?;
                 self.make_host(target)?;
             }
-            ChatCommand::Color(wanted) => self.people.choose_outfit(actor, wanted)?,
+            ChatCommand::Color(wanted) => {
+                let mode = &self.mode;
+                let may_choose = |outfit| mode.may_choose(actor, outfit);
+                self.people.choose_outfit(actor, wanted, may_choose)?;
+            }
             ChatCommand::Name(wanted) => {
                 if let Some(name) = self.people.rename(actor, wanted, now)? {
                     self.events.push(Event::Named(actor, name));
                 }
             }
             ChatCommand::End => self.orders.push((Command::End, None)),
-            ChatCommand::Rules => {
-                let listing = rules::listing(self.rules.get());
-                self.people.tell(actor, &listing);
-            }
+            ChatCommand::Rules => self.tell_rules(actor),
             ChatCommand::Allow(which) => self.set_rule(*which, true, Some(actor))?,
             ChatCommand::Forbid(which) => self.set_rule(*which, false, Some(actor))?,
             ChatCommand::Ping => self.ping(actor, now)?,
+            ChatCommand::Hide(start) => self.start_hide_and_seek(start, Some(actor), now)?,
+            ChatCommand::EndGame => self.end_game(Some(actor), now)?,
         }
         Ok(())
+    }
+
+    /// Carries out `/rules`: what the session allows, and what a game holds off meanwhile.
+    fn tell_rules(&mut self, player: PlayerId) {
+        let listing = rules::listing(self.rules.get());
+        self.people.tell(player, &listing);
+        let held: Vec<&str> = self.mode.holds_off().turned_off().map(Rule::word).collect();
+        if !held.is_empty() {
+            let held = held.join(" and ");
+            let line = format!("A game is being played: {held} are off until it ends.");
+            self.people.tell(player, &line);
+        }
     }
 
     /// Makes a player a moderator, or an ordinary player again, and tells everyone.
@@ -1094,6 +1243,7 @@ impl Session {
                 }
             }
             self.objects.forget(id);
+            self.mode.lost(id);
             self.people.leave(id, how);
             self.events.push(event(id));
         }
@@ -1173,8 +1323,40 @@ impl Session {
             self.events.push(Event::Named(player, name));
         }
         self.report(now);
+        self.mode_turn(now);
 
         self.tick = self.tick.wrapping_add(1);
+        let mut outgoing = self.snapshots();
+        if let Some(world) = &self.world
+            && self.tick.is_multiple_of(WORLD_RESEND_TICKS)
+        {
+            let quiet_resend = self.tick.is_multiple_of(QUIET_RESEND_TICKS);
+            for player in self.players.iter_mut().flatten() {
+                if take_resend(&mut player.world_resends) || quiet_resend {
+                    outgoing.push((player.address, Packet::World(world.clone())));
+                }
+            }
+        }
+        self.forget_coins_of_empty_levels();
+        let resend = self.tick.is_multiple_of(WORLD_RESEND_TICKS);
+        let quiet_resend = self.tick.is_multiple_of(QUIET_RESEND_TICKS);
+        outgoing.extend(self.news_for_each((resend, quiet_resend), now));
+        outgoing.extend(self.object_updates(now));
+        outgoing.extend(self.progress_updates());
+        for (index, slot) in self.players.iter().enumerate() {
+            if let (Some(player), Some(id)) = (slot, Self::id(index)) {
+                let packets = self.people.packets_for(id, resend, quiet_resend);
+                outgoing.extend(packets.into_iter().map(|packet| (player.address, packet)));
+            }
+        }
+        outgoing
+    }
+
+    /// This tick's snapshot for each player: everyone else's latest state, of those in their
+    /// level and area every tick and of the others now and then. A player whose place the game
+    /// being played keeps from the receiver is sent as nowhere, and only now and then, as one
+    /// elsewhere is, so that how often it comes says nothing of where they are either.
+    fn snapshots(&self) -> Vec<(SocketAddr, Packet)> {
         let states: Vec<PlayerUpdate> = self
             .players
             .iter()
@@ -1190,21 +1372,22 @@ impl Session {
             .collect();
         let present: u16 = states_present(&self.players);
         let tick = self.tick;
-        let mut outgoing: Vec<(SocketAddr, Packet)> = self
-            .players
+        self.players
             .iter()
             .enumerate()
             .filter_map(|(index, slot)| {
                 let me = Self::id(index)?;
                 let player = slot.as_ref()?;
                 let here = player.latest.map(|(_, state)| place_of(&state));
-                let players = states
-                    .iter()
+                let players = (states.iter())
                     .filter(|update| update.player != me)
-                    .filter(|update| {
-                        here == Some(place_of(&update.state)) || is_far_update_due(update, tick)
+                    .filter_map(|update| {
+                        let same_place = here == Some(place_of(&update.state));
+                        let shown = self.mode.shows(me, update.player, same_place);
+                        let due = (same_place && shown) || is_far_update_due(update, tick);
+                        let state = if shown { update.state } else { NOWHERE };
+                        due.then_some(PlayerUpdate { state, ..*update })
                     })
-                    .copied()
                     .collect();
                 let snapshot = Packet::Snapshot {
                     tick,
@@ -1213,36 +1396,17 @@ impl Session {
                 };
                 Some((player.address, snapshot))
             })
-            .collect();
-        if let Some(world) = &self.world
-            && self.tick.is_multiple_of(WORLD_RESEND_TICKS)
-        {
-            let quiet_resend = self.tick.is_multiple_of(QUIET_RESEND_TICKS);
-            for player in self.players.iter_mut().flatten() {
-                if take_resend(&mut player.world_resends) || quiet_resend {
-                    outgoing.push((player.address, Packet::World(world.clone())));
-                }
-            }
-        }
-        self.forget_coins_of_empty_levels();
-        let resend = self.tick.is_multiple_of(WORLD_RESEND_TICKS);
-        let quiet_resend = self.tick.is_multiple_of(QUIET_RESEND_TICKS);
-        outgoing.extend(self.news_for_each(resend, quiet_resend));
-        outgoing.extend(self.object_updates(now));
-        outgoing.extend(self.progress_updates());
-        for (index, slot) in self.players.iter().enumerate() {
-            if let (Some(player), Some(id)) = (slot, Self::id(index)) {
-                let packets = self.people.packets_for(id, resend, quiet_resend);
-                outgoing.extend(packets.into_iter().map(|packet| (player.address, packet)));
-            }
-        }
-        outgoing
+            .collect()
     }
 
     /// What each player is due this tick of their own: hurts and coins not yet acknowledged,
-    /// the rules when they are due them (`resend` and `quiet_resend` as for the roster), and
+    /// the rules and the game played when they are due them (`resend` as for the roster), and
     /// others' pings still to send.
-    fn news_for_each(&mut self, resend: bool, quiet_resend: bool) -> Vec<(SocketAddr, Packet)> {
+    fn news_for_each(
+        &mut self,
+        (resend, quiet_resend): (bool, bool),
+        now: Instant,
+    ) -> Vec<(SocketAddr, Packet)> {
         let mut outgoing = Vec::new();
         for player in self.players.iter_mut().flatten() {
             if let Some(hurts) = Self::next_hurts(player) {
@@ -1257,6 +1421,10 @@ impl Session {
                 .is_due(&mut player.rules_told, resend, quiet_resend)
             {
                 outgoing.push((player.address, Packet::Rules(self.rules.get())));
+            }
+            let resends = (resend, quiet_resend);
+            if let Some(mode) = self.mode.packet_due(&mut player.mode_told, resends, now) {
+                outgoing.push((player.address, mode));
             }
             for (ping, sends) in &mut player.pings {
                 outgoing.push((player.address, Packet::Pinged(*ping)));
@@ -1505,6 +1673,12 @@ impl Session {
         let interval = self.config.min_hit_interval;
         if last.is_some_and(|last| now.saturating_duration_since(last) < interval) {
             return Err(HitRejection::TooSoon);
+        }
+        let ids = (Self::id(attacker), Self::id(target));
+        if let (Some(attacker), Some(target)) = ids
+            && !self.mode.allows_hit(attacker, target)
+        {
+            return Err(HitRejection::Game);
         }
         Ok(())
     }
@@ -2160,8 +2334,8 @@ mod tests {
             now,
         );
 
-        // The player alone is sent anything: the snapshot, with nobody in it, and the rules,
-        // which a player is sent as they join.
+        // The player alone is sent anything: the snapshot, with nobody in it, and the rules
+        // and the game played, none, which a player is sent as they join.
         assert_eq!(
             session.tick(now),
             vec![
@@ -2174,6 +2348,7 @@ mod tests {
                     }
                 ),
                 (client(0), Packet::Rules(b3313_protocol::Rules::ALLOWED)),
+                (client(0), Packet::Mode(None)),
             ]
         );
     }

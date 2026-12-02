@@ -3,6 +3,7 @@
 
 use crate::SERVER_NAME;
 use crate::commands::{self, AtConsole};
+use crate::hide_and_seek::Start;
 use b3313_protocol::{MAX_MESSAGE_LENGTH, Message, PlayerId, Rule, game};
 use std::net::IpAddr;
 
@@ -10,8 +11,11 @@ use std::net::IpAddr;
 pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
                         | unban <IP address> | bans | mod <player> | unmod <player> | \
                         host <player> | allow <rule> | forbid <rule> | say <message> | reset | \
-                        invite | restart | end. A player is their number from list, or their \
-                        name; a rule is warps or bots, which status shows. The server has a \
+                        hide [player] [30s] [5m] | endgame | invite | restart | end. A player \
+                        is their number from list, or their name; a rule is warps or bots, \
+                        which status shows; hide starts hide-and-seek, the player named or one \
+                        chosen at random seeking first, with seconds to hide and minutes to \
+                        seek, and endgame ends it. The server has a \
                         session for each version of the game: begin a command with a \
                         version's word (a2ae, v102h3, v102h3ua, or other for a version this \
                         server does not know) to mean that session alone, as `a2ae kick 3` \
@@ -52,6 +56,10 @@ pub enum Command {
     Allow(Rule),
     /// Turn what the rule covers off, as `Allow` turns it on.
     Forbid(Rule),
+    /// Start a game of hide-and-seek in a session, as its host does with `/hide`.
+    Hide(Start),
+    /// End the game a session plays, as its host does with `/endgame`.
+    EndGame,
     /// Say something to everyone in the chat, as the server.
     Say(Message),
     /// Empty the progress a session's players share, in its kept save too, and end the
@@ -144,6 +152,7 @@ impl Command {
                     let named = rest.first().copied().unwrap_or_default();
                     commands::rule_named(word, named).map(command)
                 }
+                (Some(AtConsole::Game(command)), _) => command(&rest.join(" ")),
                 _ => Err(HELP.to_owned()),
             },
             [] => Err(HELP.to_owned()),

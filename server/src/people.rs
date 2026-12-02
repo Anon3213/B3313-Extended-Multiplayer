@@ -60,6 +60,9 @@ pub(crate) const HOST_HELP: &[&str] = &[
     "/kick <player>, /ban <player>.",
     "/mod, /unmod, /host <player>.",
     "<player>: a name, or a number in /list.",
+    "/hide [player]: start hide-and-seek,",
+    "45s to hide, 8m to seek if given.",
+    "/endgame ends the game early.",
     "/end ends the session for everyone.",
 ];
 /// How long a player waits between two changes of name: long enough that nobody can flicker
@@ -100,6 +103,10 @@ pub enum ChatCommand {
     Forbid(rules::Rule),
     /// Mark one's place on the minimaps of the others in one's level.
     Ping,
+    /// Start a game of hide-and-seek.
+    Hide(crate::hide_and_seek::Start),
+    /// End the game being played.
+    EndGame,
 }
 
 impl ChatCommand {
@@ -235,6 +242,9 @@ impl Member {
 #[derive(Debug, Default)]
 pub struct People {
     members: [Option<Member>; SESSION_SIZE],
+    /// The outfit a game being played has each player wear over their own while it runs, by
+    /// number (`dress`); their own is kept, and worn again once it ends.
+    dressed: [Option<Outfit>; SESSION_SIZE],
     /// Kept for players lost to the session, oldest first, until they come back or are given
     /// up.
     seats: Vec<Seat>,
@@ -258,6 +268,9 @@ impl People {
     /// Takes in a player who has just joined from `ip` and was given `token`; they are listed
     /// once they have a name.
     pub fn join(&mut self, player: PlayerId, token: Token, ip: IpAddr, now: Instant) {
+        if let Some(dressed) = self.dressed.get_mut(usize::from(player.get())) {
+            *dressed = None;
+        }
         if let Some(slot) = self.members.get_mut(usize::from(player.get())) {
             *slot = Some(Member {
                 name: None,
@@ -323,6 +336,12 @@ impl People {
     pub fn give_up_seats_at(&mut self, ip: IpAddr) {
         let ip = ip.to_canonical();
         self.seats.retain(|seat| seat.ip != ip);
+    }
+
+    /// Whether a seat is kept for the player whose token `token` is, who may so come back.
+    #[must_use]
+    pub fn has_seat_for(&self, token: Token) -> bool {
+        self.seats.iter().any(|seat| answers_to(seat.tokens, token))
     }
 
     /// Whether a player who may come back holds the host's role.
@@ -428,6 +447,9 @@ impl People {
 
     /// Forgets a player who has gone, and tells the others, with `how` they went, as "left".
     pub fn leave(&mut self, player: PlayerId, how: &str) {
+        if let Some(dressed) = self.dressed.get_mut(usize::from(player.get())) {
+            *dressed = None;
+        }
         let gone = self
             .members
             .get_mut(usize::from(player.get()))
@@ -715,6 +737,31 @@ impl People {
         Ok(())
     }
 
+    /// Whether `player` is listed: they have a name, given or made up.
+    #[must_use]
+    pub fn is_listed(&self, player: PlayerId) -> bool {
+        self.member(player).is_some_and(|member| member.name.is_some())
+    }
+
+    /// The outfit `player` chose, or that their number gives them: what they wear but while a
+    /// game dresses them otherwise.
+    #[must_use]
+    pub fn own_outfit(&self, player: PlayerId) -> Outfit {
+        let chosen = self.member(player).and_then(|member| member.outfit);
+        chosen.unwrap_or(Outfit::of_player(player))
+    }
+
+    /// Has `player` wear `outfit` over their own for as long as a game asks, or their own
+    /// again with none; everyone is told with the roster when that changes.
+    pub fn dress(&mut self, player: PlayerId, outfit: Option<Outfit>) {
+        if let Some(dressed) = self.dressed.get_mut(usize::from(player.get()))
+            && *dressed != outfit
+        {
+            *dressed = outfit;
+            self.roster_version += 1;
+        }
+    }
+
     /// Has a player wear an outfit, which every game is then told with the roster. Asking for
     /// the one already worn changes nothing, so a bridge may ask until it sees it worn.
     pub fn wear(&mut self, player: PlayerId, outfit: Outfit) {
@@ -738,12 +785,18 @@ impl People {
         }
     }
 
-    /// Carries out `/color` for a player: has them wear the outfit called `wanted`, or tells
-    /// them the outfits there are if it names none.
+    /// Carries out `/color` for a player: has them wear the outfit called `wanted`, unless
+    /// `may_choose` refuses it, and tells them so, or what `may_choose` says of it in place of
+    /// that; or tells them the outfits there are if it names none.
     ///
     /// # Errors
-    /// Fails, with a line for the player, if no outfit is called that.
-    pub fn choose_outfit(&mut self, player: PlayerId, wanted: &str) -> Result<(), String> {
+    /// Fails, with a line for the player, if no outfit is called that, or as `may_choose` does.
+    pub fn choose_outfit(
+        &mut self,
+        player: PlayerId,
+        wanted: &str,
+        may_choose: impl FnOnce(Outfit) -> Result<Option<String>, String>,
+    ) -> Result<(), String> {
         if wanted.is_empty() {
             // Two lines, as one would be longer than a chat message may be.
             let names: Vec<&str> = Outfit::all().map(Outfit::name).collect();
@@ -754,8 +807,10 @@ impl People {
         }
         let outfit = Outfit::named(wanted)
             .ok_or_else(|| format!("{wanted} is not a color; /color lists them."))?;
+        let said = may_choose(outfit)?;
         self.wear(player, outfit);
-        self.tell(player, &format!("You now wear {}.", outfit.name()));
+        let said = said.unwrap_or_else(|| format!("You now wear {}.", outfit.name()));
+        self.tell(player, &said);
         Ok(())
     }
 
@@ -787,10 +842,11 @@ impl People {
             .filter_map(|(index, slot)| {
                 let member = slot.as_ref()?;
                 let player = PlayerId::new(u8::try_from(index).ok()?)?;
+                let dressed = self.dressed.get(index).copied().flatten();
                 Some(RosterEntry {
                     player,
                     role: member.role,
-                    outfit: member.outfit.unwrap_or(Outfit::of_player(player)),
+                    outfit: dressed.unwrap_or(self.own_outfit(player)),
                     name: member.name.clone()?,
                 })
             })

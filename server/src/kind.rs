@@ -117,7 +117,9 @@ impl Kind {
             Self::Flag => {
                 "Unusual movement, or progress faster than play allows, which may be cheating"
             }
-            Self::Gameplay => "Hits between players and progress everyone shares",
+            Self::Gameplay => {
+                "Hits between players, progress everyone shares, and games such as hide-and-seek"
+            }
             Self::Chat => "What players and the server's owner say in the chat, commands included",
             Self::Report => {
                 "Each player's link and movement, and the server's tick times, every 10 \
@@ -153,9 +155,10 @@ impl Kind {
             | Event::HostPasswordWrong(_)
             | Event::HostRefused(..) => Self::Flag,
             Event::Chat { .. } => Self::Chat,
-            Event::Hit { .. } | Event::HitRejected { .. } | Event::ProgressAdded(..) => {
-                Self::Gameplay
-            }
+            Event::Hit { .. }
+            | Event::HitRejected { .. }
+            | Event::ProgressAdded(..)
+            | Event::Game(_) => Self::Gameplay,
             Event::Link(..)
             | Event::Movement(..)
             | Event::Ticks(_)

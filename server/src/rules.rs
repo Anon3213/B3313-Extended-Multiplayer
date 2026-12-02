@@ -8,9 +8,15 @@ use crate::session::take_resend;
 use b3313_protocol::{Rule, Rules};
 
 /// A session's rules, and a number raised at each change, which says who has been sent them.
+///
+/// The rules are as the settings, the host and the server's owner chose them, and a game being
+/// played (`crate::mode`) may hold some off over that choice while it runs: the bridges are
+/// sent what is allowed now, and the choice is as it was once the game ends.
 #[derive(Debug)]
 pub(crate) struct SessionRules {
-    rules: Rules,
+    chosen: Rules,
+    /// The rules turned off here are held off, whatever was chosen.
+    held_off: Rules,
     version: u64,
 }
 
@@ -23,26 +29,46 @@ impl Default for SessionRules {
 impl SessionRules {
     /// Rules to begin with, which every player is to be sent.
     pub(crate) const fn new(rules: Rules) -> Self {
-        Self { rules, version: 1 }
+        Self {
+            chosen: rules,
+            held_off: Rules::ALLOWED,
+            version: 1,
+        }
     }
 
-    pub(crate) const fn get(&self) -> Rules {
-        self.rules
+    /// What the session allows now: what was chosen, less what is held off.
+    pub(crate) fn get(&self) -> Rules {
+        (self.held_off.turned_off()).fold(self.chosen, |rules, rule| rules.with(rule, false))
     }
 
-    /// Allows `rule` or turns it off.
+    /// Whether `rule` is held off over what was chosen.
+    pub(crate) const fn is_held_off(&self, rule: Rule) -> bool {
+        !self.held_off.allows(rule)
+    }
+
+    /// Holds the rules `off` turns off off, and lets go of any held before that it does not;
+    /// the players are sent the rules again if what is allowed changed.
+    pub(crate) fn hold_off(&mut self, off: Rules) {
+        let before = self.get();
+        self.held_off = off;
+        if self.get() != before {
+            self.version += 1;
+        }
+    }
+
+    /// Allows `rule` or turns it off, as chosen: what is held off stays off until it is let go.
     ///
     /// # Errors
     /// Fails, with a line for whoever asked, if it is so already.
     pub(crate) fn set(&mut self, rule: Rule, allowed: bool) -> Result<(), String> {
-        if self.rules.allows(rule) == allowed {
+        if self.chosen.allows(rule) == allowed {
             return Err(format!(
                 "{} {} already.",
                 capitalized(rule.word()),
                 standing(allowed)
             ));
         }
-        self.rules = self.rules.with(rule, allowed);
+        self.chosen = self.chosen.with(rule, allowed);
         self.version += 1;
         Ok(())
     }
@@ -51,23 +77,33 @@ impl SessionRules {
     /// and then on `quiet_resend` ticks, as the roster is resent. `resend` says this tick is
     /// one for resending.
     pub(crate) fn is_due(&self, told: &mut Told, resend: bool, quiet_resend: bool) -> bool {
-        if told.version < self.version {
-            told.version = self.version;
-            told.resends = crate::SETTLING_RESENDS;
-            return true;
-        }
-        resend && (take_resend(&mut told.resends) || quiet_resend)
+        told.is_due(self.version, resend, quiet_resend)
     }
 }
 
-/// Which rules a player was last sent, and how many times they are still to be sent again.
+/// Which version of something sent whole a player was last sent, as of the rules or the game
+/// played, and how many times it is still to be sent again.
 #[derive(Debug, Default)]
 pub(crate) struct Told {
     version: u64,
     resends: u8,
 }
 
-fn capitalized(word: &str) -> String {
+impl Told {
+    /// Whether the player is due what is at `version` now: when it changes, a few times after,
+    /// and then on `quiet_resend` ticks, as the roster is resent. `resend` says this tick is
+    /// one for resending.
+    pub(crate) fn is_due(&mut self, version: u64, resend: bool, quiet_resend: bool) -> bool {
+        if self.version < version {
+            self.version = version;
+            self.resends = crate::SETTLING_RESENDS;
+            return true;
+        }
+        resend && (take_resend(&mut self.resends) || quiet_resend)
+    }
+}
+
+pub(crate) fn capitalized(word: &str) -> String {
     let mut letters = word.chars();
     letters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(letters).collect()
@@ -139,6 +175,32 @@ mod tests {
             rules.is_due(&mut told, true, true),
             "and now and then after"
         );
+    }
+
+    /// A game holds warps off over what the host chose, who may still change that choice;
+    /// the choice is as it was, or as last made, once the game lets go.
+    #[test]
+    fn a_rule_held_off_is_sent_off_and_the_choice_comes_back_after() {
+        let warps_off = Rules::ALLOWED.with(Rule::Warps, false);
+        let mut rules = SessionRules::new(Rules::ALLOWED.with(Rule::Bots, false));
+        let mut told = Told::default();
+        rules.is_due(&mut told, false, false);
+        rules.hold_off(warps_off);
+        assert!(rules.is_due(&mut told, false, false), "sent at once");
+        assert_eq!(rules.get(), warps_off.with(Rule::Bots, false));
+        assert!(rules.is_held_off(Rule::Warps) && !rules.is_held_off(Rule::Bots));
+        // Held off again: nothing new to send.
+        rules.hold_off(warps_off);
+        assert!(!rules.is_due(&mut told, false, false));
+        // The host turns warps off themself meanwhile, and bots on.
+        assert_eq!(rules.set(Rule::Warps, false), Ok(()));
+        assert_eq!(rules.set(Rule::Bots, true), Ok(()));
+        rules.hold_off(Rules::ALLOWED);
+        assert_eq!(rules.get(), warps_off, "as the host last chose");
+        rules.hold_off(warps_off);
+        rules.hold_off(Rules::ALLOWED);
+        assert_eq!(rules.set(Rule::Warps, true), Ok(()));
+        assert_eq!(rules.get(), Rules::ALLOWED);
     }
 
     #[test]

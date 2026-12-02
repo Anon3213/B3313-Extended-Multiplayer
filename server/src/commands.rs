@@ -7,6 +7,7 @@
 //! test.
 
 use crate::console::Command;
+use crate::hide_and_seek::Start;
 use crate::people::{ChatCommand, Target};
 use b3313_protocol::{PlayerId, Role, rules};
 
@@ -73,6 +74,12 @@ enum Form {
         chat: fn(rules::Rule) -> ChatCommand,
         console: fn(rules::Rule) -> Command,
     },
+    /// A game to start, which reads what follows its word itself (`crate::mode`), the same
+    /// in the chat and at the console.
+    Game {
+        chat: fn(&str) -> Result<ChatCommand, String>,
+        console: fn(&str) -> Result<Command, String>,
+    },
 }
 
 #[derive(Debug)]
@@ -108,7 +115,10 @@ const fn of_a_rule(
     }
 }
 
-static WORDS: [Word; 14] = [
+/// Who starts and ends a game, as who changes the rules: the host.
+const GAME_MASTER: Rule = only(May::Host, "Only the host can start or end a game.");
+
+static WORDS: [Word; 16] = [
     Word {
         names: &["help"],
         rule: ANYONE,
@@ -167,6 +177,23 @@ static WORDS: [Word; 14] = [
             console: None,
         },
     },
+    // The games a session plays (`crate::mode`): a word for each, and one that ends any.
+    Word {
+        names: &["hide"],
+        rule: GAME_MASTER,
+        form: Form::Game {
+            chat: |words| Start::parse(words).map(ChatCommand::Hide),
+            console: |words| Start::parse(words).map(Command::Hide),
+        },
+    },
+    Word {
+        names: &["endgame"],
+        rule: GAME_MASTER,
+        form: Form::Alone {
+            chat: || ChatCommand::EndGame,
+            console: Some(|| Command::EndGame),
+        },
+    },
     // Not "stop", which a player's own bridge takes for stopping a /warp, /goto or /follow:
     // typed at the console, it would end the session for everyone instead.
     Word {
@@ -212,6 +239,7 @@ pub fn read(text: &str) -> Result<(ChatCommand, Rule), String> {
         ),
         Form::Text(chat) => chat(rest.to_owned()),
         Form::Rule { chat, .. } => chat(rule_named(&format!("/{name}"), rest)?),
+        Form::Game { chat, .. } => chat(rest)?,
     };
     Ok((command, word.rule))
 }
@@ -236,6 +264,7 @@ pub(crate) enum AtConsole {
     Alone(fn() -> Command),
     Player(fn(PlayerId) -> Command),
     Rule(fn(rules::Rule) -> Command),
+    Game(fn(&str) -> Result<Command, String>),
 }
 
 /// What the console makes of a word it shares with the chat, if it has that command.
@@ -244,6 +273,7 @@ pub(crate) fn at_console(name: &str) -> Option<AtConsole> {
         Form::Alone { console, .. } => console.map(AtConsole::Alone),
         Form::Player { console, .. } => Some(AtConsole::Player(console)),
         Form::Rule { console, .. } => Some(AtConsole::Rule(console)),
+        Form::Game { console, .. } => Some(AtConsole::Game(console)),
         Form::Text(_) => None,
     }
 }
@@ -259,8 +289,10 @@ pub fn names_a_player(name: &str) -> bool {
 mod tests {
     use super::{Form, May, WORDS, names_a_player, read};
     use crate::console::{self, Command};
+    use crate::hide_and_seek::Start;
     use crate::people::{ChatCommand, HOST_HELP, Target};
     use b3313_protocol::{Role, Rule};
+    use std::time::Duration;
 
     #[test]
     fn a_commands_other_words_mean_the_same() {
@@ -308,6 +340,8 @@ mod tests {
             "/end",
             "/allow warps",
             "/forbid bots",
+            "/hide",
+            "/endgame",
         ] {
             assert!(!may(line, Role::Moderator), "{line}");
             assert!(may(line, Role::Host), "{line}");
@@ -368,6 +402,47 @@ mod tests {
         assert_eq!(read("/mark"), read("/ping"));
     }
 
+    /// `/hide` takes a seeker by name or number and its two times by their units, in any
+    /// order and in the chat and at the console alike; a time out of its range, or given
+    /// twice, is refused with why.
+    #[test]
+    fn hide_takes_a_seeker_and_its_times_in_any_order_and_refuses_what_is_out_of_range() {
+        let start = |seeker: Option<Target>, hiding: u64, minutes: u64| Start {
+            seeker,
+            hiding: Duration::from_secs(hiding),
+            seeking: Duration::from_secs(minutes * 60),
+        };
+        let chat = |line: &str| read(line).map(|(command, _)| command);
+        assert_eq!(chat("/hide"), Ok(ChatCommand::Hide(start(None, 30, 5))));
+        let luigi = Some(Target::Name("Big Luigi".to_owned()));
+        assert_eq!(
+            chat("/HIDE 45S Big Luigi 8m"),
+            Ok(ChatCommand::Hide(start(luigi, 45, 8)))
+        );
+        assert_eq!(
+            chat("/hide 3 2m"),
+            Ok(ChatCommand::Hide(start(Some(Target::Number(3)), 30, 2)))
+        );
+        assert_eq!(
+            Command::parse("hide 3 20s"),
+            Ok(Command::Hide(start(Some(Target::Number(3)), 20, 5)))
+        );
+        assert_eq!(Command::parse("endgame"), Ok(Command::EndGame));
+        assert_eq!(chat("/endgame"), Ok(ChatCommand::EndGame));
+        for (line, why) in [
+            ("/hide 5s", "10 to 120 seconds"),
+            ("/hide 121s", "10 to 120 seconds"),
+            ("/hide 0m", "1 to 30 minutes"),
+            ("/hide 31m", "1 to 30 minutes"),
+            ("/hide 99999999999999999999s", "10 to 120 seconds"),
+            ("/hide 20s 30s", "one hiding time"),
+        ] {
+            let said = chat(line).err().unwrap_or_default();
+            assert!(said.contains(why), "{line}: {said}");
+        }
+        assert!(!names_a_player("hide"), "the console reads its names itself");
+    }
+
     #[test]
     fn the_console_has_the_chats_words_but_for_help_and_color() {
         assert_eq!(Command::parse("list"), Ok(Command::List));
@@ -395,7 +470,7 @@ mod tests {
             }
             let at_console = match word.form {
                 Form::Alone { console, .. } => console.is_some(),
-                Form::Player { .. } | Form::Rule { .. } => true,
+                Form::Player { .. } | Form::Rule { .. } | Form::Game { .. } => true,
                 Form::Text(_) => false,
             };
             if at_console {

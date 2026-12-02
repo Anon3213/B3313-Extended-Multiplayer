@@ -181,6 +181,22 @@ impl Server<'_> {
         }
     }
 
+    /// Starts or ends a game in the session it is for, as the server's owner asked. The
+    /// session says what came of it in its chat and reports it; only a refusal is said here.
+    fn obey_game(&mut self, game: Option<u8>, command: &Command) -> Option<Report> {
+        let game = match self.sessions.session_for(game, command) {
+            Ok(game) => game,
+            Err(why) => return Some(failed(why)),
+        };
+        let session = self.sessions.session_mut(game)?;
+        let now = Instant::now();
+        let outcome = match command {
+            Command::Hide(start) => session.start_hide_and_seek(start, None, now),
+            _ => session.end_game(None, now),
+        };
+        outcome.err().map(failed)
+    }
+
     /// Ends the session of `game` for its players, the server going on.
     fn end_session(&mut self, game: u8) -> Option<Report> {
         if self.sessions.session_mut(game).is_none() {
@@ -252,6 +268,7 @@ impl Server<'_> {
                 self.sessions.set_rule(game, rule, allowed);
                 (Vec::new(), None)
             }
+            Command::Hide(_) | Command::EndGame => one(self.obey_game(game, &command)),
             Command::End => self.obey_end(game, asker),
             // Whoever starts the server again says so, and where players reach the server is
             // known only to the program that runs it.
