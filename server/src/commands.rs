@@ -449,7 +449,10 @@ mod tests {
             let said = chat(line).err().unwrap_or_default();
             assert!(said.contains(why), "{line}: {said}");
         }
-        assert!(!names_a_player("hide"), "the console reads its names itself");
+        assert!(
+            !names_a_player("hide"),
+            "the console reads its names itself"
+        );
     }
 
     #[test]

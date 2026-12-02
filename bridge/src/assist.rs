@@ -968,7 +968,11 @@ mod tests {
             others.iter().map(|other| other.player).collect()
         };
         assert_eq!(seen_by(id(0)?), [id(2)?], "Mario seeks: not Luigi");
-        assert_eq!(seen_by(id(1)?), [id(0)?, id(2)?], "Luigi hides, and sees both");
+        assert_eq!(
+            seen_by(id(1)?),
+            [id(0)?, id(2)?],
+            "Luigi hides, and sees both"
+        );
         Ok(())
     }
 

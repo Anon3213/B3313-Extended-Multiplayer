@@ -151,7 +151,12 @@ pub(crate) trait Game: fmt::Debug {
 
     /// A player collected a star, and what the game makes of it; what it says goes into
     /// `said`.
-    fn star_collected(&mut self, collected: &Collected<'_>, now: Instant, said: &mut Said) -> Judged {
+    fn star_collected(
+        &mut self,
+        collected: &Collected<'_>,
+        now: Instant,
+        said: &mut Said,
+    ) -> Judged {
         let _ = (collected, now, said);
         Judged::Nothing
     }
@@ -267,7 +272,9 @@ impl SessionMode {
     }
 
     pub(crate) fn holds_off(&self) -> Rules {
-        self.game.as_ref().map_or(Rules::ALLOWED, |game| game.holds_off())
+        self.game
+            .as_ref()
+            .map_or(Rules::ALLOWED, |game| game.holds_off())
     }
 
     pub(crate) fn shows(&self, receiver: PlayerId, other: PlayerId, same_place: bool) -> bool {
@@ -282,7 +289,9 @@ impl SessionMode {
     /// # Errors
     /// Fails as `Game::may_ping` does.
     pub(crate) fn may_ping(&self, player: PlayerId) -> Result<(), String> {
-        self.game.as_ref().map_or(Ok(()), |game| game.may_ping(player))
+        self.game
+            .as_ref()
+            .map_or(Ok(()), |game| game.may_ping(player))
     }
 
     /// # Errors
@@ -340,7 +349,9 @@ pub(crate) fn packed(lead: &str, items: &[String]) -> Vec<String> {
     let mut first = true;
     for item in items {
         let separator = if first { " " } else { ", " };
-        if !first && line.len() + separator.len() + item.len() + 1 > b3313_protocol::MAX_MESSAGE_LENGTH {
+        if !first
+            && line.len() + separator.len() + item.len() + 1 > b3313_protocol::MAX_MESSAGE_LENGTH
+        {
             line.push(',');
             lines.push(std::mem::take(&mut line));
             line.clone_from(item);
@@ -363,10 +374,15 @@ mod tests {
     #[test]
     fn items_are_packed_into_lines_of_the_chat_with_none_cut() {
         assert_eq!(packed("Lasted:", &["Peach".to_owned()]), ["Lasted: Peach."]);
-        let many: Vec<String> = (0..16).map(|number| format!("Player number {number:02}")).collect();
+        let many: Vec<String> = (0..16)
+            .map(|number| format!("Player number {number:02}"))
+            .collect();
         let lines = packed("Found, in order:", &many);
         assert!(lines.len() > 1, "{lines:?}");
-        assert!(lines.iter().all(|line| line.len() <= MAX_MESSAGE_LENGTH), "{lines:?}");
+        assert!(
+            lines.iter().all(|line| line.len() <= MAX_MESSAGE_LENGTH),
+            "{lines:?}"
+        );
         let joined = lines.join(" ");
         for item in &many {
             assert!(joined.contains(item.as_str()), "{item}");

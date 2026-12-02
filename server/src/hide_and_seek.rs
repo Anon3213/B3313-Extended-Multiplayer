@@ -389,7 +389,11 @@ impl HideAndSeek {
         if now >= self.seek_at {
             self.phase = Phase::Seeking;
             self.version += 1;
-            let minutes = self.ends_at.saturating_duration_since(self.seek_at).as_secs() / 60;
+            let minutes = self
+                .ends_at
+                .saturating_duration_since(self.seek_at)
+                .as_secs()
+                / 60;
             said.all(format!(
                 "Ready or not: seek! {minutes} min to find {}.",
                 match self.count(Side::Hider) {
@@ -480,15 +484,25 @@ impl HideAndSeek {
             Ending::Stopped(by) => format!("{by} ended the game."),
         };
         said.all(headline);
-        let hiders = self.entrants.iter().filter(|entrant| entrant.side == Side::Hider);
+        let hiders = self
+            .entrants
+            .iter()
+            .filter(|entrant| entrant.side == Side::Hider);
         let (lasted, away): (Vec<&Entrant>, Vec<&Entrant>) =
             hiders.partition(|entrant| entrant.unseen <= AWAY_ALLOWED);
         let names = |entrants: &[&Entrant]| -> Vec<String> {
-            entrants.iter().map(|entrant| entrant.name.clone()).collect()
+            entrants
+                .iter()
+                .map(|entrant| entrant.name.clone())
+                .collect()
         };
         let stopped = matches!(ending, Ending::Stopped(_));
         if !lasted.is_empty() {
-            let lead = if stopped { "Still hiding:" } else { "Lasted, and win:" };
+            let lead = if stopped {
+                "Still hiding:"
+            } else {
+                "Lasted, and win:"
+            };
             said.everyone.extend(packed(lead, &names(&lasted)));
         } else if matches!(ending, Ending::TimeUp | Ending::NoSeekers) {
             said.all("Nobody lasted.");

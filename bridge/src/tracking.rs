@@ -109,7 +109,10 @@ impl Tracking {
                 return "That is you: the white arrow in the middle of the minimap.".to_owned();
             }
             if hidden(found.player) {
-                return format!("{} hides from you: the minimap cannot track them.", found.name.as_str());
+                return format!(
+                    "{} hides from you: the minimap cannot track them.",
+                    found.name.as_str()
+                );
             }
             if self.player() != Some(found.player) {
                 let name = found.name.as_str().to_owned();

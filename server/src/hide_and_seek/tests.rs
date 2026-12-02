@@ -97,13 +97,20 @@ impl Table {
 
     /// A bridge joins from `port` for `name`, with the outfit it brings, and showing a token
     /// if it joins again.
-    fn join(&mut self, port: u16, name: &str, (outfit, returning): (Option<Outfit>, Option<Token>)) {
+    fn join(
+        &mut self,
+        port: u16,
+        name: &str,
+        (outfit, returning): (Option<Outfit>, Option<Token>),
+    ) {
         let hello = Packet::Hello {
             cookie: 0,
             game: 1,
             handshake: Vec::new(),
         };
-        if let Some(Packet::Welcome { token, .. }) = self.session.receive(client(port), hello, self.now) {
+        if let Some(Packet::Welcome { token, .. }) =
+            self.session.receive(client(port), hello, self.now)
+        {
             self.tokens.insert(port, token);
         }
         let introduce = Packet::Introduce {
@@ -201,7 +208,10 @@ impl Table {
     fn say(&mut self, port: u16, text: &str) {
         let text = Message::new(text).unwrap_or_else(|| unreachable!("{text} is a line"));
         self.said += 1;
-        let say = Packet::Say { id: self.said, text };
+        let say = Packet::Say {
+            id: self.said,
+            text,
+        };
         self.session.receive(client(port), say, self.now);
         self.pass(Duration::from_secs(2));
     }
@@ -256,21 +266,33 @@ fn only_the_host_starts_a_game_and_only_with_two_players_in_a_level() {
     table.put(2, None);
     table.settle();
     table.say(1, "/hide");
-    assert!(contains(&table.heard(1), "Only the host can start or end a game"));
+    assert!(contains(
+        &table.heard(1),
+        "Only the host can start or end a game"
+    ));
     table.say(0, "/hide");
     let said = table.heard(0);
     assert!(contains(&said, "needs two players in a level"), "{said:?}");
     assert_eq!(table.game(0), None);
-    assert_eq!(table.modes.get(&0), Some(&None), "told that nothing is played");
+    assert_eq!(
+        table.modes.get(&0),
+        Some(&None),
+        "told that nothing is played"
+    );
 
     // With two in a level, the seeker is one of them, never Peach at her menu.
     table.put(1, Some(apart(1)));
     table.settle();
     for _ in 0..8 {
         table.say(0, "/hide");
-        let game = table.game(2).unwrap_or_else(|| unreachable!("a game began"));
+        let game = table
+            .game(2)
+            .unwrap_or_else(|| unreachable!("a game began"));
         assert!(!game.seekers.contains(id(2)) && game.hiders.contains(id(2)));
-        let seekers = [0, 1].iter().filter(|&&n| game.seekers.contains(id(n))).count();
+        let seekers = [0, 1]
+            .iter()
+            .filter(|&&n| game.seekers.contains(id(n)))
+            .count();
         assert_eq!(seekers, 1, "{game:?}");
         assert!(contains(&table.heard(2), "Hide-and-seek!"));
         table.say(1, "/endgame");
@@ -287,12 +309,17 @@ fn only_the_host_starts_a_game_and_only_with_two_players_in_a_level() {
 fn the_seekers_are_held_and_counted_down_while_the_hiders_hide_then_seek() {
     let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
     table.say(0, "/hide Mario");
-    let game = table.game(1).unwrap_or_else(|| unreachable!("a game began"));
+    let game = table
+        .game(1)
+        .unwrap_or_else(|| unreachable!("a game began"));
     assert_eq!(game.phase, Phase::Hiding);
     // As it was sent at the start, which the resends a second apart bring down after.
     assert!((27..=30).contains(&game.seconds_left), "{game:?}");
     assert!(game.seekers.contains(id(0)) && game.hiders.contains(id(1)));
-    assert!(contains(&table.heard(0), "You seek: your Mario is held still for 30 s"));
+    assert!(contains(
+        &table.heard(0),
+        "You seek: your Mario is held still for 30 s"
+    ));
     assert!(contains(&table.heard(1), "Hide!"));
     // Warps are off for everyone while the game runs.
     let warps_off = Rules::ALLOWED.with(Rule::Warps, false);
@@ -308,7 +335,10 @@ fn the_seekers_are_held_and_counted_down_while_the_hiders_hide_then_seek() {
     table.pass(Duration::from_secs(19));
     assert_eq!(table.game(0).map(|game| game.phase), Some(Phase::Seeking));
     let said = table.heard(1);
-    assert!(contains(&said, "Ready or not: seek! 5 min to find 2 hiders."), "{said:?}");
+    assert!(
+        contains(&said, "Ready or not: seek! 5 min to find 2 hiders."),
+        "{said:?}"
+    );
 }
 
 /// A seeker finds a hider by touching them, as the server's own latest states of the two
@@ -322,11 +352,22 @@ fn a_hider_is_found_by_a_seekers_touch_by_the_servers_own_states_alone() {
     table.put(0, Some(mario));
     table.put(1, Some(at(LEVEL, 1, [50.0, 0.0, 0.0])));
     table.pass(Duration::from_secs(5));
-    assert!(table.game(0).is_some_and(|game| game.hiders.contains(id(1))), "not while hiding");
+    assert!(
+        table
+            .game(0)
+            .is_some_and(|game| game.hiders.contains(id(1))),
+        "not while hiding"
+    );
     table.pass(Duration::from_secs(5));
     // Luigi, touched as seeking begins, is found at once.
     let said = table.heard(2);
-    assert!(contains(&said, "Mario found Luigi! Luigi seeks now; 1 player is still hiding."), "{said:?}");
+    assert!(
+        contains(
+            &said,
+            "Mario found Luigi! Luigi seeks now; 1 player is still hiding."
+        ),
+        "{said:?}"
+    );
 
     let near = |x: f32, y: f32, area: u8| Some(at(LEVEL, area, [x, y, 0.0]));
     // Luigi, who seeks now, out of the way.
@@ -338,23 +379,42 @@ fn a_hider_is_found_by_a_seekers_touch_by_the_servers_own_states_alone() {
     ] {
         table.put(2, place);
         table.pass(Duration::from_secs(1));
-        assert!(table.game(0).is_some_and(|game| game.hiders.contains(id(2))), "{why}");
+        assert!(
+            table
+                .game(0)
+                .is_some_and(|game| game.hiders.contains(id(2))),
+            "{why}"
+        );
     }
     // At a menu where she stood.
     table.put(2, near(50.0, 0.0, 1));
     table.put(2, None);
     table.pass(Duration::from_secs(1));
-    assert!(table.game(0).is_some_and(|game| game.hiders.contains(id(2))), "away");
+    assert!(
+        table
+            .game(0)
+            .is_some_and(|game| game.hiders.contains(id(2))),
+        "away"
+    );
     // Back, and touched by Luigi.
     table.put(2, near(-560.0, 100.0, 1));
     table.pass(Duration::from_secs(1));
     let said = table.heard(0);
     assert!(contains(&said, "Luigi found Peach!"), "{said:?}");
-    assert!(contains(&said, "Everyone was found: the seekers win!"), "{said:?}");
+    assert!(
+        contains(&said, "Everyone was found: the seekers win!"),
+        "{said:?}"
+    );
     let found = said.iter().find(|line| line.starts_with("Found:"));
     let found = found.map_or("", String::as_str);
-    let (luigi, peach) = (found.find("Luigi by Mario at 0:0"), found.find("Peach by Luigi at 0:"));
-    assert!(luigi.is_some() && peach.is_some() && luigi < peach, "in order: {found}");
+    let (luigi, peach) = (
+        found.find("Luigi by Mario at 0:0"),
+        found.find("Peach by Luigi at 0:"),
+    );
+    assert!(
+        luigi.is_some() && peach.is_some() && luigi < peach,
+        "in order: {found}"
+    );
     assert_eq!(table.game(0), None);
     assert_eq!(table.rules.get(&1), Some(&Rules::ALLOWED), "warps back");
 }
@@ -370,12 +430,21 @@ fn a_found_hider_seeks_in_the_seekers_outfit_and_everyone_wears_their_own_after(
     assert_eq!(table.worn(0), Some(orange));
     let (luigi, peach) = (table.worn(1), table.worn(2));
     assert_eq!(luigi, Some(Outfit::of_player(id(1))));
-    assert!(peach.is_some_and(|worn| worn != orange && Some(worn) != luigi), "{peach:?}");
+    assert!(
+        peach.is_some_and(|worn| worn != orange && Some(worn) != luigi),
+        "{peach:?}"
+    );
     // Nobody else may choose it meanwhile; a seeker's choice is theirs after.
     table.say(1, "/color orange");
-    assert!(contains(&table.heard(1), "Seekers wear orange while the game runs"));
+    assert!(contains(
+        &table.heard(1),
+        "Seekers wear orange while the game runs"
+    ));
     table.say(0, "/color blue");
-    assert!(contains(&table.heard(0), "You wear blue once the game ends"));
+    assert!(contains(
+        &table.heard(0),
+        "You wear blue once the game ends"
+    ));
     assert_eq!(table.worn(0), Some(orange));
 
     table.pass(Duration::from_secs(10));
@@ -399,7 +468,10 @@ fn a_player_back_keeps_their_side_and_a_newcomer_seeks() {
         let token = table.tokens.get(&port).copied();
         table.leave(port, true);
         table.pass(Duration::from_secs(3));
-        let name = ["Mario", "Luigi"].get(usize::from(port)).copied().unwrap_or_default();
+        let name = ["Mario", "Luigi"]
+            .get(usize::from(port))
+            .copied()
+            .unwrap_or_default();
         table.join(back_at, name, (None, token));
         table.put(back_at, Some(apart(back_at)));
         table.settle();
@@ -408,18 +480,31 @@ fn a_player_back_keeps_their_side_and_a_newcomer_seeks() {
     table.put(12, Some(apart(12)));
     table.settle();
     let said = table.heard(2);
-    assert!(contains(&said, "Toad joins the game as a seeker."), "{said:?}");
-    assert!(!contains(&said, "Mario joins") && !contains(&said, "Luigi joins"), "{said:?}");
-    let game = table.game(2).unwrap_or_else(|| unreachable!("a game is played"));
+    assert!(
+        contains(&said, "Toad joins the game as a seeker."),
+        "{said:?}"
+    );
+    assert!(
+        !contains(&said, "Mario joins") && !contains(&said, "Luigi joins"),
+        "{said:?}"
+    );
+    let game = table
+        .game(2)
+        .unwrap_or_else(|| unreachable!("a game is played"));
     let numbers = |name: &str| {
         let roster = table.session.roster();
         let entry = roster.iter().find(|entry| entry.name.as_str() == name);
         entry.map(|entry| entry.player)
     };
-    let (Some(mario), Some(luigi), Some(toad)) = (numbers("Mario"), numbers("Luigi"), numbers("Toad")) else {
+    let (Some(mario), Some(luigi), Some(toad)) =
+        (numbers("Mario"), numbers("Luigi"), numbers("Toad"))
+    else {
         unreachable!("all three are listed");
     };
-    assert!(game.seekers.contains(mario) && game.seekers.contains(toad), "{game:?}");
+    assert!(
+        game.seekers.contains(mario) && game.seekers.contains(toad),
+        "{game:?}"
+    );
     assert!(game.hiders.contains(luigi), "{game:?}");
     assert_eq!(table.worn(mario.get()), Some(seekers_outfit()));
     // Mario, the host, plays from port 10 now.
@@ -438,8 +523,14 @@ fn a_game_ends_when_its_last_hider_or_last_seeker_leaves_for_good() {
     table.leave(1, false);
     table.settle();
     let said = table.heard(0);
-    assert!(contains(&said, "Luigi is out of the game: they left."), "{said:?}");
-    assert!(contains(&said, "Nobody is left hiding: the game is over."), "{said:?}");
+    assert!(
+        contains(&said, "Luigi is out of the game: they left."),
+        "{said:?}"
+    );
+    assert!(
+        contains(&said, "Nobody is left hiding: the game is over."),
+        "{said:?}"
+    );
     assert_eq!(table.game(0), None);
 
     let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
@@ -447,8 +538,14 @@ fn a_game_ends_when_its_last_hider_or_last_seeker_leaves_for_good() {
     table.leave(1, false);
     table.settle();
     let said = table.heard(0);
-    assert!(contains(&said, "No seeker is left: the game is over."), "{said:?}");
-    assert!(contains(&said, "Lasted, and win: Mario, Peach."), "{said:?}");
+    assert!(
+        contains(&said, "No seeker is left: the game is over."),
+        "{said:?}"
+    );
+    assert!(
+        contains(&said, "Lasted, and win: Mario, Peach."),
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -462,9 +559,20 @@ fn time_up_names_those_who_lasted_and_not_one_away_too_long() {
     let said = table.heard(1);
     assert!(contains(&said, "Time is up!"), "{said:?}");
     assert!(contains(&said, "Lasted, and win: Luigi."), "{said:?}");
-    assert!(contains(&said, "Away too long to count: Peach."), "{said:?}");
-    assert!(contains(&said, "Everyone wears their own colors again."), "{said:?}");
-    assert!(table.events.iter().any(|event| matches!(event, Event::Game(line) if line == "Time is up!")));
+    assert!(
+        contains(&said, "Away too long to count: Peach."),
+        "{said:?}"
+    );
+    assert!(
+        contains(&said, "Everyone wears their own colors again."),
+        "{said:?}"
+    );
+    assert!(
+        table
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Game(line) if line == "Time is up!"))
+    );
 }
 
 /// A seeker is sent where a hider is only in their own area while seeking, and a place that is
@@ -492,10 +600,20 @@ fn a_seeker_is_sent_a_hiders_place_only_in_their_own_area_while_seeking() {
     second(&mut table);
     let of_luigi = table.states_of(0, 1);
     assert!(!of_luigi.is_empty() && of_luigi.iter().all(|state| *state == nowhere));
-    assert!(of_luigi.len() <= 2, "as seldom as one elsewhere: {}", of_luigi.len());
+    assert!(
+        of_luigi.len() <= 2,
+        "as seldom as one elsewhere: {}",
+        of_luigi.len()
+    );
     assert!(table.states_of(0, 2).iter().all(|state| *state == nowhere));
-    assert!(table.states_of(1, 0).iter().all(|state| *state == mario), "hiders see seekers");
-    assert!(table.states_of(2, 1).iter().all(|state| *state == luigi), "and each other");
+    assert!(
+        table.states_of(1, 0).iter().all(|state| *state == mario),
+        "hiders see seekers"
+    );
+    assert!(
+        table.states_of(2, 1).iter().all(|state| *state == luigi),
+        "and each other"
+    );
 
     table.pass(Duration::from_secs(10));
     second(&mut table);
@@ -514,8 +632,15 @@ fn a_hider_may_not_ping_and_no_hit_lands_across_sides_while_the_hiders_hide() {
     table.say(0, "/hide Mario 10s");
     table.heard_by_all();
     table.say(1, "/ping");
-    assert!(contains(&table.heard(1), "You hide: /ping would show the seekers where you are."));
-    assert_eq!(table.heard(0), Vec::<String>::new(), "Mario is told nothing of it");
+    assert!(contains(
+        &table.heard(1),
+        "You hide: /ping would show the seekers where you are."
+    ));
+    assert_eq!(
+        table.heard(0),
+        Vec::<String>::new(),
+        "Mario is told nothing of it"
+    );
     table.say(0, "/ping");
     assert!(contains(&table.heard(1), "Mario pinged where they are."));
 
@@ -530,12 +655,18 @@ fn a_hider_may_not_ping_and_no_hit_lands_across_sides_while_the_hiders_hide() {
     };
     punch(&mut table, 1);
     let refused = HitRejection::Game;
-    let is_refused = |event: &Event| matches!(event, Event::HitRejected { reason, .. } if *reason == refused);
+    let is_refused =
+        |event: &Event| matches!(event, Event::HitRejected { reason, .. } if *reason == refused);
     assert!(table.events.iter().any(is_refused), "{:?}", table.events);
     table.pass(Duration::from_secs(10));
     table.events.clear();
     punch(&mut table, 2);
-    assert!(table.events.iter().any(|event| matches!(event, Event::Hit { .. })));
+    assert!(
+        table
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Hit { .. }))
+    );
 }
 
 /// The host's own choice of rules is theirs throughout: what they change during a game holds
@@ -546,36 +677,64 @@ fn warps_are_off_while_a_game_runs_and_the_hosts_own_rules_come_back_after() {
     table.say(0, "/forbid bots");
     table.say(0, "/hide 10s");
     let bots_off = Rules::ALLOWED.with(Rule::Bots, false);
-    assert_eq!(table.rules.get(&1), Some(&bots_off.with(Rule::Warps, false)));
+    assert_eq!(
+        table.rules.get(&1),
+        Some(&bots_off.with(Rule::Warps, false))
+    );
     table.heard_by_all();
     table.say(0, "/rules");
     let said = table.heard(0);
-    assert!(contains(&said, "A game is being played: warps are off until it ends."), "{said:?}");
+    assert!(
+        contains(
+            &said,
+            "A game is being played: warps are off until it ends."
+        ),
+        "{said:?}"
+    );
     table.say(0, "/forbid warps");
     table.say(0, "/allow warps");
-    assert!(contains(&table.heard(1), "Warps stay off until the game being played ends."));
+    assert!(contains(
+        &table.heard(1),
+        "Warps stay off until the game being played ends."
+    ));
     table.say(0, "/allow bots");
     table.say(0, "/forbid warps");
     table.say(0, "/endgame");
-    assert_eq!(table.rules.get(&1), Some(&Rules::ALLOWED.with(Rule::Warps, false)));
-    assert_eq!(table.session.rules(), Rules::ALLOWED.with(Rule::Warps, false));
+    assert_eq!(
+        table.rules.get(&1),
+        Some(&Rules::ALLOWED.with(Rule::Warps, false))
+    );
+    assert_eq!(
+        table.session.rules(),
+        Rules::ALLOWED.with(Rule::Warps, false)
+    );
 }
 
 #[test]
 fn the_servers_owner_starts_and_ends_a_game_as_the_host_does() {
     let mut table = Table::new(&["Mario", "Luigi"]);
     let start = Start::parse("Luigi 20s 2m").unwrap_or_else(|why| unreachable!("{why}"));
-    assert_eq!(table.session.start_hide_and_seek(&start, None, table.now), Ok(()));
+    assert_eq!(
+        table.session.start_hide_and_seek(&start, None, table.now),
+        Ok(())
+    );
     let again = table.session.start_hide_and_seek(&start, None, table.now);
     assert!(again.is_err_and(|why| why.contains("A game is being played")));
     table.settle();
-    assert!(table.game(0).is_some_and(|game| game.seekers.contains(id(1))));
+    assert!(
+        table
+            .game(0)
+            .is_some_and(|game| game.seekers.contains(id(1)))
+    );
     let started = Event::Game("The server's owner started hide-and-seek.".to_owned());
     assert!(table.events.contains(&started), "{:?}", table.events);
     assert_eq!(table.session.end_game(None, table.now), Ok(()));
     table.settle();
     let said = table.heard(0);
-    assert!(contains(&said, "The server's owner ended the game."), "{said:?}");
+    assert!(
+        contains(&said, "The server's owner ended the game."),
+        "{said:?}"
+    );
     assert!(contains(&said, "Still hiding: Mario."), "{said:?}");
     let none = table.session.end_game(None, table.now);
     assert_eq!(none, Err("No game is being played.".to_owned()));

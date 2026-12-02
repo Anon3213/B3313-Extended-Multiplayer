@@ -744,7 +744,8 @@ impl People {
     /// Whether `player` is listed: they have a name, given or made up.
     #[must_use]
     pub fn is_listed(&self, player: PlayerId) -> bool {
-        self.member(player).is_some_and(|member| member.name.is_some())
+        self.member(player)
+            .is_some_and(|member| member.name.is_some())
     }
 
     /// The outfit `player` chose, or that their number gives them: what they wear but while a

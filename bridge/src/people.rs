@@ -861,7 +861,11 @@ mod tests {
                 name: b3313_protocol::Name::new(name)?,
             })
         };
-        let roster = [(0, "Mario", orange), (1, "Luigi", None), (2, "Peach", orange)];
+        let roster = [
+            (0, "Mario", orange),
+            (1, "Luigi", None),
+            (2, "Peach", orange),
+        ];
         let roster: Option<Vec<RosterEntry>> = (roster.iter())
             .map(|&(number, name, outfit)| entry(number, name, outfit))
             .collect();
@@ -899,7 +903,11 @@ mod tests {
         assert_eq!(after, ["Luigi", "Peach"], "and is named again once it ends");
         assert_eq!(worn, None, "Mario's orange is the game's, not his own");
         let (during, _, _) = names_drawn_by(1)?;
-        assert_eq!(during, ["Mario", "Peach"], "a hider sees the seekers' names");
+        assert_eq!(
+            during,
+            ["Mario", "Peach"],
+            "a hider sees the seekers' names"
+        );
         Ok(())
     }
 
