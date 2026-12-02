@@ -492,11 +492,8 @@ impl Door for Sessions {
         Self::terms(self, game)
     }
 
-    fn turned_away(&mut self, from: SocketAddr, game: u8, outdated: bool) {
-        let refused = Event::SaveNotPlayed {
-            address: from,
-            outdated,
-        };
+    fn turned_away(&mut self, from: SocketAddr, game: u8) {
+        let refused = Event::SaveNotPlayed { address: from };
         self.reports
             .push(Report::of_game(session_of(game), refused));
     }
@@ -944,6 +941,7 @@ mod tests {
                 name: b3313_protocol::Name::new(name),
                 outfit: None,
                 host_password: String::new(),
+                returning: None,
             };
             sessions.receive(client(port), introduce, now);
         }

@@ -6,7 +6,7 @@ use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{
     ChatLine, Claim, HitKind, Message, Name, Outfit, PLAYER_STATE_SIZE, PlayerId, PlayerUpdate,
-    RemoveReason, Terms,
+    RemoveReason, Role, RosterEntry, Terms,
 };
 use b3313_server::config::Keeping;
 use b3313_server::{Command, Config, Order, StopOnDrop, serve, serve_with_console};
@@ -398,6 +398,56 @@ impl Chatter {
     }
 }
 
+/// Introduces `connection`'s player as `name`, knowing `host_password`, again each send slot
+/// until the server's roster lists them, as a bridge does; and returns how it lists them.
+fn introduce_until_listed(
+    connection: &mut Connection,
+    name: &str,
+    host_password: &str,
+) -> io::Result<RosterEntry> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        connection.introduce(Name::new(name).as_ref(), None, host_password)?;
+        let until = Instant::now() + Duration::from_millis(33);
+        let roster = connection.poll(until)?.roster;
+        let me = connection.player();
+        let listed = roster.and_then(|roster| roster.into_iter().find(|entry| entry.player == me));
+        if let Some(entry) = listed {
+            return Ok(entry);
+        }
+    }
+    Err(io::Error::other(format!("{name} was never listed")))
+}
+
+#[test]
+fn a_bridge_joining_again_from_another_address_has_its_players_name_and_role_back() -> io::Result<()>
+{
+    let config = Config {
+        host_password: "my own".to_owned(),
+        ..Config::default()
+    };
+    with_configured_server(config, |server| {
+        let mut first = Connection::join(server, "", 0)?;
+        let host = introduce_until_listed(&mut first, "Mario", "my own")?;
+        assert_eq!(host.role, Role::Host);
+        // Another who knows the host password, and asks for the name, while Mario is in.
+        let mut other = Connection::join(server, "", 0)?;
+        let listed = introduce_until_listed(&mut other, "Mario", "my own")?;
+        let as_listed = (listed.name.as_str(), listed.role);
+        assert_eq!(as_listed, ("Mario 2", Role::Player));
+
+        // Mario's bridge loses the server and joins again on a socket of its own, so from
+        // another address, as after a router gave the player another.
+        first.leave_to_return();
+        let mut again = Connection::join(server, "", 0)?;
+        again.come_back_from(&first);
+        drop(first);
+        let back = introduce_until_listed(&mut again, "Somebody", "")?;
+        assert_eq!((back.name.as_str(), back.role), ("Mario", Role::Host));
+        Ok(())
+    })
+}
+
 #[test]
 fn a_moderator_the_host_appoints_in_the_chat_removes_a_player() -> io::Result<()> {
     let config = Config {
@@ -720,23 +770,8 @@ fn only_a_game_started_with_the_servers_save_plays_where_the_save_is_the_servers
 }
 
 #[test]
-fn a_program_of_before_is_told_to_update_by_a_server_that_owns_its_save_and_joins_any_other()
--> io::Result<()> {
-    // A program of before says nothing of the save its game plays.
-    with_server_that_owns_its_save("outdated", |server, _| {
-        let Err(refused) = join_saying(server, 2, Claim::Legacy) else {
-            return Err(io::Error::other("joined with a program too old"));
-        };
-        let told = refused.to_string();
-        assert!(
-            told.contains("newer version") && told.contains("update"),
-            "{told}"
-        );
-        Ok(())
-    })?;
-    with_server(|server| join_saying(server, 2, Claim::Legacy).map(|_| ()))?;
-    // And a game started with some server's save is kept out of a session whose players
-    // play their own, where what it got would never reach its player's save.
+fn a_game_started_with_a_servers_save_is_kept_out_where_players_play_their_own() -> io::Result<()> {
+    // What it got would never reach its player's save.
     with_server(|server| {
         let lost = join_saying(server, 2, Claim::ServerSave(7));
         assert!(lost.is_err_and(|error| is_other_save(&error)));

@@ -6,15 +6,16 @@ use crate::commands::Rule;
 use crate::limits::LogLimit;
 use crate::movement::{Movement, Verdict};
 use crate::objects::{self, Objects, Present, Report};
-use crate::people::{ChatCommand, People, Spoken};
+use crate::people::{ChatCommand, Claimed, People, Spoken};
 use crate::progress::{Allowance, Outcome, SessionProgress};
 use crate::{Command, Config, Event, HitRejection, Listed, Status, TickReport};
 
 use b3313_protocol::metrics::{LinkMeter, LinkReport, REPORT_INTERVAL};
+use b3313_protocol::secure::Token;
 use b3313_protocol::{
     Ack, Coin, Hit, Hurt, Inbox, Interaction, MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Message,
-    Name, Outbox, Outfit, Packet, PlayerId, PlayerState, PlayerUpdate, Progress, RejectReason,
-    RemoveReason, Role, SESSION_SIZE, Stream, Whereabouts, WorldInputs,
+    Name, Outbox, Outfit, Packet, PlayerId, PlayerState, PlayerUpdate, Progress, REJOIN_WINDOW,
+    RejectReason, RemoveReason, Role, SESSION_SIZE, Stream, Whereabouts, WorldInputs,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -49,14 +50,6 @@ pub const OBJECT_REFRESH_TICKS: u32 = 10;
 /// `max_hit_distance`.
 pub const INTERACTION_REACH: f32 = 1000.0;
 
-/// How long nothing may have come from a player before another who joins takes their place:
-/// the name, from whoever has the one the newcomer asks for, and the role, from the host if
-/// the newcomer has the host password. A bridge sends some thirty packets a second, paused or
-/// not, so this long without one means the host's connection is gone, and whoever comes with
-/// the password is most likely the host coming back, ahead of `player_timeout` removing
-/// what they left behind. A host who is heard keeps the role from anyone else who has the
-/// password.
-const HOST_SILENT_AFTER: Duration = Duration::from_secs(2);
 /// How many addresses' allowances are kept, with their players or after they leave.
 const ALLOWANCES_KEPT: usize = 64;
 
@@ -74,6 +67,15 @@ impl Allowances {
             coins: CoinAllowance::new(now),
         }
     }
+}
+
+/// What a bridge says of its player in an `Introduce`.
+struct Introduced<'a> {
+    name: Option<&'a Name>,
+    outfit: Option<Outfit>,
+    host_password: &'a str,
+    /// The token of the player it says it is, joining again.
+    returning: Option<Token>,
 }
 
 /// What a line in the chat from the server's owner is marked as, typed at the console or in
@@ -281,9 +283,11 @@ impl Session {
         match (packet, known) {
             // A repeat means the Welcome was lost, so it is sent again.
             (Packet::Hello { .. }, Some(index)) => {
-                Self::id(index).map(|player| Packet::Welcome { player })
+                let player = Self::id(index)?;
+                let token = self.people.token_of(player)?;
+                Some(Packet::Welcome { player, token })
             }
-            (Packet::Hello { game, .. }, None) => Some(self.admit(from, game, now)),
+            (Packet::Hello { game, .. }, None) => self.admit(from, game, now),
             (Packet::State { sequence, state }, Some(index)) => {
                 self.take_state(index, sequence, state, now);
                 None
@@ -308,20 +312,10 @@ impl Session {
             // Answered at once, so the time measured is the network's, not the tick's.
             (Packet::Ping { id }, Some(_)) => Some(Packet::Pong { id }),
             (
-                Packet::Introduce {
-                    name,
-                    outfit,
-                    host_password,
-                },
+                packet @ (Packet::Introduce { .. } | Packet::Wear(_) | Packet::Bye { .. }),
                 Some(index),
             ) => {
-                let player = Self::id(index)?;
-                self.introduce(player, name.as_ref(), outfit, &host_password, now);
-                None
-            }
-            // Sent again until the roster shows it, so most of these change nothing.
-            (Packet::Wear(outfit), Some(index)) => {
-                self.people.wear_asked(Self::id(index)?, outfit, now);
+                self.receive_about_player(index, packet, now);
                 None
             }
             (
@@ -371,10 +365,6 @@ impl Session {
                 }
                 None
             }
-            (Packet::Bye, Some(index)) => {
-                self.remove(index, Event::Left, "left");
-                None
-            }
             (Packet::OfferWorld(world), Some(index)) => {
                 if self.world.is_none() && self.owner() == Some(index) {
                     self.world = Some(world);
@@ -386,6 +376,40 @@ impl Session {
             }
             // Server-to-client packets, or state from a stranger.
             _ => None,
+        }
+    }
+
+    /// Takes what the bridge of the player at `index` says of them: who they are, what they
+    /// wear, or that they go.
+    fn receive_about_player(&mut self, index: usize, packet: Packet, now: Instant) {
+        let Some(player) = Self::id(index) else {
+            return;
+        };
+        match packet {
+            Packet::Introduce {
+                name,
+                outfit,
+                host_password,
+                returning,
+            } => {
+                let introduced = Introduced {
+                    name: name.as_ref(),
+                    outfit,
+                    host_password: &host_password,
+                    returning,
+                };
+                self.introduce(player, &introduced);
+            }
+            // Sent again until the roster shows it, so most of these change nothing.
+            Packet::Wear(outfit) => self.people.wear_asked(player, outfit, now),
+            // Gone for good, or only this connection, as before a bridge joins again: their
+            // name and role are then kept for them.
+            Packet::Bye { returning: true } => {
+                self.hold_seat(index, now);
+                self.remove(index, Event::Left, "lost their connection");
+            }
+            Packet::Bye { returning: false } => self.remove(index, Event::Left, "left"),
+            _ => {}
         }
     }
 
@@ -438,7 +462,9 @@ impl Session {
         games.find(|&game| game != 0)
     }
 
-    fn admit(&mut self, address: SocketAddr, game: u8, now: Instant) -> Packet {
+    /// Lets the newcomer at `address` in, or says why not; or nothing, if no token can be
+    /// made for them, as when the system gives no random numbers.
+    fn admit(&mut self, address: SocketAddr, game: u8, now: Instant) -> Option<Packet> {
         // Before a place is looked for: of a full session playing another game, the game is
         // what the newcomer can do something about. A game that is not known is let in, as
         // nothing says it is another.
@@ -448,13 +474,14 @@ impl Session {
                 game,
                 session,
             });
-            return Packet::Rejected(RejectReason::WrongGame(session));
+            return Some(Packet::Rejected(RejectReason::WrongGame(session)));
         }
         let limit = usize::from(self.config.max_players);
         let free = self.players.iter().take(limit).position(Option::is_none);
         let Some((index, player)) = free.and_then(|index| Some((index, Self::id(index)?))) else {
-            return Packet::Rejected(RejectReason::Full);
+            return Some(Packet::Rejected(RejectReason::Full));
         };
+        let token = Token::generate().ok()?;
         if game != 0 {
             // A session everyone has left keeps its world and what its players got, for
             // those who come back. Not for another version of the game: its stars are other
@@ -494,9 +521,9 @@ impl Session {
             });
             self.joins += 1;
         }
-        self.people.join(player, now);
+        self.people.join(player, token, now);
         self.events.push(Event::Joined(player, address));
-        Packet::Welcome { player }
+        Some(Packet::Welcome { player, token })
     }
 
     /// Takes a player's newest state, unless it is late or moves them further than play allows.
@@ -537,50 +564,45 @@ impl Session {
         }
     }
 
-    /// Whether nothing has come from a player for `HOST_SILENT_AFTER`.
-    fn is_silent(&self, player: PlayerId, now: Instant) -> bool {
-        let slot = self.players.get(usize::from(player.get()));
-        slot.and_then(Option::as_ref).is_none_or(|player| {
-            now.saturating_duration_since(player.last_heard) >= HOST_SILENT_AFTER
-        })
+    /// Keeps the name and role of the player at `index`, who is being lost to the session,
+    /// for as long as their bridge may be trying to join again. Its trying begins once it has
+    /// heard nothing for its own timeout, which may be as long after this as the server's.
+    fn hold_seat(&mut self, index: usize, now: Instant) {
+        if let Some(player) = Self::id(index) {
+            let until = now + REJOIN_WINDOW + self.config.player_timeout;
+            self.people.hold_seat(player, until);
+        }
     }
 
-    /// Takes a bridge's word on its player's name, and makes the player the host if the bridge
-    /// knows the host password and no host is here to be heard: a session has one host.
-    fn introduce(
-        &mut self,
-        player: PlayerId,
-        name: Option<&Name>,
-        outfit: Option<Outfit>,
-        host_password: &str,
-        now: Instant,
-    ) {
+    /// Takes a bridge's word on who its player is. With the token of a player lost to the
+    /// session, or still here under another number, they are that player come back; otherwise
+    /// they have the name they asked for, made unlike the others', and the host's role if
+    /// their bridge knows the host password and nobody has the role or may come back to it.
+    fn introduce(&mut self, player: PlayerId, introduced: &Introduced<'_>) {
         // A bridge says who its player is once. Checked before anything is done for it: a
-        // player could otherwise have anyone silent for a moment removed, by naming them.
+        // player could otherwise have another removed, by showing a token again.
         if self.people.is_introduced(player) {
             return;
         }
-        // Whoever has the name and has gone silent is most likely this player's own game from
-        // before it was closed or lost the server, not yet timed out: it goes now, so that the
-        // player has their name back and not a number after it.
-        // Not for a player the server already named for saying nothing: they have been playing
-        // here, and are no one's game come back.
-        let namesake = name
-            .filter(|_| !self.people.is_named(player))
-            .and_then(|name| self.people.holder_of(name.as_str(), player));
-        if let Some(stale) = namesake.filter(|&stale| self.is_silent(stale, now)) {
-            let how = "lost their connection";
-            self.remove(usize::from(stale.get()), Event::TimedOut, how);
-        }
+        let host_password = introduced.host_password;
         let knows =
             !self.config.host_password.is_empty() && host_password == self.config.host_password;
+        // A token that is nobody's, as a guess, one of another session, or one given up, is as
+        // none: whoever showed it is told nothing they would not be told without it.
+        let claimed = (introduced.returning)
+            .and_then(|token| Some((token, self.people.claim(token, player)?)));
+        if let Some((token, claimed)) = claimed {
+            self.come_back(player, (claimed, token), introduced.outfit, knows);
+            return;
+        }
         let holder = self.people.host().filter(|&holder| holder != player);
-        let is_host = knows && holder.is_none_or(|holder| self.is_silent(holder, now));
-        let Some(name) = self.people.introduce(player, name, is_host) else {
+        let is_host = knows && holder.is_none() && !self.people.host_seat_held();
+        let said = (is_host, knows);
+        let Some(name) = self.people.introduce(player, introduced.name, said) else {
             return;
         };
         // Only with a first introduction, like the name: later ones are repeats.
-        if let Some(outfit) = outfit {
+        if let Some(outfit) = introduced.outfit {
             self.people.wear(player, outfit);
         }
         self.events.push(Event::Named(player, name));
@@ -593,8 +615,38 @@ impl Session {
             );
             self.people.tell(player, &line);
             self.events.push(Event::HostRefused(player, holder));
+        } else if let (true, Some(away)) = (knows, self.people.host_seat_name()) {
+            let line = format!(
+                "{} is the host, and may be back in a moment, so you are a player for now.",
+                away.as_str()
+            );
+            self.people.tell(player, &line);
         } else if !host_password.is_empty() {
             self.events.push(Event::HostPasswordWrong(player));
+        }
+    }
+
+    /// Gives `player`, whose bridge showed `token`, the name and role `claimed` kept for them,
+    /// in place of the connection they had, if it is still here.
+    fn come_back(
+        &mut self,
+        player: PlayerId,
+        (claimed, token): (Claimed, Token),
+        outfit: Option<Outfit>,
+        knows: bool,
+    ) {
+        if let Some(from) = claimed.from {
+            let how = "lost their connection";
+            self.remove(usize::from(from.get()), Event::TimedOut, how);
+        }
+        let role = claimed.seat.role();
+        let back = (claimed.seat, token);
+        let Some(name) = self.people.come_back(player, back, outfit, knows) else {
+            return;
+        };
+        self.events.push(Event::Named(player, name));
+        if role != Role::Player {
+            self.events.push(Event::RoleChanged(player, role));
         }
     }
 
@@ -955,7 +1007,13 @@ impl Session {
             })
             .collect();
         for index in silent {
+            self.hold_seat(index, now);
             self.remove(index, Event::TimedOut, "lost their connection");
+        }
+        // A host who can no longer come back leaves the role to whoever knows its password.
+        self.people.give_up_seats(now);
+        if let Some(host) = self.people.crown_one_who_knows() {
+            self.events.push(Event::RoleChanged(host, Role::Host));
         }
         for (player, name) in self.people.name_the_silent(now) {
             self.events.push(Event::Named(player, name));
@@ -1372,12 +1430,14 @@ fn is_far_update_due(update: &PlayerUpdate, tick: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Command, Config, Event, FAR_UPDATE_TICKS, HOST_SILENT_AFTER, HitRejection,
-        INTERACTION_REACH, Session, TICK_INTERVAL, Verdict, WORLD_RESEND_TICKS,
+        Command, Config, Event, FAR_UPDATE_TICKS, HitRejection, INTERACTION_REACH, Session,
+        TICK_INTERVAL, Verdict, WORLD_RESEND_TICKS,
     };
     use crate::limits::LOG_INTERVAL;
     use crate::people::RENAME_INTERVAL;
+    use b3313_protocol::REJOIN_WINDOW;
     use b3313_protocol::metrics::REPORT_INTERVAL;
+    use b3313_protocol::secure::Token;
     use b3313_protocol::{
         Ack, Coin, Hit, HitKind, Interaction, Message, Name, OBJECT_STATE_SIZE, ObjectSet, Outfit,
         PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, PlayerId, PlayerState, PlayerUpdate, Progress,
@@ -1385,6 +1445,9 @@ mod tests {
     };
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
+
+    /// What a bridge says as its player leaves for good.
+    const GONE: Packet = Packet::Bye { returning: false };
 
     fn offer(marker: u8) -> Packet {
         Packet::OfferWorld(Box::new([marker; WORLD_INPUTS_SIZE]))
@@ -1454,11 +1517,11 @@ mod tests {
         let now = Instant::now();
         send(&mut session, client(0), &hello(), now);
         send(&mut session, client(1), &hello(), now);
-        send(&mut session, client(0), &Packet::Bye, now);
+        send(&mut session, client(0), &GONE, now);
 
         // Player 1 is now the longest present, so its offer counts.
         send(&mut session, client(1), &offer(4), now);
-        send(&mut session, client(1), &Packet::Bye, now);
+        send(&mut session, client(1), &GONE, now);
         send(&mut session, client(2), &hello(), now);
 
         assert_eq!(worlds_sent(&mut session, now), vec![(client(2), 4)]);
@@ -1486,11 +1549,11 @@ mod tests {
         send(&mut session, client(0), &hello_playing(1), now);
         send(&mut session, client(0), &offer(4), now);
         send(&mut session, client(0), &report, now);
-        send(&mut session, client(0), &Packet::Bye, now);
+        send(&mut session, client(0), &GONE, now);
 
         // Someone of the same game has both, as before.
         assert!(kept_for(&mut session, 1, 1) >= 2);
-        send(&mut session, client(1), &Packet::Bye, now);
+        send(&mut session, client(1), &GONE, now);
         // Someone of another has neither.
         assert_eq!(kept_for(&mut session, 2, 2), 0);
     }
@@ -1552,16 +1615,22 @@ mod tests {
             .map(|(_, packet)| packet)
     }
 
+    /// The number a reply welcomed its receiver as, if it did.
+    fn welcomed(reply: Option<Packet>) -> Option<PlayerId> {
+        match reply? {
+            Packet::Welcome { player, .. } => Some(player),
+            _ => None,
+        }
+    }
+
     #[test]
     fn sixteen_players_join_and_the_seventeenth_is_turned_away() {
         let mut session = Session::new();
         let now = Instant::now();
         for port in 0..16 {
             assert_eq!(
-                send(&mut session, client(port), &hello(), now),
-                Some(Packet::Welcome {
-                    player: id(u8::try_from(port).unwrap_or(0))
-                })
+                welcomed(send(&mut session, client(port), &hello(), now)),
+                Some(id(u8::try_from(port).unwrap_or(0)))
             );
         }
         assert_eq!(
@@ -1615,8 +1684,8 @@ mod tests {
 
         // The second of the two places is still free, for one who plays the session's game.
         assert_eq!(
-            send(&mut session, client(2), &hello_playing(2), now),
-            Some(Packet::Welcome { player: id(1) })
+            welcomed(send(&mut session, client(2), &hello_playing(2), now)),
+            Some(id(1))
         );
         // Full now: that is said to whoever could have joined, and the game to who could not.
         assert_eq!(
@@ -1636,12 +1705,12 @@ mod tests {
         // Nobody's game is known yet, so the first that is decides.
         send(&mut session, client(0), &hello(), now);
         assert_eq!(
-            send(&mut session, client(1), &hello_playing(3), now),
-            Some(Packet::Welcome { player: id(1) })
+            welcomed(send(&mut session, client(1), &hello_playing(3), now)),
+            Some(id(1))
         );
         assert_eq!(
-            send(&mut session, client(2), &hello(), now),
-            Some(Packet::Welcome { player: id(2) })
+            welcomed(send(&mut session, client(2), &hello(), now)),
+            Some(id(2))
         );
         assert_eq!(
             send(&mut session, client(3), &hello_playing(1), now),
@@ -1655,16 +1724,16 @@ mod tests {
         let now = Instant::now();
         send(&mut session, client(0), &hello_playing(1), now);
         send(&mut session, client(1), &hello_playing(1), now);
-        send(&mut session, client(0), &Packet::Bye, now);
+        send(&mut session, client(0), &GONE, now);
         // One player of the first game is still here.
         assert_eq!(
             send(&mut session, client(2), &hello_playing(2), now),
             Some(Packet::Rejected(RejectReason::WrongGame(1)))
         );
-        send(&mut session, client(1), &Packet::Bye, now);
+        send(&mut session, client(1), &GONE, now);
         assert_eq!(
-            send(&mut session, client(2), &hello_playing(2), now),
-            Some(Packet::Welcome { player: id(0) })
+            welcomed(send(&mut session, client(2), &hello_playing(2), now)),
+            Some(id(0))
         );
         assert_eq!(
             send(&mut session, client(3), &hello_playing(1), now),
@@ -1930,7 +1999,7 @@ mod tests {
         let start = Instant::now();
         send(&mut session, client(0), &hello(), start);
         send(&mut session, client(1), &hello(), start);
-        send(&mut session, client(0), &Packet::Bye, start);
+        send(&mut session, client(0), &GONE, start);
 
         // Player 0 left; player 1 stays quiet past the timeout.
         let later = start + Config::default().player_timeout + Duration::from_millis(1);
@@ -1945,8 +2014,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            send(&mut session, client(5), &hello(), later),
-            Some(Packet::Welcome { player: id(0) })
+            welcomed(send(&mut session, client(5), &hello(), later)),
+            Some(id(0))
         );
     }
 
@@ -2119,7 +2188,7 @@ mod tests {
         punch_from_0(&mut session, 1, 0, now);
         assert_eq!(hurts_for(&mut session, client(1), 1, now).len(), 1);
         // Gone before player 1's bridge said it had it.
-        send(&mut session, client(0), &Packet::Bye, now);
+        send(&mut session, client(0), &GONE, now);
         assert_eq!(hurts_for(&mut session, client(1), 3, now), []);
     }
 
@@ -2471,7 +2540,7 @@ mod tests {
         assert!(added(&mut session) > 0);
 
         // Gone, and back at once from the same address and another port.
-        send(&mut session, client(1), &Packet::Bye, now);
+        send(&mut session, client(1), &GONE, now);
         let again = SocketAddr::from((client(1).ip(), 9000));
         send(&mut session, again, &hello(), now);
         session.take_events();
@@ -2524,7 +2593,7 @@ mod tests {
         assert!(!refused(&mut session));
 
         // Gone, and back at once from the same address and another port.
-        send(&mut session, client(1), &Packet::Bye, now);
+        send(&mut session, client(1), &GONE, now);
         let again = SocketAddr::from((client(1).ip(), 9000));
         send(&mut session, again, &hello(), now);
         send(&mut session, again, &playing, now);
@@ -2546,6 +2615,7 @@ mod tests {
                 // Peach comes already dressed; the others take what their numbers give.
                 outfit: Outfit::named("pink").filter(|_| port == 2),
                 host_password: if port == 0 { "my own" } else { "" }.to_owned(),
+                returning: None,
             };
             send(&mut session, client(port), &introduce, now);
         }
@@ -2635,6 +2705,7 @@ mod tests {
             name: Name::new("Wario"),
             outfit: None,
             host_password: "a guess".to_owned(),
+            returning: None,
         };
         send(&mut session, client(3), &guess, now);
         assert!(
@@ -2655,6 +2726,7 @@ mod tests {
             name: Name::new("Wario"),
             outfit: None,
             host_password: "my own".to_owned(),
+            returning: None,
         };
         send(session, client(port), &introduce, now);
     }
@@ -2684,19 +2756,255 @@ mod tests {
         assert!(told.contains("Mario is the host"), "{told}");
     }
 
+    /// The token the player at `port` was given, as their bridge has it from its Welcome,
+    /// which a Hello sent again brings again.
+    fn token_of(session: &mut Session, port: u16, now: Instant) -> Token {
+        match send(session, client(port), &hello(), now) {
+            Some(Packet::Welcome { token, .. }) => token,
+            other => unreachable!("the player at {port} is not in: {other:?}"),
+        }
+    }
+
+    /// Has a bridge join from `port` asking for `name`, showing `returning`, as one joining
+    /// again does, and knowing the host password if `knows`.
+    fn join_again(
+        session: &mut Session,
+        (port, name): (u16, &str),
+        (returning, knows): (Option<Token>, bool),
+        now: Instant,
+    ) {
+        send(session, client(port), &hello(), now);
+        let introduce = Packet::Introduce {
+            name: Name::new(name),
+            outfit: None,
+            host_password: if knows { "my own" } else { "" }.to_owned(),
+            returning,
+        };
+        send(session, client(port), &introduce, now);
+    }
+
+    /// When a session loses everyone who was in `named_session` at `now`, who were last heard
+    /// then: a moment past the timeout.
+    fn all_lost(now: Instant) -> Instant {
+        now + Config::default().player_timeout + Duration::from_millis(1)
+    }
+
+    /// When nothing is held any longer for those lost at `lost`.
+    fn too_late(lost: Instant) -> Instant {
+        lost + REJOIN_WINDOW + Config::default().player_timeout + Duration::from_secs(1)
+    }
+
+    fn role_of(session: &Session, name: &str) -> Option<Role> {
+        let roster = session.roster();
+        let entry = roster.iter().find(|entry| entry.name.as_str() == name);
+        entry.map(|entry| entry.role)
+    }
+
     #[test]
-    fn a_host_gone_silent_gives_way_to_whoever_comes_with_the_password() {
+    fn players_lost_and_back_with_their_tokens_have_their_names_and_roles_from_anywhere() {
         let now = Instant::now();
         let mut session = named_session(now);
+        say(&mut session, 0, 0, "/mod Luigi", now);
+        let mario = token_of(&mut session, 0, now);
+        let luigi = token_of(&mut session, 1, now);
+
+        let lost = all_lost(now);
+        session.tick(lost);
+        assert_eq!(session.players(), []);
         session.take_events();
 
-        // As the host's own bridge does, joining again once its connection came back.
-        join_knowing_the_host_password(&mut session, 3, now + HOST_SILENT_AFTER);
+        // Back from addresses of their own, as after a router gave them others, and asking
+        // for other names: the token is who they are, and the host password is not needed.
+        join_again(&mut session, (10, "Somebody"), (Some(mario), false), lost);
+        join_again(&mut session, (11, "Luigi"), (Some(luigi), false), lost);
 
-        assert_eq!(hosts(&session), ["Wario"]);
+        assert_eq!(names(&session), ["Mario", "Luigi"]);
+        assert_eq!(hosts(&session), ["Mario"]);
+        assert_eq!(role_of(&session, "Luigi"), Some(Role::Moderator));
         let events = session.take_events();
-        assert!(events.contains(&Event::RoleChanged(id(0), Role::Player)));
-        assert!(events.contains(&Event::RoleChanged(id(3), Role::Host)));
+        assert!(events.contains(&Event::RoleChanged(id(0), Role::Host)));
+        assert!(events.contains(&Event::RoleChanged(id(1), Role::Moderator)));
+    }
+
+    /// A bridge that joined again and lost the server before its roster said it was in cannot
+    /// know whether its token was taken: it shows the one it came back with, which still works.
+    #[test]
+    fn a_player_lost_twice_comes_back_with_either_token() {
+        let now = Instant::now();
+        let (lost, lost_again) = (all_lost(now), all_lost(all_lost(now)));
+        for shows_the_second in [false, true] {
+            let mut session = named_session(now);
+            let mario = token_of(&mut session, 0, now);
+            session.tick(lost);
+            join_again(&mut session, (10, "Mario"), (Some(mario), false), lost);
+            let second = token_of(&mut session, 10, lost);
+            session.tick(lost_again);
+
+            let shown = Some(if shows_the_second { second } else { mario });
+            join_again(&mut session, (11, "Luigi"), (shown, false), lost_again);
+            assert_eq!(hosts(&session), ["Mario"], "{shows_the_second}");
+        }
+    }
+
+    #[test]
+    fn a_player_back_before_they_timed_out_takes_the_place_of_the_connection_they_lost() {
+        let now = Instant::now();
+        let mut session = named_session(now);
+        let mario = token_of(&mut session, 0, now);
+        session.take_events();
+
+        // Silent, and not yet given up: the connection is gone, and the server cannot tell.
+        let later = now + Duration::from_secs(3);
+        join_again(&mut session, (10, "Mario"), (Some(mario), true), later);
+
+        assert!(!session.is_player(client(0)) && session.is_player(client(10)));
+        assert_eq!(names(&session), ["Luigi", "Peach", "Mario"]);
+        assert_eq!(hosts(&session), ["Mario"]);
+        assert!(session.take_events().contains(&Event::TimedOut(id(0))));
+    }
+
+    /// The lines a player is told, with every number taken out, so that two players told the
+    /// same of names numbered apart can be compared.
+    fn told_without_numbers(session: &mut Session, port: u16, now: Instant) -> Vec<String> {
+        let told = chat_for(session, port, now).into_iter();
+        let without = told.map(|line| line.replace(|letter: char| letter.is_ascii_digit(), ""));
+        without.collect()
+    }
+
+    #[test]
+    fn nobody_without_the_token_takes_the_name_or_role_of_a_player_who_may_come_back() {
+        let now = Instant::now();
+        let mut session = named_session(now);
+        let mario = token_of(&mut session, 0, now);
+
+        // Mario has gone silent, and someone else who knows the host password asks for his name.
+        let silent = now + Duration::from_secs(3);
+        join_again(&mut session, (3, "Mario"), (None, true), silent);
+        assert!(session.is_player(client(0)), "removed for another");
+        assert_eq!(names(&session), ["Mario", "Luigi", "Peach", "Mario 2"]);
+        assert_eq!(hosts(&session), ["Mario"]);
+        let told = chat_for(&mut session, 3, silent).join(" ");
+        assert!(told.contains("Mario is the host"), "{told}");
+
+        // Mario is given up, and his name and role are kept for him: two more ask for them,
+        // one with a token that is not his. Each is told just what the other is.
+        let lost = all_lost(now);
+        session.tick(lost);
+        join_again(&mut session, (4, "mario"), (None, true), lost);
+        let without = told_without_numbers(&mut session, 4, lost);
+        let guessed = Token::generate().ok();
+        join_again(&mut session, (5, "mario"), (guessed, true), lost);
+        assert_eq!(told_without_numbers(&mut session, 5, lost), without);
+        let told = without.join(" ");
+        assert!(told.contains("Mario is the host"), "{told}");
+        assert_eq!(hosts(&session), [""; 0]);
+        for port in [4, 5] {
+            let is_a_mario = |listed: &crate::Listed| {
+                listed.address == client(port) && listed.name.starts_with("mario ")
+            };
+            let named = session.listing(lost).into_iter().find(is_a_mario);
+            let is_player = named.is_some_and(|listed| listed.role == Role::Player);
+            assert!(is_player, "{port}");
+        }
+
+        // And he has them back with his token.
+        join_again(&mut session, (6, "Mario"), (Some(mario), false), lost);
+        assert_eq!(hosts(&session), ["Mario"]);
+        let all = names(&session);
+        let marios = all.iter().filter(|name| *name == "Mario").count();
+        assert_eq!(marios, 1, "{all:?}");
+    }
+
+    #[test]
+    fn a_token_of_a_player_removed_of_another_session_or_too_late_gives_nothing() {
+        let now = Instant::now();
+        let lost = all_lost(now);
+
+        // Removed by the host: no way back to the role they had.
+        let mut session = named_session(now);
+        say(&mut session, 0, 0, "/mod Luigi", now);
+        let luigi = token_of(&mut session, 1, now);
+        session.kick(id(1), RemoveReason::Kicked);
+        join_again(&mut session, (10, "Luigi"), (Some(luigi), false), now);
+        assert_eq!(role_of(&session, "Luigi"), Some(Role::Player));
+
+        // Another session's: its own Mario lost, a token of the first session's claims nothing.
+        let mut other = named_session(now);
+        let theirs = token_of(&mut session, 0, now);
+        other.tick(lost);
+        join_again(&mut other, (10, "Mario"), (Some(theirs), false), lost);
+        assert_eq!(names(&other), ["Mario 2"]);
+        assert_eq!(hosts(&other), [""; 0]);
+
+        // Too late: what was kept for him is gone, and his name, being free, is all he gets.
+        let mut session = named_session(now);
+        let mario = token_of(&mut session, 0, now);
+        let expired = too_late(lost);
+        session.tick(lost);
+        session.tick(expired);
+        join_again(&mut session, (10, "Mario"), (Some(mario), false), expired);
+        assert_eq!(names(&session), ["Mario"]);
+        assert_eq!(hosts(&session), [""; 0]);
+    }
+
+    #[test]
+    fn a_player_who_leaves_for_good_frees_their_name_and_role_at_once() {
+        let now = Instant::now();
+        let mut session = named_session(now);
+        let peach = token_of(&mut session, 2, now);
+        send(&mut session, client(0), &GONE, now);
+        // Peach's bridge says it is coming back.
+        let returning = Packet::Bye { returning: true };
+        send(&mut session, client(2), &returning, now);
+
+        join_knowing_the_host_password(&mut session, 3, now);
+        join_again(&mut session, (4, "Peach"), (None, false), now);
+        assert_eq!(hosts(&session), ["Wario"]);
+        assert_eq!(names(&session), ["Wario", "Luigi", "Peach 2"]);
+
+        join_again(&mut session, (5, "Peach"), (Some(peach), false), now);
+        assert!(names(&session).contains(&"Peach".to_owned()));
+    }
+
+    #[test]
+    fn a_host_who_may_come_back_comes_back_a_player_if_the_role_was_passed_on_meanwhile() {
+        let now = Instant::now();
+        let mut session = named_session(now);
+        let mario = token_of(&mut session, 0, now);
+        let lost = all_lost(now);
+        // Luigi is still here as Mario is lost, and the server's owner makes him the host.
+        send(&mut session, client(1), &Packet::Ping { id: 1 }, lost);
+        session.tick(lost);
+        assert_eq!(session.make_host(id(1)), Ok(()));
+
+        join_again(&mut session, (10, "Mario"), (Some(mario), false), lost);
+        assert_eq!(hosts(&session), ["Luigi"]);
+        assert_eq!(role_of(&session, "Mario"), Some(Role::Player));
+    }
+
+    #[test]
+    fn the_hosts_role_goes_to_one_who_knows_the_password_once_its_holder_cannot_come_back() {
+        let now = Instant::now();
+        let mut session = named_session(now);
+        let later = now + Duration::from_secs(3);
+        join_knowing_the_host_password(&mut session, 3, later);
+        assert_eq!(hosts(&session), ["Mario"]);
+
+        let lost = all_lost(now);
+        session.tick(lost);
+        assert_eq!(hosts(&session), [""; 0], "held for Mario");
+        session.take_events();
+
+        // Wario is still here when Mario can no longer come back.
+        let expired = too_late(lost);
+        send(&mut session, client(3), &Packet::Ping { id: 1 }, expired);
+        session.tick(expired);
+        assert_eq!(hosts(&session), ["Wario"]);
+        assert!(
+            session
+                .take_events()
+                .contains(&Event::RoleChanged(id(3), Role::Host))
+        );
     }
 
     #[test]
@@ -2718,6 +3026,7 @@ mod tests {
             name: Name::new(name),
             outfit: None,
             host_password: String::new(),
+            returning: None,
         };
         send(session, client(port), &introduce, now);
     }
@@ -2746,24 +3055,6 @@ mod tests {
         assert!(!chat_for(&mut session, 1, now).join(" ").contains("taken"));
     }
 
-    #[test]
-    fn a_player_who_comes_back_has_their_name_from_the_silent_self_they_left() {
-        let now = Instant::now();
-        let mut session = named_session(now);
-        session.take_events();
-
-        // As after a bridge is closed and started again, before the server gave the old one up.
-        join_as(&mut session, 3, "Mario", now + HOST_SILENT_AFTER);
-
-        // One Mario, with no number after the name: the newcomer, listed by their own number.
-        assert_eq!(names(&session), ["Luigi", "Peach", "Mario"]);
-        let events = session.take_events();
-        assert!(events.contains(&Event::TimedOut(id(0))), "{events:?}");
-        // The one who came is the Mario there now, and not the one who went.
-        assert_eq!(session.players().len(), 3);
-        assert!(session.is_player(client(3)) && !session.is_player(client(0)));
-    }
-
     /// A server with no host password has no host until its owner names one: every bridge
     /// that knows none gives an empty one, which must match nothing.
     #[test]
@@ -2776,6 +3067,7 @@ mod tests {
                 name: None,
                 outfit: None,
                 host_password: String::new(),
+                returning: None,
             };
             send(&mut session, client(port), &introduce, now);
         }
@@ -2805,9 +3097,11 @@ mod tests {
             name: Name::new("Mario"),
             outfit: None,
             host_password: String::new(),
+            returning: None,
         };
 
-        send(&mut session, client(1), &claim, now + HOST_SILENT_AFTER);
+        let later = now + Duration::from_secs(3);
+        send(&mut session, client(1), &claim, later);
 
         assert_eq!(names(&session), ["Mario", "Luigi", "Peach"]);
         assert_eq!(session.take_events(), []);
@@ -2830,6 +3124,7 @@ mod tests {
             name: Name::new("Mario"),
             outfit: None,
             host_password: String::new(),
+            returning: None,
         };
         send(&mut session, client(3), &claim, later);
 
@@ -2853,6 +3148,7 @@ mod tests {
                 name: Name::new(name),
                 outfit: None,
                 host_password: String::new(),
+                returning: None,
             };
             send(&mut session, address, &introduce, now);
         }
@@ -2877,7 +3173,7 @@ mod tests {
         // A removal is of the player it named. If they leave before it is carried out and a
         // newcomer has their number, the newcomer is not the one removed.
         say(&mut session, 0, 4, "/kick Toad", now);
-        send(&mut session, from_address_of(1), &Packet::Bye, now);
+        send(&mut session, from_address_of(1), &GONE, now);
         send(&mut session, client(7), &hello(), now);
         assert!(session.is_player(client(7)));
         assert_eq!(session.take_orders(), []);

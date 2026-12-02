@@ -5,7 +5,9 @@
 //! with the right key, so the server learns of a wrong password at once. The server's reply
 //! carries its own long-term public key and proves it holds the private half: the password says
 //! who may join, and that key says which server was reached, since every player knows the
-//! password and could otherwise pose as the server. Every packet afterwards is sealed with
+//! password and could otherwise pose as the server. The first message is bound to the cookie
+//! the server gave the client's address (`Binding`), so it cannot be replayed from another.
+//! Every packet afterwards is sealed with
 //! ChaCha20-Poly1305 under an explicit nonce, because UDP loses and reorders packets, and a
 //! window of recent nonces turns away replays.
 //!
@@ -64,11 +66,40 @@ pub fn derive_key(password: &str, salt: &Salt) -> Result<Key, SecureError> {
     Ok(key)
 }
 
-fn builder(key: &Key) -> Result<Builder<'_>, SecureError> {
+/// What a client's first handshake message is made for, and good for nothing else: the cookie
+/// the server gave the client's address, and the game the client says it plays, both sent in
+/// the clear beside the message in its `Hello`.
+///
+/// Both ends mix these into the handshake as its prologue, so the message decrypts only beside
+/// the cookie it was made with. A cookie is the server's keyed hash of an address, and so a
+/// message seen on the way and sent again from another address, which can only have that
+/// address's own cookie, does not decrypt: whoever replays it joins nothing. Nor can the game
+/// beside it be changed on the way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub cookie: u64,
+    pub game: u8,
+}
+
+/// The words that begin every prologue, so that no other use of the same key and pattern can
+/// be taken for a join.
+const PROLOGUE_LABEL: &[u8] = b"B3313 join";
+
+impl Binding {
+    fn prologue(self) -> Vec<u8> {
+        let mut prologue = PROLOGUE_LABEL.to_vec();
+        prologue.extend_from_slice(&self.cookie.to_be_bytes());
+        prologue.push(self.game);
+        prologue
+    }
+}
+
+/// A handshake under `key`, whose first message is made for `prologue` alone.
+fn builder<'a>(key: &'a Key, prologue: &'a [u8]) -> Result<Builder<'a>, SecureError> {
     let params = NOISE_PATTERN
         .parse()
         .map_err(|error: snow::Error| SecureError(format!("noise pattern: {error}")))?;
-    Ok(Builder::new(params).psk(0, key)?)
+    Ok(Builder::new(params).psk(0, key)?.prologue(prologue)?)
 }
 
 /// The size of either half of a server's key.
@@ -211,7 +242,7 @@ impl ServerKey {
     /// # Errors
     /// Fails if the system gives no random numbers.
     pub fn generate() -> Result<Self, SecureError> {
-        let pair = builder(&[0; 32])?.generate_keypair()?;
+        let pair = builder(&[0; 32], &[])?.generate_keypair()?;
         let private = <[u8; KEY_SIZE]>::try_from(pair.private.as_slice())
             .map_err(|_| SecureError("the new key has the wrong size".to_owned()))?;
         Self::from_private(private)
@@ -224,16 +255,18 @@ impl ServerKey {
     /// curve's arithmetic stays `snow`'s.
     fn from_private(private: [u8; KEY_SIZE]) -> Result<Self, SecureError> {
         let psk = [0; 32];
-        let (initiator, hello) = Initiator::start(&psk, &[])?;
-        let mut state = builder(&psk)?
-            .local_private_key(&private)?
-            .build_responder()?;
-        let mut buffer = vec![0; HANDSHAKE_BUFFER];
-        state.read_message(&hello, &mut buffer)?;
-        let length = state.write_message(&[], &mut buffer)?;
-        let reply = buffer.get(..length).unwrap_or_default();
-        let (_, _, public) = initiator.finish(reply)?;
-        Ok(Self { private, public })
+        let binding = Binding { cookie: 0, game: 0 };
+        let (initiator, hello) = Initiator::start(&psk, binding, &[])?;
+        // Its public half is not known yet, and the responder reads only the private one.
+        let mut key = Self {
+            private,
+            public: PublicKey([0; KEY_SIZE]),
+        };
+        let (responder, _) = Responder::accept(&psk, &key, binding, &hello)?;
+        let (_, reply) = responder.finish(&[])?;
+        let (_, _, public) = initiator.finish(&reply)?;
+        key.public = public;
+        Ok(key)
     }
 
     /// The public half, which players' bridges check.
@@ -259,20 +292,87 @@ impl ServerKey {
     }
 }
 
+/// The size of a `Token`: far more than anyone could guess within the time it is honoured.
+pub const TOKEN_SIZE: usize = 16;
+
+/// A secret the server gives a player as they join, inside the handshake's encrypted reply,
+/// and that player's bridge alone shows again, sealed, when it joins again after losing the
+/// server: what tells the server it is the same player, wherever they now join from.
+///
+/// Never shown: its `Debug` says nothing of it, and two are compared in constant time, so that
+/// how long a comparison took tells nothing of how much of a guess was right.
+#[derive(Clone, Copy)]
+pub struct Token([u8; TOKEN_SIZE]);
+
+impl Token {
+    /// A new token, from the system's random numbers.
+    ///
+    /// # Errors
+    /// Fails if the system gives no random numbers.
+    pub fn generate() -> Result<Self, SecureError> {
+        // A new private key is nothing but random bytes from the system (snow's resolver
+        // fills it with `getrandom`), the source the server's own key comes from.
+        let pair = builder(&[0; 32], &[])?.generate_keypair()?;
+        let bytes = pair
+            .private
+            .first_chunk::<TOKEN_SIZE>()
+            .copied()
+            .ok_or_else(|| SecureError("the new key has the wrong size".to_owned()))?;
+        Ok(Self(bytes))
+    }
+
+    /// The token as the wire carries it.
+    #[must_use]
+    pub(crate) const fn bytes(&self) -> &[u8; TOKEN_SIZE] {
+        &self.0
+    }
+
+    /// The token the wire carried.
+    #[must_use]
+    pub(crate) const fn from_bytes(bytes: [u8; TOKEN_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl PartialEq for Token {
+    fn eq(&self, other: &Self) -> bool {
+        // Every byte is looked at whatever the first that differs: no early way out.
+        let differences = self
+            .0
+            .iter()
+            .zip(other.0)
+            .fold(0, |seen, (mine, theirs)| seen | (mine ^ theirs));
+        std::hint::black_box(differences) == 0
+    }
+}
+
+impl Eq for Token {}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
 /// The client's half of a handshake in progress.
 #[derive(Debug)]
 pub struct Initiator(HandshakeState);
 
 impl Initiator {
-    /// Starts a handshake, returning the first message to send, which carries `payload`
-    /// under the password's key: what the client says of the save its game plays
-    /// (`joining::Claim`), or nothing.
+    /// Starts a handshake, returning the first message to send, which is made for `binding`
+    /// alone and carries `payload` under the password's key: what the client says of the save
+    /// its game plays (`joining::Claim`). A new cookie needs a new message.
     ///
     /// # Errors
     /// Fails if Noise cannot set up, which only a broken build would cause, or the payload is
     /// too large for one message.
-    pub fn start(key: &Key, payload: &[u8]) -> Result<(Self, Vec<u8>), SecureError> {
-        let mut state = builder(key)?.build_initiator()?;
+    pub fn start(
+        key: &Key,
+        binding: Binding,
+        payload: &[u8],
+    ) -> Result<(Self, Vec<u8>), SecureError> {
+        let prologue = binding.prologue();
+        let mut state = builder(key, &prologue)?.build_initiator()?;
         let mut message = vec![0; HANDSHAKE_BUFFER];
         let length = state.write_message(payload, &mut message)?;
         message.truncate(length);
@@ -306,17 +406,21 @@ pub struct Responder(HandshakeState);
 
 impl Responder {
     /// Reads a client's first handshake message, as the server whose key is `server`, and
-    /// returns what the message carried with it: nothing, from a client of before any said
-    /// anything there.
+    /// returns what the message carried with it. `binding` is what came beside it: the
+    /// cookie, which the caller has checked is the one given to the sender's address, and
+    /// the game.
     ///
     /// # Errors
-    /// Fails if the message is malformed or was made with another key, as with a wrong password.
+    /// Fails if the message is malformed, was made with another key, as with a wrong password,
+    /// or was made for another binding, as one replayed from another address is.
     pub fn accept(
         key: &Key,
         server: &ServerKey,
+        binding: Binding,
         message: &[u8],
     ) -> Result<(Self, Vec<u8>), SecureError> {
-        let mut state = builder(key)?
+        let prologue = binding.prologue();
+        let mut state = builder(key, &prologue)?
             .local_private_key(&server.private)?
             .build_responder()?;
         let mut payload = vec![0; HANDSHAKE_BUFFER];
@@ -438,32 +542,35 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::{
-        Channel, Initiator, KEY_TEXT_LENGTH, Key, PublicKey, Responder, SecureError, ServerKey,
-        derive_key, join_code, split_join_code,
+        Binding, Channel, Initiator, KEY_TEXT_LENGTH, Key, PublicKey, Responder, SecureError,
+        ServerKey, Token, derive_key, join_code, split_join_code,
     };
 
     const SALT: [u8; 16] = [7; 16];
+    /// What the tests' first messages are made for, as a client that was given cookie 41 and
+    /// plays game 2 makes them.
+    const BOUND: Binding = Binding {
+        cookie: 41,
+        game: 2,
+    };
 
     /// A handshake between two keys, as a client and server with these passwords would run it.
     fn connect(client: &Key, server: &Key) -> Result<(Channel, Channel, Vec<u8>), SecureError> {
-        let (initiator, hello) = Initiator::start(client, &[])?;
-        let (responder, _) = Responder::accept(server, &ServerKey::generate()?, &hello)?;
+        let (initiator, hello) = Initiator::start(client, BOUND, &[])?;
+        let (responder, _) = Responder::accept(server, &ServerKey::generate()?, BOUND, &hello)?;
         let (server_channel, reply) = responder.finish(b"welcome")?;
         let (client_channel, payload, _) = initiator.finish(&reply)?;
         Ok((client_channel, server_channel, payload))
     }
 
     #[test]
-    fn the_first_message_carries_what_the_client_says_and_nothing_from_one_of_before()
-    -> Result<(), SecureError> {
+    fn the_first_message_carries_what_the_client_says() -> Result<(), SecureError> {
         let key = derive_key("hunter2", &SALT)?;
         let server = ServerKey::generate()?;
-        // A client of before any said anything there, and one that does.
         for said in [&b""[..], b"\x03\x00\x00\x00\x00\x00\x00\x00\x07"] {
-            let (initiator, hello) = Initiator::start(&key, said)?;
-            let (responder, heard) = Responder::accept(&key, &server, &hello)?;
+            let (initiator, hello) = Initiator::start(&key, BOUND, said)?;
+            let (responder, heard) = Responder::accept(&key, &server, BOUND, &hello)?;
             assert_eq!(heard, said);
-            // The handshake goes on as it did.
             let (_, reply) = responder.finish(b"welcome")?;
             let (_, payload, met) = initiator.finish(&reply)?;
             assert_eq!(
@@ -473,16 +580,38 @@ mod tests {
         }
         // Under the password's key: with another, it is not read at all.
         let wrong = derive_key("hunter3", &SALT)?;
-        let (_, hello) = Initiator::start(&wrong, b"\x01")?;
-        assert!(Responder::accept(&key, &server, &hello).is_err());
+        let (_, hello) = Initiator::start(&wrong, BOUND, b"\x01")?;
+        assert!(Responder::accept(&key, &server, BOUND, &hello).is_err());
+        Ok(())
+    }
+
+    /// A first message seen on the way is worth nothing beside another cookie, as whoever sends
+    /// it again from another address has, or beside another game.
+    #[test]
+    fn a_first_message_is_read_only_beside_what_it_was_made_for() -> Result<(), SecureError> {
+        let key = derive_key("hunter2", &SALT)?;
+        let server = ServerKey::generate()?;
+        let (_, hello) = Initiator::start(&key, BOUND, b"\x02")?;
+        let elsewhere = Binding {
+            cookie: BOUND.cookie ^ 4,
+            ..BOUND
+        };
+        let other_game = Binding { game: 3, ..BOUND };
+        for binding in [elsewhere, other_game] {
+            let read = Responder::accept(&key, &server, binding, &hello);
+            assert!(read.is_err(), "read beside {binding:?}");
+        }
+        assert!(Responder::accept(&key, &server, BOUND, &hello).is_ok());
         Ok(())
     }
 
     /// The key a client meets at a server that has `server`, both with one password.
     fn key_met(server: &ServerKey) -> Result<PublicKey, SecureError> {
         let key = derive_key("hunter2", &SALT)?;
-        let (initiator, hello) = Initiator::start(&key, &[])?;
-        let (_, reply) = Responder::accept(&key, server, &hello)?.0.finish(b"")?;
+        let (initiator, hello) = Initiator::start(&key, BOUND, &[])?;
+        let (_, reply) = Responder::accept(&key, server, BOUND, &hello)?
+            .0
+            .finish(b"")?;
         let (_, _, met) = initiator.finish(&reply)?;
         Ok(met)
     }
@@ -507,6 +636,29 @@ mod tests {
         assert_eq!(key_met(&restored)?, server.public());
         assert!(!format!("{server:?}").contains(&kept), "shown in a log");
         assert!(ServerKey::from_private_text("not a key").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tokens_are_unlike_each_other_and_never_shown() -> Result<(), SecureError> {
+        let tokens: Result<Vec<Token>, _> = (0..64).map(|_| Token::generate()).collect();
+        let tokens = tokens?;
+        for (index, token) in tokens.iter().enumerate() {
+            let alike = tokens.iter().filter(|other| *other == token).count();
+            assert_eq!(alike, 1, "token {index} drawn twice");
+        }
+        let token = tokens.first().copied().ok_or(SecureError(String::new()))?;
+        assert_eq!(Token::from_bytes(*token.bytes()), token);
+        // One byte off is another token, wherever the byte is.
+        for at in 0..super::TOKEN_SIZE {
+            let mut bytes = *token.bytes();
+            if let Some(byte) = bytes.get_mut(at) {
+                *byte ^= 1;
+            }
+            assert_ne!(Token::from_bytes(bytes), token, "byte {at}");
+        }
+        // Nothing of it in a log line, nor in a packet's, which shows its fields.
+        assert_eq!(format!("{token:?}"), "Token(..)");
         Ok(())
     }
 
@@ -562,8 +714,8 @@ mod tests {
     fn a_wrong_password_is_caught_by_the_first_message() -> Result<(), SecureError> {
         let right = derive_key("hunter2", &SALT)?;
         let wrong = derive_key("hunter3", &SALT)?;
-        let (_, hello) = Initiator::start(&wrong, &[])?;
-        assert!(Responder::accept(&right, &ServerKey::generate()?, &hello).is_err());
+        let (_, hello) = Initiator::start(&wrong, BOUND, &[])?;
+        assert!(Responder::accept(&right, &ServerKey::generate()?, BOUND, &hello).is_err());
         // The salt matters as much as the password.
         assert_ne!(derive_key("hunter2", &[8; 16])?, right);
         Ok(())

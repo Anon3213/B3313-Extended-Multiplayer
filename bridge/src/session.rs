@@ -594,9 +594,10 @@ fn rejoin<M: ProcessMemory>(
         }
         let now = Instant::now();
         play_alone(mailbox, link, me, time_left(deadline, now), now).map_err(End::GameClosed)?;
-        // To a server that is there again but still has this player down as here: so the
-        // name they had is free when they ask for it. One that started again ignores it.
-        link.connection.leave();
+        // To a server that is there again but still has this player down as here: so their
+        // place is free, and their name and role kept for them, when they ask again. One that
+        // started again ignores it.
+        link.connection.leave_to_return();
         // Read again each time: the player may have started another game meanwhile.
         let game = mailbox.game().map_err(End::GameClosed)?;
         // The name may lead elsewhere by now, as when the server's router started again
@@ -654,6 +655,10 @@ fn rejoin<M: ProcessMemory>(
     let mut joined = joined;
     // The coins collected as the server went silent, which it never had.
     joined.carry_coins_from(link.connection);
+    // Who the player was there, which only this bridge can show: a server that still keeps
+    // their name and role gives them back. A server started again knows nobody, and the
+    // player joins it as anyone does.
+    joined.come_back_from(link.connection);
     *link.connection = joined;
     link.session.start_again(Instant::now());
     link.people.rejoined();
@@ -1519,6 +1524,56 @@ mod tests {
             let rows = String::from_utf8_lossy(&rows).into_owned();
             assert!(rows.contains("Connection lost"), "{rows}");
             assert!(rows.contains("Joined again"), "{rows}");
+            Ok(())
+        })
+    }
+
+    /// A connection that drops and comes back while the server runs on: the bridge joins again
+    /// from a socket of its own, so from another address, and the player is who they were,
+    /// though someone else who knows the host password asked for their name meanwhile.
+    #[test]
+    fn a_bridge_back_at_a_server_that_ran_on_has_its_players_name_and_role() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        let config = Config {
+            host_password: "my own".to_owned(),
+            ..Config::default()
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, config, &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let process = game();
+            make_ready(&process)?;
+            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let options = Options {
+                name: "Mario".to_owned(),
+                host_password: "my own".to_owned(),
+                ..options(server)
+            };
+            let mut people = People::new(&options);
+            let mut connection = Connection::join(server, "", 0)?;
+            let mut session = Session::new(Instant::now());
+            let mut link = Link {
+                connection: &mut connection,
+                session: &mut session,
+                people: &mut people,
+            };
+            play_on(&mut link, &mailbox, |_, people| people.is_listed())?;
+            let mut other = Connection::join(server, "", 0)?;
+            other.introduce(b3313_protocol::Name::new("Mario").as_ref(), None, "my own")?;
+
+            let never = AtomicBool::new(false);
+            let rejoined = rejoin(&options, &never, &mailbox, &mut link, &mut |_| {});
+            assert!(rejoined.is_ok(), "{rejoined:?}");
+            let me = link.connection.player();
+            let is_back = |people: &People| {
+                let roster = people.roster();
+                let mine = roster.iter().find(|entry| entry.player == me);
+                mine.is_some_and(|entry| entry.name.as_str() == "Mario" && entry.role == Role::Host)
+            };
+            play_on(&mut link, &mailbox, |_, people| is_back(people))?;
+            assert!(is_back(link.people), "{:?}", link.people.roster());
             Ok(())
         })
     }

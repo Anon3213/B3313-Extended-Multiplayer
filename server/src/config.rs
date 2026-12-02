@@ -100,8 +100,8 @@ pub const SETTINGS: [Setting; 14] = [
                beside its key, one a version, so it is still\ngiven to whoever joins after \
                the server stops and starts again.\nown: the server's save is the one played \
                here. Each player's game is started with a save of the\nserver's that begins \
-               empty, and closed when they leave; their own save is never touched. It \
-               needs\nplayers' programs newer than version 0.4.10.\n`reset` at the server's \
+               empty, and closed when they leave; their own save is never touched.\n`reset` \
+               at the server's \
                console empties what keep or own has kept; under own, everyone then starts\n\
                from nothing.",
     },

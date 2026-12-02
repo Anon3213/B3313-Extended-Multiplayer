@@ -31,7 +31,15 @@ pub use reliable::{Ack, Inbox, OUTBOX_MOST, Outbox, Stream};
 /// snapshots in time by their tick, so both ends must agree on this.
 pub const TICK_INTERVAL: Duration = Duration::from_millis(33);
 
-pub const PROTOCOL_VERSION: u8 = 28;
+/// How long a bridge that lost its server goes on trying to join it again, and so how long the
+/// server keeps the name and role of a player it lost for their `secure::Token` to claim.
+pub const REJOIN_WINDOW: Duration = Duration::from_secs(120);
+
+/// Programs play together only at the same version: any other's packets do not decode, and a
+/// `Hello` of any other version is answered with a rejection in this version's packets, which
+/// is how a program learns that the other is newer or older. Raised by one for every change to
+/// what goes over the wire.
+pub const PROTOCOL_VERSION: u8 = 29;
 const MAGIC: [u8; 4] = *b"B3NP";
 const HEADER_SIZE: usize = MAGIC.len() + 2;
 
@@ -95,6 +103,11 @@ pub fn is_oversized_datagram(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(MESSAGE_TOO_LONG)
 }
 
+// Each kind of packet's byte. A new message takes an unused number (33 and on, or 21), a
+// `Packet` variant, an arm in `encode` (or the group it
+// belongs to) and in `decode`, and a place in the tests' `every_packet`; a message a player's
+// bridge sends travels sealed, so `is_unsealed_kind` stays as it is. It changes what goes over
+// the wire, so `PROTOCOL_VERSION` goes up by one, once for a release.
 const KIND_HELLO: u8 = 1;
 const KIND_WELCOME: u8 = 2;
 const KIND_REJECTED: u8 = 3;
@@ -389,20 +402,6 @@ pub enum RejectReason {
 /// On the wire, the code of `RejectReason::WrongGame`, which alone has a byte after it.
 const REJECT_WRONG_GAME: u8 = 4;
 
-/// What a server answers a program too old to play a save that is the server's own, in place
-/// of the handshake's reply: a rejection marked with the protocol version after this one.
-/// Such a program knows no word for "you are too old for this server" but that mark, at which
-/// it tells its player the server runs a newer version and to update, which is what they need
-/// to hear. No program that says which save it plays (`Claim`) is ever sent this.
-#[must_use]
-pub fn newer_program_needed() -> Vec<u8> {
-    let mut out = MAGIC.to_vec();
-    out.push(PROTOCOL_VERSION + 1);
-    out.push(KIND_REJECTED);
-    RejectReason::WrongVersion.encode(&mut out);
-    out
-}
-
 impl RejectReason {
     /// Writes the reason as it is on the wire: its code, and the session's game after the one
     /// reason that has it. `Reader::reject_reason` reads it back.
@@ -473,9 +472,12 @@ pub enum Packet {
         nonce: u64,
         sealed: Vec<u8>,
     },
-    /// Inside an `Accept`: the client's number in the session.
+    /// Inside an `Accept`: the client's number in the session, and the token that its bridge
+    /// shows (`Introduce`'s `returning`) when it joins again after losing the server, which
+    /// the handshake's encryption keeps from anyone else.
     Welcome {
         player: PlayerId,
+        token: secure::Token,
     },
     Rejected(RejectReason),
     /// Client's latest state. A higher `sequence` replaces a lower one, so late packets are ignored.
@@ -492,7 +494,12 @@ pub enum Packet {
         present: u16,
         players: Vec<PlayerUpdate>,
     },
-    Bye,
+    /// Client is leaving the session. `returning` if only this connection is, as before a
+    /// bridge joins again, so that the server keeps the player's name and role for their
+    /// token; otherwise the player leaves for good, and both are free at once.
+    Bye {
+        returning: bool,
+    },
     /// Client has no state to send in this send slot, but is still in the session. It uses up
     /// a `sequence` number like a `State`, so the numbers keep counting send slots.
     Alive {
@@ -564,11 +571,14 @@ pub enum Packet {
     /// Coins other players in the receiver's level collected, accepted by the server.
     CoinsCollected(Vec<Coin>),
     /// Client's name and outfit, if its player chose them, and the host password, if it has
-    /// one; sent until a `Roster` lists the client.
+    /// one; sent until a `Roster` lists the client. `returning` is the token its bridge was
+    /// given by the server last joined, if it is joining again: with it, the client is the
+    /// player who had that token, and has their name and role back.
     Introduce {
         name: Option<Name>,
         outfit: Option<Outfit>,
         host_password: String,
+        returning: Option<secure::Token>,
     },
     /// Everyone in the session, with their roles, outfits and names.
     Roster(Vec<RosterEntry>),
@@ -612,31 +622,13 @@ impl Packet {
         out.extend_from_slice(&MAGIC);
         out.push(PROTOCOL_VERSION);
         match self {
-            Self::Hello {
-                cookie,
-                game,
-                handshake,
-            } => encode_hello(&mut out, *cookie, *game, handshake),
-            Self::Challenge { cookie, salt } => {
-                out.push(KIND_CHALLENGE);
-                out.extend_from_slice(&cookie.to_be_bytes());
-                out.extend_from_slice(salt);
-            }
-            Self::Accept { handshake } => {
-                out.push(KIND_ACCEPT);
-                out.extend_from_slice(handshake);
-            }
-            Self::Sealed { nonce, sealed } => {
-                out.push(KIND_SEALED);
-                out.extend_from_slice(&nonce.to_be_bytes());
-                out.extend_from_slice(sealed);
-            }
-            Self::Welcome { player } => out.extend_from_slice(&[KIND_WELCOME, player.0]),
-            Self::Terms(terms) => out.extend_from_slice(&terms.encode(KIND_TERMS)),
-            Self::Rejected(reason) => {
-                out.push(KIND_REJECTED);
-                reason.encode(&mut out);
-            }
+            Self::Hello { .. }
+            | Self::Challenge { .. }
+            | Self::Accept { .. }
+            | Self::Sealed { .. }
+            | Self::Welcome { .. }
+            | Self::Terms(_)
+            | Self::Rejected(_) => self.encode_joining(&mut out),
             Self::State { sequence, state } => {
                 out.push(KIND_STATE);
                 out.extend_from_slice(&sequence.to_be_bytes());
@@ -647,7 +639,7 @@ impl Packet {
                 present,
                 players,
             } => encode_snapshot(&mut out, *tick, *present, players),
-            Self::Bye => out.push(KIND_BYE),
+            Self::Bye { returning } => out.extend_from_slice(&[KIND_BYE, u8::from(*returning)]),
             Self::Alive { sequence, away } => {
                 out.push(KIND_ALIVE);
                 out.extend_from_slice(&sequence.to_be_bytes());
@@ -709,6 +701,42 @@ impl Packet {
         out
     }
 
+    /// Writes a packet of joining or of the outer layer: a `Hello`, `Challenge`, `Accept`,
+    /// `Sealed`, or what an `Accept` carries.
+    fn encode_joining(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Hello {
+                cookie,
+                game,
+                handshake,
+            } => encode_hello(out, *cookie, *game, handshake),
+            Self::Challenge { cookie, salt } => {
+                out.push(KIND_CHALLENGE);
+                out.extend_from_slice(&cookie.to_be_bytes());
+                out.extend_from_slice(salt);
+            }
+            Self::Accept { handshake } => {
+                out.push(KIND_ACCEPT);
+                out.extend_from_slice(handshake);
+            }
+            Self::Sealed { nonce, sealed } => {
+                out.push(KIND_SEALED);
+                out.extend_from_slice(&nonce.to_be_bytes());
+                out.extend_from_slice(sealed);
+            }
+            Self::Welcome { player, token } => {
+                out.extend_from_slice(&[KIND_WELCOME, player.0]);
+                out.extend_from_slice(token.bytes());
+            }
+            Self::Terms(terms) => out.extend_from_slice(&terms.encode(KIND_TERMS)),
+            Self::Rejected(reason) => {
+                out.push(KIND_REJECTED);
+                reason.encode(out);
+            }
+            _ => {}
+        }
+    }
+
     /// Writes an `Introduce`, `Roster`, `Say` or `Said`: each text as a length byte and its
     /// characters, and a `Roster`'s entries and a `Said`'s lines after a count.
     fn encode_people(&self, out: &mut Vec<u8>) {
@@ -717,12 +745,17 @@ impl Packet {
                 name,
                 outfit,
                 host_password,
+                returning,
             } => {
                 out.push(KIND_INTRODUCE);
                 encode_text(out, name.as_ref().map_or("", Name::as_str));
                 out.push(outfit.map_or(NO_OUTFIT, Outfit::code));
                 let password = host_password.get(..MAX_HOST_PASSWORD_LENGTH);
                 encode_text(out, password.unwrap_or(host_password));
+                // A length, as a text's, of none or one whole token.
+                let token = returning.as_ref().map_or(&[][..], |token| token.bytes());
+                out.push(u8::try_from(token.len()).unwrap_or(0));
+                out.extend_from_slice(token);
             }
             Self::Roster(entries) => {
                 let entries = entries.get(..SESSION_SIZE).unwrap_or(entries);
@@ -783,6 +816,7 @@ impl Packet {
             KIND_SEALED => reader.sealed()?,
             KIND_WELCOME => Self::Welcome {
                 player: reader.player()?,
+                token: secure::Token::from_bytes(reader.array()?),
             },
             KIND_REJECTED => Self::Rejected(reader.reject_reason()?),
             KIND_TERMS => Self::Terms(Terms::decode(reader.array()?)),
@@ -791,14 +825,12 @@ impl Packet {
                 state: reader.array()?,
             },
             KIND_SNAPSHOT => reader.snapshot()?,
-            KIND_BYE => Self::Bye,
+            KIND_BYE => Self::Bye {
+                returning: reader.flag()?,
+            },
             KIND_ALIVE => Self::Alive {
                 sequence: u32::from_be_bytes(reader.array()?),
-                away: match reader.byte()? {
-                    0 => false,
-                    1 => true,
-                    _ => return Err(DecodeError::Malformed),
-                },
+                away: reader.flag()?,
             },
             KIND_OFFER_WORLD => Self::OfferWorld(Box::new(reader.array()?)),
             KIND_WORLD => Self::World(Box::new(reader.array()?)),
@@ -1036,6 +1068,15 @@ impl Reader<'_> {
         Ok(byte)
     }
 
+    /// A byte that is 0 for no and 1 for yes, and nothing else.
+    fn flag(&mut self) -> Result<bool, DecodeError> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DecodeError::Malformed),
+        }
+    }
+
     fn player(&mut self) -> Result<PlayerId, DecodeError> {
         PlayerId::new(self.byte()?).ok_or(DecodeError::Malformed)
     }
@@ -1064,10 +1105,18 @@ impl Reader<'_> {
         if password.len() > MAX_HOST_PASSWORD_LENGTH || !is_printable {
             return Err(DecodeError::Malformed);
         }
+        let host_password = String::from_utf8_lossy(password).into_owned();
+        let returning = match self.text()? {
+            [] => None,
+            token => Some(secure::Token::from_bytes(
+                token.try_into().map_err(|_| DecodeError::Malformed)?,
+            )),
+        };
         Ok(Packet::Introduce {
             name,
             outfit,
-            host_password: String::from_utf8_lossy(password).into_owned(),
+            host_password,
+            returning,
         })
     }
 
@@ -1333,6 +1382,31 @@ mod tests {
         Message::new(text).unwrap_or_else(|| unreachable!("the test's message is not empty"))
     }
 
+    fn token(byte: u8) -> super::secure::Token {
+        super::secure::Token::from_bytes([byte; super::secure::TOKEN_SIZE])
+    }
+
+    #[test]
+    fn a_token_shown_on_returning_is_whole_or_not_there() {
+        let returning = Packet::Introduce {
+            name: None,
+            outfit: None,
+            host_password: String::new(),
+            returning: Some(token(3)),
+        }
+        .encode();
+        // The token's length is its last but sixteen byte: any other length is no token.
+        let at = returning.len() - super::secure::TOKEN_SIZE - 1;
+        for length in [1, 15, 17, 255] {
+            let mut damaged = returning.clone();
+            if let Some(byte) = damaged.get_mut(at) {
+                *byte = length;
+            }
+            damaged.resize(at + 1 + usize::from(length), 3);
+            assert_eq!(Packet::decode(&damaged), Err(DecodeError::Malformed));
+        }
+    }
+
     fn roster_entry(player: u8, role: Role, name: &str) -> RosterEntry {
         RosterEntry {
             player: id(player),
@@ -1453,8 +1527,8 @@ mod tests {
         }
     }
 
-    /// One of each kind of packet, some at their largest.
-    fn every_packet() -> Vec<Packet> {
+    /// One of each kind of packet of joining.
+    fn joining_packets() -> Vec<Packet> {
         vec![
             Packet::Hello {
                 cookie: 0,
@@ -1477,12 +1551,22 @@ mod tests {
                 nonce: 5,
                 sealed: vec![6; 40],
             },
-            Packet::Welcome { player: id(15) },
+            Packet::Welcome {
+                player: id(15),
+                token: token(9),
+            },
             Packet::Rejected(RejectReason::Full),
             Packet::Rejected(RejectReason::WrongVersion),
             Packet::Rejected(RejectReason::WrongPassword),
             Packet::Rejected(RejectReason::WrongGame(3)),
             Packet::Rejected(RejectReason::OtherSave),
+        ]
+    }
+
+    /// One of each kind of packet, some at their largest.
+    fn every_packet() -> Vec<Packet> {
+        let mut packets = joining_packets();
+        packets.extend([
             Packet::Removed(RemoveReason::Kicked),
             Packet::Removed(RemoveReason::Banned),
             Packet::Removed(RemoveReason::Ended),
@@ -1497,7 +1581,8 @@ mod tests {
                 present: 0b1010,
                 players: vec![],
             },
-            Packet::Bye,
+            Packet::Bye { returning: false },
+            Packet::Bye { returning: true },
             Packet::Alive {
                 sequence: 9,
                 away: false,
@@ -1551,7 +1636,8 @@ mod tests {
                     })
                     .collect(),
             ),
-        ]
+        ]);
+        packets
     }
 
     #[test]
@@ -1609,11 +1695,13 @@ mod tests {
                 name: Name::new("Luigi"),
                 outfit: Outfit::named("green"),
                 host_password: "open sesame".to_owned(),
+                returning: Some(token(8)),
             },
             Packet::Introduce {
                 name: None,
                 outfit: None,
                 host_password: String::new(),
+                returning: None,
             },
             Packet::Roster(vec![
                 roster_entry(0, Role::Host, "Mario"),
@@ -1720,7 +1808,7 @@ mod tests {
         let encoded = hello.encode();
         assert_eq!(
             encoded.get(..16),
-            Some(&b"B3NP\x1C\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x30"[..])
+            Some(&b"B3NP\x1D\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x30"[..])
         );
         // Longer than the padding reaches, so every byte of it is needed.
         for length in 5..encoded.len() {
@@ -1748,7 +1836,7 @@ mod tests {
         .encode();
         assert_eq!(
             encoded.get(..10),
-            Some(&b"B3NP\x1C\x04\x01\x02\x03\x04"[..])
+            Some(&b"B3NP\x1D\x04\x01\x02\x03\x04"[..])
         );
         assert_eq!(encoded.len(), 10 + PLAYER_STATE_SIZE);
     }
@@ -1766,18 +1854,6 @@ mod tests {
     }
 
     #[test]
-    fn a_program_too_old_for_a_servers_save_reads_its_answer_as_a_newer_version() {
-        let answer = super::newer_program_needed();
-        // What a program of this protocol makes of it, which is all one of before can.
-        assert_eq!(
-            Packet::decode(&answer),
-            Err(DecodeError::WrongVersion(super::PROTOCOL_VERSION + 1))
-        );
-        // No larger than the Hello it answers, as nothing sent to one who is not let in is.
-        assert!(answer.len() <= super::HELLO_MIN_SIZE);
-    }
-
-    #[test]
     fn foreign_and_future_packets_are_told_apart() {
         assert_eq!(Packet::decode(b"GET / HTTP/1.1"), Err(DecodeError::NotOurs));
         assert_eq!(Packet::decode(b""), Err(DecodeError::NotOurs));
@@ -1790,7 +1866,17 @@ mod tests {
     #[test]
     fn every_truncation_and_extension_is_rejected() {
         for packet in [
-            Packet::Welcome { player: id(1) },
+            Packet::Welcome {
+                player: id(1),
+                token: token(1),
+            },
+            Packet::Introduce {
+                name: Name::new("Luigi"),
+                outfit: None,
+                host_password: String::new(),
+                returning: Some(token(2)),
+            },
+            Packet::Bye { returning: true },
             Packet::State {
                 sequence: 1,
                 state: state(1),
@@ -1826,32 +1912,32 @@ mod tests {
     #[test]
     fn out_of_range_values_are_rejected() {
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x02\x10"),
+            Packet::decode(b"B3NP\x1D\x02\x10"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x03\x06"),
+            Packet::decode(b"B3NP\x1D\x03\x06"),
             Err(DecodeError::Malformed)
         );
-        assert_eq!(Packet::decode(b"B3NP\x1C\x63"), Err(DecodeError::Malformed));
+        assert_eq!(Packet::decode(b"B3NP\x1D\x63"), Err(DecodeError::Malformed));
         // Hits beyond the per-packet limit, an unknown kind, and a target outside the session.
-        let mut nine_hits = b"B3NP\x1C\x0C\x09".to_vec();
+        let mut nine_hits = b"B3NP\x1D\x0C\x09".to_vec();
         nine_hits.extend(std::iter::repeat_n([1, 1, 0, 1], 9).flatten());
         assert_eq!(Packet::decode(&nine_hits), Err(DecodeError::Malformed));
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x0C\x01\x01\x04\0\x01"),
+            Packet::decode(b"B3NP\x1D\x0C\x01\x01\x04\0\x01"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1C\x0D\x01\x10\x01\0\x01"),
+            Packet::decode(b"B3NP\x1D\x0D\x01\x10\x01\0\x01"),
             Err(DecodeError::Malformed)
         );
         // A snapshot can never list sixteen others.
-        let mut too_many = b"B3NP\x1C\x05\0\0\0\0\xFF\xFF\x10".to_vec();
+        let mut too_many = b"B3NP\x1D\x05\0\0\0\0\xFF\xFF\x10".to_vec();
         too_many.extend(std::iter::repeat_n(0, 16 * (1 + 4 + PLAYER_STATE_SIZE)));
         assert_eq!(Packet::decode(&too_many), Err(DecodeError::Malformed));
         // A state for player 1, who the present mask says is not there.
-        let mut absent = b"B3NP\x1C\x05\0\0\0\0\0\x01\x01\x01".to_vec();
+        let mut absent = b"B3NP\x1D\x05\0\0\0\0\0\x01\x01\x01".to_vec();
         absent.extend(std::iter::repeat_n(0, 4 + PLAYER_STATE_SIZE));
         assert_eq!(Packet::decode(&absent), Err(DecodeError::Malformed));
     }
@@ -1860,7 +1946,7 @@ mod tests {
     fn object_states_must_name_objects_and_fit_the_limit() {
         let objects = |gone_children: &[u16], states: Vec<ObjectState>| {
             // Objects, level 16, area 1, send slot 5, no numbered object gone.
-            let mut encoded = b"B3NP\x1C\x12\0\x10\x01\0\0\0\x05".to_vec();
+            let mut encoded = b"B3NP\x1D\x12\0\x10\x01\0\0\0\x05".to_vec();
             encoded.extend([0; 32]);
             encoded.push(u8::try_from(gone_children.len()).unwrap_or(0));
             for name in gone_children {
@@ -1930,7 +2016,7 @@ mod tests {
             object.copy_from_slice(&241_u16.to_be_bytes());
         }
         assert_eq!(Packet::decode(&wrong), Err(DecodeError::Malformed));
-        let mut too_many = b"B3NP\x1C\x14\x09".to_vec();
+        let mut too_many = b"B3NP\x1D\x14\x09".to_vec();
         too_many.extend(std::iter::repeat_n([0, 9, 1, 0, 1, 0, 0, 0xC0, 1, 0, 0], 9).flatten());
         assert_eq!(Packet::decode(&too_many), Err(DecodeError::Malformed));
     }
