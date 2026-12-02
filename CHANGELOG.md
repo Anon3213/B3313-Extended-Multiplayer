@@ -15,6 +15,10 @@ It plays with 0.4.11. The game did not change.
   again, stops it. Like `/map`, your own game carries it out.
 - The minimap keeps each player in their own color. With more than ten colors on the map,
   some players were drawn in another player's color; the rest are now gray.
+- **A bot can ask for the game's picture as a JPEG** (`"format":"jpeg"`, with a `quality`;
+  `BOTS.md` has it), and a model playing through `b3313-bridge mcp` is sent one when the PNG
+  is too large: a busy screenshot now reaches it at full size and in all its colors, where it
+  was shrunk or cut to fewer colors.
 - **Save a report**, on the Play page under the session's state, saves what the panel and
   your session did lately to a file in the panel's `reports` folder and shows it there, to
   send with a problem you saw. It keeps back what a crash report does: IP addresses, server
