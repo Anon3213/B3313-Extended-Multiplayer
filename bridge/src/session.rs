@@ -22,7 +22,8 @@ use crate::text::{self, ChatSize};
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
 use b3313_protocol::{
-    Claim, HitKind, Hurt, Outfit, PlayerId, RemoveReason, RosterEntry, Terms, WorldInputs,
+    Claim, HitKind, Hurt, Outfit, PlayerId, PlayerState, RemoveReason, RosterEntry, Terms,
+    Whereabouts, WorldInputs,
 };
 use std::io;
 use std::net::SocketAddr;
@@ -187,6 +188,9 @@ pub enum Event {
     /// The game was found running again, where it was or elsewhere in the emulator's memory,
     /// and is back in the session as after a reset. `GAME_FOUND` puts it in words.
     GameFound,
+    /// The player's Mario is in this level and area, said when he comes to be in another:
+    /// for a record of where a session went, which a report of a problem wants.
+    Place { level: i16, area: u8 },
 }
 
 /// What `Event::LookingForGame` means for the player.
@@ -890,6 +894,19 @@ struct Session {
     /// told that it is the wrong game.
     unready_since: Option<Instant>,
     said_wrong_rom: bool,
+    /// The level and area the player was last said to be in.
+    place: Option<(i16, u8)>,
+}
+
+/// The level and area `state` is in, if that is not where the player was last said to be,
+/// which is then remembered in `said`: what `Event::Place` is made of, once for each change.
+fn place_if_new(said: &mut Option<(i16, u8)>, state: &PlayerState) -> Option<(i16, u8)> {
+    let Whereabouts { level, area, .. } = Whereabouts::of(state);
+    let place = Some((level, area));
+    (*said != place).then(|| {
+        *said = place;
+        (level, area)
+    })
 }
 
 impl Session {
@@ -902,6 +919,7 @@ impl Session {
             frames_run: None,
             unready_since: None,
             said_wrong_rom: false,
+            place: None,
             shown: ShownPlayers::default(),
             interpolator: Interpolator::default(),
             has_session_world: false,
@@ -1003,6 +1021,32 @@ impl Session {
         Ok(())
     }
 
+    /// Until the session has a world, offers one now and then; the server keeps the world
+    /// owner's, the player longest in the session. This game's own, or, joining again, the
+    /// one the session had.
+    fn offer_world_if_due<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        connection: &mut Connection,
+        now: Instant,
+    ) -> io::Result<()> {
+        let offer_due = self
+            .last_offer
+            .is_none_or(|sent| now.saturating_duration_since(sent) >= WORLD_OFFER_INTERVAL);
+        if self.has_session_world || !offer_due {
+            return Ok(());
+        }
+        let world = match &self.world {
+            Some(world) => Some(world.clone()),
+            None => mailbox.read_local_world()?.map(Box::new),
+        };
+        if let Some(world) = world {
+            connection.offer_world(&world)?;
+            self.last_offer = Some(now);
+        }
+        Ok(())
+    }
+
     /// One turn of the session: sends what is due, draws the others, and takes in what arrived.
     /// `over_chat` says the mouse rests on the game's chat, which then shows. Returns why the
     /// server removed this player, if it did.
@@ -1070,6 +1114,9 @@ impl Session {
                 _ => None,
             };
             if let Some(state) = state {
+                if let Some((level, area)) = place_if_new(&mut self.place, &state) {
+                    events(Event::Place { level, area });
+                }
                 connection.send_state(state)?;
             } else {
                 // The player stays in the session all the same. A game that is only paused
@@ -1089,21 +1136,8 @@ impl Session {
                 self.progress.send(mailbox, connection, now)?;
             }
         }
-        // Until the session has a world, offer one; the server keeps the world owner's, the
-        // player longest in the session. This game's
-        // own, or, joining again, the one the session had.
-        let offer_due = self
-            .last_offer
-            .is_none_or(|sent| now.saturating_duration_since(sent) >= WORLD_OFFER_INTERVAL);
-        if ready && !self.has_session_world && offer_due {
-            let world = match &self.world {
-                Some(world) => Some(world.clone()),
-                None => mailbox.read_local_world()?.map(Box::new),
-            };
-            if let Some(world) = world {
-                connection.offer_world(&world)?;
-                self.last_offer = Some(now);
-            }
+        if ready {
+            self.offer_world_if_due(mailbox, connection, now)?;
         }
         connection.ping_if_due(now)?;
         // Only into a game that has marked its mailbox: any other uses that RAM as its own.
@@ -1251,8 +1285,34 @@ mod tests {
     use super::testing::{CHAT_DRAFT, CHAT_ROWS, CHAT_SHOWN, options, text_at};
     use super::{
         End, Event, FIND_AGAIN_FOR, HEADLINE_MOST, LOOK_AGAIN_EVERY, LOOK_ELSEWHERE_AFTER, Link,
-        Lookout, Options, STOPPED_AFTER, Session, leave_game, rejoin, see_to_game,
+        Lookout, Options, STOPPED_AFTER, Session, leave_game, place_if_new, rejoin, see_to_game,
     };
+
+    /// A report of a problem gives where the session went: each place once, as the player
+    /// comes to it, and not again in every send slot they stay there.
+    #[test]
+    fn a_place_is_said_once_for_each_change_of_level_or_area() {
+        let state_in = |level: i16, area: u8| {
+            let mut state = [0_u8; b3313_protocol::PLAYER_STATE_SIZE];
+            let [high, low] = level.to_be_bytes();
+            for (at, byte) in [
+                (b3313_protocol::Whereabouts::AREA_AT, area),
+                (b3313_protocol::Whereabouts::LEVEL_AT, high),
+                (b3313_protocol::Whereabouts::LEVEL_AT + 1, low),
+            ] {
+                if let Some(place) = state.get_mut(at) {
+                    *place = byte;
+                }
+            }
+            state
+        };
+        let mut said = None;
+        assert_eq!(place_if_new(&mut said, &state_in(9, 1)), Some((9, 1)));
+        assert_eq!(place_if_new(&mut said, &state_in(9, 1)), None);
+        assert_eq!(place_if_new(&mut said, &state_in(9, 2)), Some((9, 2)));
+        assert_eq!(place_if_new(&mut said, &state_in(300, 2)), Some((300, 2)));
+        assert_eq!(place_if_new(&mut said, &state_in(9, 2)), Some((9, 2)));
+    }
     use crate::client::{Connection, ShownPlayers, apply_snapshot, wrong_server};
     use crate::layout::{self, len};
     use crate::mailbox::testing::{game, make_ready, make_ready_at, raw};

@@ -24,8 +24,8 @@ It plays with 0.4.11. The game did not change.
   is too large: a busy screenshot now reaches it at full size and in all its colors, where it
   was shrunk or cut to fewer colors.
 - **Save a report**, on the Play page under the session's state, saves what the panel and
-  your session did lately to a file in the panel's `reports` folder and shows it there, to
-  send with a problem you saw. It keeps back what a crash report does: IP addresses, server
+  your session did lately, with each level and area you came to, to a file in the panel's
+  `reports` folder and shows it there, to send with a problem you saw. It keeps back what a crash report does: IP addresses, server
   names, players' names, the chat and passwords. Nothing is sent anywhere; the file is yours
   to pass on.
 - The Play page's **Remember the password for this server** now says what the padlock on a

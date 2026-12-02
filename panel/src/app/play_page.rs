@@ -561,6 +561,10 @@ impl Panel {
             Notice::Event(Event::GameFound) => {
                 self.play.note(b3313_bridge::session::GAME_FOUND.to_owned());
             }
+            // Kept for a report alone: the game shows the player where they are.
+            Notice::Event(Event::Place { level, area }) => {
+                crate::crash::note("play", &format!("In level {level}, area {area}"));
+            }
             Notice::Event(Event::Hit(target, kind)) => self.play.note_hit(target, kind, false),
             Notice::Event(Event::HitBy(attacker, kind)) => {
                 self.play.note_hit(attacker, kind, true);

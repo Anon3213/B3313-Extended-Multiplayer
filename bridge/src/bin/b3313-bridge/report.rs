@@ -81,6 +81,8 @@ impl Reporter {
             Event::Bot(notice) => println!("{}", notice.describe()),
             Event::LookingForGame => println!("{}.", session::LOOKING_FOR_GAME),
             Event::GameFound => println!("{}.", session::GAME_FOUND),
+            // The game shows the player where they are: this is for whoever reads the log.
+            Event::Place { level, area } => println!("In level {level}, area {area}."),
         }
     }
 }
