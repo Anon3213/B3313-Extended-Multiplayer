@@ -19,6 +19,8 @@ so the panel builds it again from your ROM.
   of players too while it is held up. Before, the game drew numbers for names while the
   picture was taken, which whoever watched that game saw blink. A game built by an earlier
   version still gets numbers that way.
+- **Names go over the six players nearest you** that are on screen. Before, with more than
+  six in view, they went over the six with the lowest player numbers, wherever they stood.
 
 - **If your connection drops and your game joins again within two minutes, you come back as
   yourself:** with your name, and still the host or a moderator if you were, even if your

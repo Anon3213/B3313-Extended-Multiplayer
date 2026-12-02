@@ -4,8 +4,8 @@
 
 use crate::assist::{Assist, BotNotice};
 use crate::client::{
-    Connection, JOIN_TIMEOUT, Playing, ShownPlayers, apply_snapshot, clear_all, player_for,
-    resolve_within, slot_for,
+    Connection, JOIN_TIMEOUT, NamesTold, Playing, ShownPlayers, apply_snapshot, clear_all,
+    name_order, player_for, resolve_within, slot_for,
 };
 use crate::interpolation::Interpolator;
 use crate::keyboard::{Keyboard, SystemKeys};
@@ -907,6 +907,10 @@ struct Session {
     said_wrong_rom: bool,
     /// The level and area the player was last said to be in.
     place: Option<(i16, u8)>,
+    /// The local Mario as the game last published him, from whom the names over the others go
+    /// to the nearest, and the order of them the game was last given.
+    here: Option<PlayerState>,
+    names_told: NamesTold,
 }
 
 /// The level and area `state` is in, if that is not where the player was last said to be,
@@ -931,6 +935,8 @@ impl Session {
             unready_since: None,
             said_wrong_rom: false,
             place: None,
+            here: None,
+            names_told: NamesTold::default(),
             shown: ShownPlayers::default(),
             interpolator: Interpolator::default(),
             has_session_world: false,
@@ -942,6 +948,22 @@ impl Session {
             progress: ProgressSync::default(),
             stars: StarWatch::default(),
         }
+    }
+
+    /// Draws the other players and their objects in the game as they are `now`, and the order
+    /// of the names over them, renewing the bridge's lease.
+    fn draw<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        me: PlayerId,
+        now: Instant,
+    ) -> io::Result<()> {
+        mailbox.renew_lease()?;
+        let players = self.interpolator.sample(now);
+        apply_snapshot(mailbox, me, &players, &mut self.shown)?;
+        let order = name_order(me, self.here.as_ref(), &players);
+        self.names_told.tell(mailbox, order, now)?;
+        self.objects.draw(mailbox, &self.interpolator, now)
     }
 
     /// Begins anew with a server joined again, which may know nothing of what went before:
@@ -1110,6 +1132,7 @@ impl Session {
             // game that was would be wrong for this one.
             self.rings = HitRings::default();
             self.shown = ShownPlayers::default();
+            self.names_told = NamesTold::default();
             self.frames_run = None;
             self.objects.game_started_again();
             self.stars = StarWatch::default();
@@ -1127,6 +1150,7 @@ impl Session {
             } else {
                 None
             };
+            self.here = published.map(|(state, _)| state);
             let playing = published.is_some();
             // A game that is paused, or has stopped for anything else, runs no objects: its
             // state is not sent, so the server has others run the ones it had, where they
@@ -1183,10 +1207,7 @@ impl Session {
         // left in the past would have the loop spin while the game is not ready.
         let frame_due = self.frames.is_due(now);
         if ready && frame_due {
-            mailbox.renew_lease()?;
-            let players = self.interpolator.sample(now);
-            apply_snapshot(mailbox, connection.player(), &players, &mut self.shown)?;
-            self.objects.draw(mailbox, &self.interpolator, now)?;
+            self.draw(mailbox, connection.player(), now)?;
         }
         // Waiting in `poll` paces the loop, and times pongs as they arrive.
         let mut received = connection.poll(self.sends.next().min(self.frames.next()))?;

@@ -154,6 +154,7 @@ pub const PEOPLE_LOCAL_ROLE_OFFSET: u32 = 0;
 pub const PEOPLE_ROLES_OFFSET: u32 = 1;
 pub const PEOPLE_LOCAL_NAME_OFFSET: u32 = 0x14;
 pub const PEOPLE_NAMES_OFFSET: u32 = 0x28;
+pub const PEOPLE_NAME_ORDER_OFFSET: u32 = 0x154;
 pub const PEOPLE_SEQUENCE_OFFSET: u32 = 0x168;
 pub const CHAT_COUNT_OFFSET: u32 = 0;
 pub const CHAT_SHOWN_OFFSET: u32 = 4;
@@ -373,6 +374,7 @@ pub mod len {
     pub const PEOPLE_ROLES_OFFSET: usize = 1;
     pub const PEOPLE_LOCAL_NAME_OFFSET: usize = 0x14;
     pub const PEOPLE_NAMES_OFFSET: usize = 0x28;
+    pub const PEOPLE_NAME_ORDER_OFFSET: usize = 0x154;
     pub const PEOPLE_SEQUENCE_OFFSET: usize = 0x168;
     pub const CHAT_COUNT_OFFSET: usize = 0;
     pub const CHAT_SHOWN_OFFSET: usize = 4;

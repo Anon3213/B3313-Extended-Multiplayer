@@ -344,12 +344,20 @@ struct MpCoinRing {
 
 // Who the players are: the local player's name and role, and those of the player in each remote
 // slot, in the slots' order. Written by the bridge, guarded by `sequence` like a player slot.
+//
+// `nameOrder` is the remote slots by how near their players are to the local Mario, nearest
+// first, each as its number plus one: the game draws names over the first MP_NAME_TAGS of them
+// it has in view. The bridge writes it apart from the rest, as players move, under the same
+// sequence. It is where the sixteenth slot's name was, which no player ever had, so a bridge
+// of before leaves it 0, and the game then goes by the slots' order.
 struct MpPeople {
     /*0x000*/ u8 localRole;
     /*0x001*/ u8 roles[MP_PLAYER_SLOTS];
     /*0x011*/ u8 pad[3];
     /*0x014*/ u8 localName[MP_NAME_BYTES];
-    /*0x028*/ u8 names[MP_PLAYER_SLOTS][MP_NAME_BYTES];
+    /*0x028*/ u8 names[MP_PUPPETS][MP_NAME_BYTES];
+    /*0x154*/ u8 nameOrder[MP_PLAYER_SLOTS];
+    /*0x164*/ u8 pad2[4];
     /*0x168*/ u32 sequence;
 };
 

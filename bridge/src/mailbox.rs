@@ -157,9 +157,21 @@ const AREA_LOADS_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_AREA_LOADS_OFF
 const OBJECTS_IN_TAKEN_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_OBJECTS_IN_TAKEN_OFFSET;
 const EARLIER_COINS_TOLD_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_EARLIER_COINS_TOLD_OFFSET;
 /// `people`, written by the bridge: the local player's role, each remote slot's role, three
-/// spare bytes, the local player's name and each remote slot's, then the sequence.
+/// spare bytes, the local player's name and each remote slot's, the order to put names over
+/// Marios in, four spare bytes, then the sequence. Who the players are is written apart from
+/// the order, which changes as they move, under the same sequence.
 const PEOPLE_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_PEOPLE_OFFSET;
-const PEOPLE_RECORD_SIZE: usize = len::PEOPLE_SEQUENCE_OFFSET;
+const PEOPLE_RECORD_SIZE: usize = len::PEOPLE_NAME_ORDER_OFFSET;
+const NAME_ORDER_ADDRESS: u32 = PEOPLE_ADDRESS + layout::PEOPLE_NAME_ORDER_OFFSET;
+/// The order's bytes: one for each slot, the last of them for none.
+pub const NAME_ORDER_BYTES: usize = len::PLAYER_SLOTS;
+/// The remote slots, nearest first, each its number plus one (`client::name_order`).
+pub type NameOrder = [u8; NAME_ORDER_BYTES];
+const _: () = assert!(
+    len::PEOPLE_NAME_ORDER_OFFSET + NAME_ORDER_BYTES <= len::PEOPLE_SEQUENCE_OFFSET
+        && len::PEOPLE_NAME_ORDER_OFFSET.is_multiple_of(4)
+        && NAME_ORDER_BYTES >= len::PUPPETS
+);
 const PEOPLE_SEQUENCE_OFFSET: u32 = layout::PEOPLE_SEQUENCE_OFFSET;
 const PEOPLE_LOCAL_NAME_OFFSET: usize = len::PEOPLE_LOCAL_NAME_OFFSET;
 /// In a player's byte of `struct MpPeople`, beside the role in its low bits: that the high
@@ -174,8 +186,9 @@ pub struct Person<'a> {
     pub name: &'a str,
 }
 const PEOPLE_NAMES_OFFSET: usize = len::PEOPLE_NAMES_OFFSET;
-/// The game has a slot more than there are remote players; its role and name stay empty.
-const PEOPLE_SLOTS: usize = len::PLAYER_SLOTS;
+/// A name for each remote slot; the role of the game's slot more than there are remote
+/// players stays empty.
+const PEOPLE_SLOTS: usize = len::PUPPETS;
 const _: () = assert!(PEOPLE_NAMES_OFFSET + PEOPLE_SLOTS * NAME_BYTES == PEOPLE_RECORD_SIZE);
 /// `chat`, written by the bridge: a count, how many of the newest rows to show, how many more
 /// frames a line is being typed for, whether the text is large, a spare byte, a ring of rows,
@@ -820,6 +833,19 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
             PEOPLE_ADDRESS,
             PEOPLE_ADDRESS + PEOPLE_SEQUENCE_OFFSET,
             &record,
+        )
+    }
+
+    /// Tells the game in which order to put names over the other players' Marios: it draws
+    /// them over the first few in view.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be written.
+    pub fn write_name_order(&self, order: &NameOrder) -> io::Result<()> {
+        self.write_guarded(
+            NAME_ORDER_ADDRESS,
+            PEOPLE_ADDRESS + PEOPLE_SEQUENCE_OFFSET,
+            order,
         )
     }
 

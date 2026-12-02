@@ -50,8 +50,9 @@
 // How near the screen's edge text may come.
 #define SCREEN_EDGE 2
 
-// Names are drawn for the first NAMES_MOST Marios in view by slot, not the nearest, within this
-// many units of the camera. The game says where it drew each (struct MpNameTags).
+// Names are drawn for the NAMES_MOST Marios in view nearest the local one, as the bridge orders
+// them (MpPeople's `nameOrder`), within this many units of the camera. The game says where it
+// drew each (struct MpNameTags).
 #define NAME_RANGE 4000.0f
 #define NAMES_MOST MP_NAME_TAGS
 // How far above a Mario's feet his name sits, at his own scale: just over his head, which is
@@ -238,6 +239,7 @@ static void draw_names(volatile struct MpTagFrame *frame) {
     s16 halfFov;
     f32 perUnit;
     s32 drawn = 0;
+    s32 i;
     s32 slot;
 
     if (fov < 1.0f || fov > 179.0f) {
@@ -247,7 +249,12 @@ static void draw_names(volatile struct MpTagFrame *frame) {
     // screen's center: half the screen's height over the tangent of half the field of view.
     halfFov = (s16) (fov * (0x8000 / 360.0f));
     perUnit = SCREEN_CENTER_Y * coss(halfFov) / sins(halfFov);
-    for (slot = 0; slot < MP_PUPPETS && drawn < NAMES_MOST; slot++) {
+    // The nearest first, as the bridge orders them; by slot where it says nothing, or no slot.
+    for (i = 0; i < MP_PUPPETS && drawn < NAMES_MOST; i++) {
+        slot = gMpMailbox->people.nameOrder[i] - 1;
+        if ((u32) slot >= MP_PUPPETS) {
+            slot = i;
+        }
         if (has_room(MP_NAME_BYTES) && draw_name(slot, perUnit, &frame->tags[drawn])) {
             drawn++;
         }

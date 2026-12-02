@@ -1,7 +1,8 @@
 //! The bridge's connection to the session server, and how a snapshot reaches the game.
 
 use crate::mailbox::{
-    Mailbox, ObjectsOut, REMOTE_SLOT_COUNT, REMOTE_SLOTS, RemoteSlot, RingCoin, RingInteraction,
+    Mailbox, NAME_ORDER_BYTES, NameOrder, ObjectsOut, REMOTE_SLOT_COUNT, REMOTE_SLOTS, RemoteSlot,
+    RingCoin, RingInteraction,
 };
 use crate::objects::ObjectNews;
 use crate::ram::ProcessMemory;
@@ -158,6 +159,77 @@ pub fn clear_all<M: ProcessMemory>(
     }
     *shown = ShownPlayers::default();
     Ok(())
+}
+
+/// The remote slots in the order the game is to put names over their Marios, nearest first, as
+/// the mailbox's `nameOrder` has them: the players in the local Mario's level and area, at
+/// `here`, by how near, then everyone else and the empty slots in the slots' order. Each slot
+/// is its number plus one. With no state of the local Mario, the slots' own order.
+#[must_use]
+pub fn name_order(
+    me: PlayerId,
+    here: Option<&PlayerState>,
+    players: &[(PlayerId, PlayerState)],
+) -> NameOrder {
+    let mut distances = [f32::INFINITY; REMOTE_SLOT_COUNT];
+    if let Some(here) = here.map(Whereabouts::of) {
+        for (other, state) in players {
+            let distance = here.distance_to(&Whereabouts::of(state));
+            let slot = slot_for(me, *other).map(|slot| usize::from(slot.index()));
+            if let (Some(distance), Some(entry)) =
+                (distance, slot.and_then(|at| distances.get_mut(at)))
+            {
+                // A place that is no number is nowhere near.
+                *entry = if distance.is_nan() {
+                    f32::INFINITY
+                } else {
+                    distance
+                };
+            }
+        }
+    }
+    let mut slots: Vec<(f32, u8)> = distances.into_iter().zip(0..REMOTE_SLOTS).collect();
+    // Stable, so that slots as near, as those far off, keep their own order.
+    slots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut order = [0; NAME_ORDER_BYTES];
+    for (entry, (_, slot)) in order.iter_mut().zip(slots) {
+        *entry = slot + 1;
+    }
+    order
+}
+
+/// How seldom the game is given the order of names again while it changes: players at about
+/// the same distance would otherwise swap names in the game at every frame.
+const NAME_ORDER_EVERY: Duration = Duration::from_millis(250);
+/// How often it is given again though nothing changed, for a game that was reset.
+const NAME_ORDER_REFRESH: Duration = Duration::from_secs(5);
+
+/// The order of names the game was last given, and when.
+#[derive(Debug, Default)]
+pub struct NamesTold(Option<(NameOrder, Instant)>);
+
+impl NamesTold {
+    /// Gives the game the order of names for the players as they are now, if it changed and
+    /// was not given a moment ago, or was given long ago.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be written.
+    pub fn tell<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        order: NameOrder,
+        now: Instant,
+    ) -> io::Result<()> {
+        let is_due = self.0.is_none_or(|(told, at)| {
+            let since = now.saturating_duration_since(at);
+            since >= NAME_ORDER_REFRESH || (told != order && since >= NAME_ORDER_EVERY)
+        });
+        if is_due {
+            mailbox.write_name_order(&order)?;
+            self.0 = Some((order, now));
+        }
+        Ok(())
+    }
 }
 
 /// Every other player's state at one server tick.
@@ -1346,6 +1418,63 @@ mod tests {
 
     fn id(value: u8) -> PlayerId {
         PlayerId::new(value).unwrap_or_else(|| unreachable!())
+    }
+
+    /// A player's state as the game lays it out, in `level` and area 1 at `x` along the X axis.
+    fn standing(level: u8, x: f32) -> b3313_protocol::PlayerState {
+        let mut state = [0; PLAYER_STATE_SIZE];
+        state[..8].copy_from_slice(&[1, 1, 0, level, 0, 0, 0, 0]);
+        state[4..8].copy_from_slice(&x.to_be_bytes());
+        state
+    }
+
+    #[test]
+    fn names_go_to_the_nearest_players_in_the_same_area_first() {
+        // Player 2's game: player 3, in slot 2, is nearest; player 0, in slot 0, farther;
+        // player 1 is in another level and player 4's place is no number, so both come after
+        // with the empty slots, in the slots' order. Each slot is its number plus one, and the
+        // last byte, for no slot, is 0.
+        let players = [
+            (id(0), standing(9, 500.0)),
+            (id(1), standing(6, 10.0)),
+            (id(3), standing(9, -100.0)),
+            (id(4), standing(9, f32::NAN)),
+        ];
+        let order = super::name_order(id(2), Some(&standing(9, 0.0)), &players);
+        let mut expected = [3, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0];
+        assert_eq!(order, expected);
+        // With no Mario of its own the game goes by the slots.
+        expected = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0];
+        assert_eq!(super::name_order(id(2), None, &players), expected);
+    }
+
+    #[test]
+    fn the_order_of_names_is_given_again_only_when_it_changed_and_not_at_once() -> io::Result<()> {
+        use crate::mailbox::testing::written;
+        let process = game();
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut told = super::NamesTold::default();
+        let start = Instant::now();
+        let first = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0];
+        let mut second = first;
+        second.swap(0, 1);
+        // struct MpPeople at 0x5170 has the order at 0x154.
+        let order_at = 0x5170 + 0x154;
+        told.tell(&mailbox, first, start)?;
+        assert!(written(&process).contains(&order_at));
+        assert_eq!(raw(&process, order_at, 16)?, first);
+        // A change a moment later waits; one a quarter second on is given.
+        told.tell(&mailbox, second, start + Duration::from_millis(100))?;
+        assert_eq!(written(&process), Vec::<usize>::new());
+        told.tell(&mailbox, second, start + Duration::from_millis(250))?;
+        assert_eq!(raw(&process, order_at, 16)?, second);
+        // No change is given again only after five seconds.
+        written(&process);
+        told.tell(&mailbox, second, start + Duration::from_secs(4))?;
+        assert_eq!(written(&process), Vec::<usize>::new());
+        told.tell(&mailbox, second, start + Duration::from_secs(6))?;
+        assert!(written(&process).contains(&order_at));
+        Ok(())
     }
 
     fn slot_contents(process: &crate::ram::testing::FakeProcess, slot: usize) -> io::Result<u8> {
