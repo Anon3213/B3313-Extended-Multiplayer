@@ -8,8 +8,12 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 ## Not yet released
 
 **It does not play with the versions before it:** everyone, players and server owners, needs
-this version. An older program is told the server is newer and to update. The game did not
-change.
+this version. An older program is told the server is newer and to update. The game changed,
+so the panel builds it again from your ROM.
+
+- **The list of players held up with the D-pad shows only players with a name:** a hider in
+  a seeker's own area no longer shows there as a row with no name, so seekers cannot count
+  the hiders, and the rows below close up.
 
 - **If your connection drops and your game joins again within two minutes, you come back as
   yourself:** with your name, and still the host or a moderator if you were, even if your
@@ -28,8 +32,7 @@ change.
   when everyone is found; whoever still hides when the time runs out wins. `/endgame` ends
   it early. While a game runs a seeker sees no hider's name, mark on the minimap or
   `/track`, warps are off for everyone and come back as the host had them, and a hider
-  cannot `/ping`. Known limit: a hider in a seeker's own area shows as a row with no name
-  in the seeker's list of players, so a seeker can count them there.
+  cannot `/ping`.
 - **A race to one star.** The host types `/race`, with a length such as `15m` if wanted (2
   to 30 minutes, 10 unless said); a server's owner types `race` in the console. Everyone
   races for the same star, told only by hints in the chat that say more as time goes on:

@@ -341,7 +341,11 @@ static void draw_list_row(s32 index, s32 who, volatile u8 *name, s32 level, s32 
     draw_text(x + LIST_COLUMN_WIDTH - LIST_COLUMN_GAP - text_width(place), y, place, FALSE);
 }
 
-// Draws everyone in the session, the local player first, with where each is.
+// Draws everyone in the session, the local player first, with where each is: each player in a
+// remote slot who has a name. The bridge gives no name to a hider in a seeker's game, who is
+// to be neither seen nor counted there, and the server lists nobody before they have a name,
+// which comes within a few seconds of joining; until then they are left out here too, as from
+// everyone's roster. Those left out leave no gap: the rows after them close up.
 static void draw_list(void) {
     volatile struct MpPeople *people = &gMpMailbox->people;
     volatile struct MpPlayerSlot *player;
@@ -351,7 +355,8 @@ static void draw_list(void) {
     s32 index = 0;
 
     for (slot = 0; slot < MP_PUPPETS; slot++) {
-        rows += gMpMailbox->players[slot].active != 0;
+        // Asked with `&` and not `&&`, whose branches cost the code's room here.
+        rows += (gMpMailbox->players[slot].active != 0) & (people->names[slot][0] != MP_TEXT_END);
     }
     // One column's worth of rows at most is as deep as the list goes.
     deepest = rows < LIST_COLUMN_ROWS ? rows : LIST_COLUMN_ROWS;
@@ -361,7 +366,7 @@ static void draw_list(void) {
     draw_list_row(index, people->localRole, people->localName, gCurrLevelNum, gCurrAreaIndex);
     for (slot = 0; slot < MP_PUPPETS; slot++) {
         player = &gMpMailbox->players[slot];
-        if (player->active) {
+        if (player->active && people->names[slot][0] != MP_TEXT_END) {
             index++;
             draw_list_row(index, people->roles[slot], people->names[slot], player->levelNum,
                           player->areaIndex);

@@ -293,8 +293,7 @@ While a game runs:
 - A seeker's game shows no hider's name over their Mario, no mark of them on the minimap, and
   `/track` finds none. A hider sees everyone as usual. A hider can still be seen: their Mario
   is drawn in a seeker's game whenever the two are in the same area, which is how a seeker who
-  looks finds them. Holding the D-pad's player list there shows a row with no name and that
-  area's numbers for each hider in it.
+  looks finds them. The D-pad's player list leaves hiders out.
 - Warps are off for everyone, whatever the host had chosen, and are as the host last chose them
   once the game ends. A hider cannot `/ping`, which would show the seekers where they are, and
   no punch lands between a seeker and a hider while the hiders hide.
