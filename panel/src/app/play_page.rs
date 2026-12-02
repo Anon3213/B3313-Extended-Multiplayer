@@ -1462,7 +1462,8 @@ impl Panel {
                 "remember-password",
                 "Remember the password for this server",
                 "Saved with your preferences in plain text, and the host password with it if \
-                 you gave one, so only on a PC you trust. Off, you paste it each time.",
+                 you gave one, so only on a PC you trust. A padlock then marks this server \
+                 under Recent. Off, you paste it each time.",
                 self.play.remember_password,
                 cx.listener(|this, _, _, cx| {
                     this.play.remember_password = !this.play.remember_password;
