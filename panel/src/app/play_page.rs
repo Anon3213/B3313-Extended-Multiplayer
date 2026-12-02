@@ -500,6 +500,24 @@ impl Panel {
         changed
     }
 
+    /// Takes in the key of the server joined, for the bot games and for the next join.
+    fn note_server_key(&mut self, key: &PublicKey) {
+        self.play.bots.server_key(key);
+        // Joined by its address alone: kept with the key it has, so that the next join there
+        // is to this server or to none.
+        let joined = self.play.server.clone();
+        if let Some(kept) = self.preferences.learn_server_key(&joined, key) {
+            self.save_preferences();
+            self.play.joined.push(kept.clone());
+            self.play.server = kept;
+            self.play.note(
+                "Remembered this server's key: at this address, only this server is joined \
+                 from now on"
+                    .to_owned(),
+            );
+        }
+    }
+
     fn play_notice(&mut self, notice: Notice) {
         // What a session reports after it was asked to leave, and before it has, is no
         // longer the player's: it would show them joined again, and then its end as a fault.
@@ -531,22 +549,7 @@ impl Panel {
             }
             Notice::GameStarted(_) => self.note_game_started(),
             Notice::Event(Event::Joined(player)) => self.note_joined(player),
-            Notice::Event(Event::Server(key)) => {
-                self.play.bots.server_key(&key);
-                // Joined by its address alone: kept with the key it has, so that the next
-                // join there is to this server or to none.
-                let joined = self.play.server.clone();
-                if let Some(kept) = self.preferences.learn_server_key(&joined, &key) {
-                    self.save_preferences();
-                    self.play.joined.push(kept.clone());
-                    self.play.server = kept;
-                    self.play.note(
-                        "Remembered this server's key: at this address, only this server is \
-                         joined from now on"
-                            .to_owned(),
-                    );
-                }
-            }
+            Notice::Event(Event::Server(key)) => self.note_server_key(&key),
             Notice::Event(Event::WrongRom(found)) => {
                 let text = b3313_bridge::session::describe_wrong_rom(found);
                 self.play.note(text.clone());
