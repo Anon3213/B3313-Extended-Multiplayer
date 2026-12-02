@@ -386,9 +386,36 @@ impl Initiator {
     /// # Errors
     /// Fails if the reply was not made by a server holding the same password's key.
     pub fn finish(mut self, reply: &[u8]) -> Result<(Channel, Vec<u8>, PublicKey), SecureError> {
+        let payload = self.read_reply(reply)?;
+        let (channel, server) = self.into_channel()?;
+        Ok((channel, payload, server))
+    }
+
+    /// Reads the server's reply, returning the payload the server sent with it; `into_channel`
+    /// then completes the handshake.
+    ///
+    /// A reply that does not check out leaves the handshake as it was, for another to be read:
+    /// a client that made a first message for each cookie it was given cannot tell which of
+    /// them the server let in, and tries the reply with each. `snow` puts a handshake state
+    /// back as it was after a message it refused from 0.10.2 on, the version this crate asks
+    /// for at least.
+    ///
+    /// # Errors
+    /// Fails, changing nothing, if the reply was not made by a server holding the same
+    /// password's key, in answer to this handshake's first message.
+    pub fn read_reply(&mut self, reply: &[u8]) -> Result<Vec<u8>, SecureError> {
         let mut payload = vec![0; HANDSHAKE_BUFFER];
         let length = self.0.read_message(reply, &mut payload)?;
         payload.truncate(length);
+        Ok(payload)
+    }
+
+    /// The channel of a handshake whose reply `read_reply` has read, and the server's key,
+    /// which the reply proved the server holds.
+    ///
+    /// # Errors
+    /// Fails if no reply has been read.
+    pub fn into_channel(self) -> Result<(Channel, PublicKey), SecureError> {
         let server = self
             .0
             .get_remote_static()
@@ -396,7 +423,7 @@ impl Initiator {
             .map(PublicKey)
             .ok_or_else(|| SecureError("the server sent no key".to_owned()))?;
         let channel = Channel::new(self.0.into_stateless_transport_mode()?);
-        Ok((channel, payload, server))
+        Ok((channel, server))
     }
 }
 
@@ -602,6 +629,35 @@ mod tests {
             assert!(read.is_err(), "read beside {binding:?}");
         }
         assert!(Responder::accept(&key, &server, BOUND, &hello).is_ok());
+        Ok(())
+    }
+
+    /// A client that made a first message for each of two cookies tries the server's reply
+    /// with each: a reply to the other message, or one that is no reply at all, must leave the
+    /// handshake able to read its own.
+    #[test]
+    fn a_reply_to_another_first_message_leaves_the_handshake_to_read_its_own()
+    -> Result<(), SecureError> {
+        let key = derive_key("hunter2", &SALT)?;
+        let server = ServerKey::generate()?;
+        let (mut mine, hello) = Initiator::start(&key, BOUND, &[])?;
+        let elsewhere = Binding {
+            cookie: BOUND.cookie ^ 4,
+            ..BOUND
+        };
+        let (_, other_hello) = Initiator::start(&key, elsewhere, &[])?;
+        let (_, other_reply) =
+            Responder::accept(&key, &server, elsewhere, &other_hello)?.0.finish(b"theirs")?;
+        assert!(mine.read_reply(&other_reply).is_err());
+        assert!(mine.read_reply(b"not a reply").is_err());
+
+        let (mut server_channel, reply) =
+            Responder::accept(&key, &server, BOUND, &hello)?.0.finish(b"mine")?;
+        assert_eq!(mine.read_reply(&reply)?, b"mine");
+        let (mut client_channel, met) = mine.into_channel()?;
+        assert_eq!(met, server.public());
+        let (nonce, sealed) = client_channel.seal(b"hello")?;
+        assert_eq!(server_channel.open(nonce, &sealed), Some(b"hello".to_vec()));
         Ok(())
     }
 

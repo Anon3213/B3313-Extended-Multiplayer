@@ -1578,6 +1578,43 @@ mod tests {
         })
     }
 
+    /// A server's cookie period may turn while a bridge joins again, which sends it two
+    /// Challenges: that is no refusal, and must not end the session.
+    #[test]
+    fn a_bridge_joins_again_though_the_servers_cookie_period_turned_as_it_did() -> io::Result<()> {
+        // Joined as ever the first time, and the period turns as it joins again.
+        let server = crate::client::testing::server_whose_cookie_period_turns(1)?;
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let options = options(server);
+        let mut people = People::new(&options);
+        let mut connection = Connection::join_within(server, "", 0, Duration::from_secs(5))?;
+        let mut session = Session::new(Instant::now());
+        let mut link = Link {
+            connection: &mut connection,
+            session: &mut session,
+            people: &mut people,
+        };
+
+        // Given up after a while, should it never join, rather than after two minutes.
+        let leaving = AtomicBool::new(false);
+        let (joined, ended) = mpsc::channel::<()>();
+        let rejoined = thread::scope(|inner| {
+            let leaving = &leaving;
+            inner.spawn(move || {
+                if ended.recv_timeout(Duration::from_secs(8)).is_err() {
+                    leaving.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+            let rejoined = rejoin(&options, leaving, &mailbox, &mut link, &mut |_| {});
+            let _ = joined.send(());
+            rejoined
+        });
+        assert!(rejoined.is_ok(), "{rejoined:?}");
+        Ok(())
+    }
+
     /// A link to `server` that holds every datagram `delay` on its way each way, as a satellite
     /// does, for the one bridge that sends to it. Its threads run until the test ends.
     fn slow_link(
