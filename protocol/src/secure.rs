@@ -646,13 +646,15 @@ mod tests {
             ..BOUND
         };
         let (_, other_hello) = Initiator::start(&key, elsewhere, &[])?;
-        let (_, other_reply) =
-            Responder::accept(&key, &server, elsewhere, &other_hello)?.0.finish(b"theirs")?;
+        let (_, other_reply) = Responder::accept(&key, &server, elsewhere, &other_hello)?
+            .0
+            .finish(b"theirs")?;
         assert!(mine.read_reply(&other_reply).is_err());
         assert!(mine.read_reply(b"not a reply").is_err());
 
-        let (mut server_channel, reply) =
-            Responder::accept(&key, &server, BOUND, &hello)?.0.finish(b"mine")?;
+        let (mut server_channel, reply) = Responder::accept(&key, &server, BOUND, &hello)?
+            .0
+            .finish(b"mine")?;
         assert_eq!(mine.read_reply(&reply)?, b"mine");
         let (mut client_channel, met) = mine.into_channel()?;
         assert_eq!(met, server.public());

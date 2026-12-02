@@ -433,8 +433,7 @@ impl FirstMessages {
         playing: Playing,
     ) -> io::Result<()> {
         let is_it = |made: &FirstMessage| made.cookie == cookie && made.salt == salt;
-        if let Some(made) = (self.made.iter().position(is_it)).and_then(|at| self.made.remove(at))
-        {
+        if let Some(made) = (self.made.iter().position(is_it)).and_then(|at| self.made.remove(at)) {
             self.made.push_back(made);
             return Ok(());
         }
