@@ -24,13 +24,40 @@ const WAIT_USUAL: f64 = 30.0;
 const WAIT_MOST: f64 = 60.0;
 /// The most pieces of news told at the end of one result.
 const NEWS_TOLD_MOST: usize = 20;
-/// How many times the game's own size a screenshot is unless the model asks, the most a
-/// picture may be in base64 before a coarser one is asked for, and the bits of each color
-/// tried in turn: the game's own five, then fewer.
+/// How many times the game's own size a screenshot is unless the model asks, and the most a
+/// picture may be in base64 before a smaller one is asked for.
 const PICTURE_SCALE_USUAL: f64 = 2.0;
 const PICTURE_MOST: usize = 64 * 1024;
-const PICTURE_BITS: [u8; 3] = [5, 4, 3];
-const PICTURE_BITS_FEWEST: u8 = 3;
+
+/// A file a picture may be asked for as: a PNG with so many bits of each color, or a JPEG of
+/// a quality.
+#[derive(Clone, Copy)]
+enum Shot {
+    Png(u8),
+    Jpeg(u8),
+}
+
+/// The pictures asked for in turn until one is small enough, each at the size the model asked
+/// for or at the game's own (`true`). First every pixel as it was, which a plain picture is
+/// small enough for; then a JPEG, which keeps all of a busy picture's colors in a far smaller
+/// file, lower in quality before smaller; and last PNGs of fewer colors, which only a bridge
+/// from before JPEG, which answers every picture as a PNG, is asked for.
+const PICTURE_TRIES: [(bool, Shot); 8] = [
+    (false, Shot::Png(5)),
+    (false, Shot::Jpeg(85)),
+    (false, Shot::Jpeg(70)),
+    (false, Shot::Jpeg(55)),
+    (true, Shot::Jpeg(85)),
+    (false, Shot::Png(4)),
+    (false, Shot::Png(3)),
+    (true, Shot::Png(3)),
+];
+
+/// A picture for the model: its file in base64, and what kind of file it is.
+struct Image {
+    data: String,
+    mime_type: &'static str,
+}
 
 /// What a tool call came to.
 pub(super) enum Called {
@@ -68,7 +95,7 @@ impl From<Stopped> for Failed {
 #[derive(Default)]
 struct Told {
     words: String,
-    picture: Option<String>,
+    picture: Option<Image>,
     failed: bool,
 }
 
@@ -267,30 +294,49 @@ fn wait_for_events(
 
 /// The game's picture, small enough for a client to take. A client may count a picture
 /// against the size it allows a result by its bytes, and a busy picture is several times
-/// the size of a plain one, so one over `PICTURE_MOST` is asked for again with fewer bits of
-/// each color, which a model sees as well, and at last at the game's own size.
+/// the size of a plain one, so one over `PICTURE_MOST` is asked for again as the next of
+/// `PICTURE_TRIES`.
 fn screenshot(game: &mut Game, arguments: &Value, cancelled: Cancel<'_>) -> Result<Told, Failed> {
     let asked = arguments.get("scale").and_then(Value::as_f64);
     let scale = asked.unwrap_or(PICTURE_SCALE_USUAL);
-    let mut tries = PICTURE_BITS.map(|bits| (scale, bits)).to_vec();
-    tries.push((1.0, PICTURE_BITS_FEWEST));
     // Looked at first: it makes the link if there is none, and with it who the game's own
     // player is, whose lines the picture may have. Unknown, it has nobody's.
     let state = look(game, cancelled)?;
     let mut picture = None;
-    for (scale, bits) in tries {
+    let mut takes_jpeg = true;
+    for (own_size, shot) in PICTURE_TRIES {
+        let (format, setting) = match shot {
+            Shot::Png(bits) => ("png", ("bits", bits)),
+            Shot::Jpeg(_) if !takes_jpeg => continue,
+            Shot::Jpeg(quality) => ("jpeg", ("quality", quality)),
+        };
         // The chat and the players' names are in the picture as the game draws them: a
         // model is not to read there what it is not told.
         let request = Value::object([
-            ("scale", scale.into()),
-            ("bits", bits.into()),
+            ("scale", if own_size { 1.0 } else { scale }.into()),
+            ("format", format.into()),
+            (setting.0, setting.1.into()),
             ("chat", game.chat_seen()),
             ("names", game.chat_seen()),
         ]);
         let taken = ask(game, "picture", &request, cancelled)?.1;
+        // The file is what the bridge says it made, which one from before JPEG makes a PNG
+        // whatever it is asked.
+        let made = taken.get("format").and_then(Value::as_str);
+        let mime_type = if made == Some("jpeg") {
+            "image/jpeg"
+        } else {
+            "image/png"
+        };
+        if matches!(shot, Shot::Jpeg(_)) {
+            takes_jpeg = made == Some("jpeg");
+        }
         let data = taken.get("data").and_then(Value::as_str);
         let is_small = data.is_some_and(|data| data.len() <= PICTURE_MOST);
-        picture = data.map(str::to_owned);
+        picture = data.map(|data| Image {
+            data: data.to_owned(),
+            mime_type,
+        });
         if is_small {
             break;
         }
@@ -424,8 +470,8 @@ pub(super) fn call(
     if let Some(picture) = told.picture {
         content.push(Value::object([
             ("type", "image".into()),
-            ("data", picture.into()),
-            ("mimeType", "image/png".into()),
+            ("data", picture.data.into()),
+            ("mimeType", picture.mime_type.into()),
         ]));
     }
     let words = format!("{}{}", told.words, news(game));

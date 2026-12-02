@@ -13,7 +13,7 @@ use crate::game::{
 };
 use crate::json::Value;
 use crate::layout::len;
-use crate::picture;
+use crate::picture::{self, Format};
 use crate::text::ChatSize;
 use crate::travel::{self, Other, Seen, flat_distance};
 use b3313_protocol::PlayerId;
@@ -410,11 +410,18 @@ fn blank_chat(rgb: &mut [u8], blank: &ChatBlank) {
 }
 
 /// The game's picture, from its pixels `rgb` as `game::frame` reads them, each `scale` pixels
-/// across and with `bits` bits of each color kept: a PNG file in base64. Fewer bits make a
-/// smaller file of a busy picture, for a bot whose client takes only so much. `without_chat`
-/// is what of the chat is blanked in it.
+/// across and with `bits` bits of each color kept: a file of `format` in base64. A JPEG, or
+/// fewer bits in a PNG, make a smaller file of a busy picture, for a bot whose client takes
+/// only so much. `without_chat` is what of the chat is blanked in it, before it is written in
+/// either format.
 #[must_use]
-pub fn picture(rgb: &[u8], scale: u8, bits: u8, without_chat: Option<&ChatBlank>) -> Value {
+pub fn picture(
+    rgb: &[u8],
+    scale: u8,
+    bits: u8,
+    format: Format,
+    without_chat: Option<&ChatBlank>,
+) -> Value {
     let blanked = without_chat.map(|chat| {
         let mut rgb = rgb.to_vec();
         blank_chat(&mut rgb, chat);
@@ -433,12 +440,12 @@ pub fn picture(rgb: &[u8], scale: u8, bits: u8, without_chat: Option<&ChatBlank>
     let larger = picture::enlarged(FRAME_WIDTH, rgb, usize::from(scale));
     Value::object([
         ("type", "picture".into()),
-        ("format", "png".into()),
+        ("format", format.name().into()),
         ("width", width.into()),
         ("height", height.into()),
         (
             "data",
-            picture::base64(&picture::png(width, height, &larger)).into(),
+            picture::base64(&format.file(width, height, &larger)).into(),
         ),
     ])
 }
@@ -475,6 +482,7 @@ mod tests {
     use crate::bots::ObjectsAsked;
     use crate::game::{Area, Floor, InstantWarp, Mario, Thing, ThingKind, WarpNode};
     use crate::json::{self, Value};
+    use crate::picture::Format;
     use crate::travel::{Other, Seen};
     use b3313_protocol::PlayerId;
     use std::time::Instant;
@@ -755,16 +763,22 @@ mod tests {
     fn a_picture_is_a_png_of_the_size_asked_for() {
         let pixels = crate::game::FRAME_WIDTH * crate::game::FRAME_HEIGHT;
         let flat = vec![40; pixels * 3];
-        let told = picture(&flat, 2, 5, None);
+        let told = picture(&flat, 2, 5, Format::Png, None);
         assert_eq!(number(&told, &["width"]), Some(640.0));
         assert_eq!(number(&told, &["height"]), Some(480.0));
-        // A PNG file's first bytes, in base64.
+        // A PNG file's first bytes, in base64, and the answer says it is one.
+        assert_eq!(text(&told, &["format"]), Some("png"));
         assert!(text(&told, &["data"]).is_some_and(|data| data.starts_with("iVBORw0KGgo")));
         // No larger than four times, whatever is asked.
         assert_eq!(
-            number(&picture(&flat, 9, 5, None), &["width"]),
+            number(&picture(&flat, 9, 5, Format::Png, None), &["width"]),
             Some(1280.0)
         );
+        // A JPEG's first bytes, its start of image and the next marker, in base64.
+        let told = picture(&flat, 3, 5, Format::Jpeg(80), None);
+        assert_eq!(text(&told, &["format"]), Some("jpeg"));
+        assert_eq!(number(&told, &["width"]), Some(960.0));
+        assert!(text(&told, &["data"]).is_some_and(|data| data.starts_with("/9j/")));
 
         // Of a busy picture, one with no two pixels alike, fewer bits of each color make a
         // smaller file.
@@ -776,8 +790,48 @@ mod tests {
         })
         .take(pixels * 3)
         .collect();
-        let size = |bits| text(&picture(&busy, 1, bits, None), &["data"]).map_or(0, str::len);
-        assert!(size(3) < size(5) * 3 / 4, "{} and {}", size(3), size(5));
+        let size = |bits, format| {
+            text(&picture(&busy, 1, bits, format, None), &["data"]).map_or(0, str::len)
+        };
+        let png = size(5, Format::Png);
+        assert!(
+            size(3, Format::Png) < png * 3 / 4,
+            "{} and {png}",
+            size(3, Format::Png)
+        );
+        // And a JPEG of all of them is smaller still.
+        let jpeg = size(5, Format::Jpeg(85));
+        assert!(jpeg < png / 2, "{jpeg} and {png}");
+    }
+
+    #[test]
+    fn the_chat_is_blanked_in_a_jpeg_as_in_a_png() {
+        use super::{ChatBlank, blank_chat};
+        use crate::game::{FRAME_HEIGHT, FRAME_WIDTH};
+        use crate::text::ChatSize;
+        let lit = vec![200; FRAME_WIDTH * FRAME_HEIGHT * 3];
+        let blank = ChatBlank {
+            size: ChatSize::Normal,
+            typing: true,
+            rows: vec![true; 3],
+        };
+        let mut blanked = lit.clone();
+        blank_chat(&mut blanked, &blank);
+        for format in [Format::Png, Format::Jpeg(85)] {
+            let told = picture(&lit, 1, 5, format, Some(&blank));
+            let expected = crate::picture::base64(&format.file(320, 240, &blanked));
+            assert_eq!(
+                text(&told, &["data"]),
+                Some(expected.as_str()),
+                "{format:?}"
+            );
+            let whole = picture(&lit, 1, 5, format, None);
+            assert_ne!(
+                text(&whole, &["data"]),
+                Some(expected.as_str()),
+                "{format:?}"
+            );
+        }
     }
 
     #[test]

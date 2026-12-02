@@ -24,6 +24,7 @@ use crate::game::ThingKind;
 use crate::json::{self, Value};
 use crate::mailbox::HeldPad;
 use crate::people::ChatDrawn;
+use crate::picture::Format;
 use crate::travel::{self, Order, Report, Seen};
 use b3313_protocol::PlayerId;
 use std::io::{self, Read, Write};
@@ -81,6 +82,8 @@ pub const BUTTONS: [(&str, u16); 14] = [
 pub const PRESS_STEPS_MOST: usize = 32;
 const OBJECTS_USUAL: usize = 40;
 const OBJECTS_MOST: usize = 240;
+/// The quality of a JPEG picture whose bot names none: the game's HUD and text still plain.
+const PICTURE_QUALITY_USUAL: u8 = 85;
 
 /// Every request by its name, with what it does in a line: what `help` tells a bot, and the
 /// names `welcome` lists. `BOTS.md` has their values and answers.
@@ -110,9 +113,10 @@ pub const REQUESTS: [(&str, &str); 18] = [
     ),
     (
         "picture",
-        "The game's picture as a PNG in base64, each pixel `scale` (1 to 4) across; `chat` \
-         false blanks the chat in it, and a list of names all of it but those players' lines; \
-         `names` false or a list has the others' names over them drawn as numbers.",
+        "The game's picture as a PNG in base64, or with `format` \"jpeg\" a JPEG of `quality` \
+         (1 to 100), each pixel `scale` (1 to 4) across; `chat` false blanks the chat in it, \
+         and a list of names all of it but those players' lines; `names` false or a list has \
+         the others' names over them drawn as numbers.",
     ),
     (
         "pad",
@@ -210,13 +214,14 @@ pub enum Shown {
 
 /// A picture as a bot asks for it: each pixel `scale` across, with `bits` bits of each color
 /// kept, with the rows of the chat that `chat` leaves out blanked, and with a number in place
-/// of the name of each player `names` leaves out.
+/// of the name of each player `names` leaves out, written as a file of `format`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shot {
     pub scale: u8,
     pub bits: u8,
     pub chat: Shown,
     pub names: Shown,
+    pub format: Format,
 }
 
 impl Shown {
@@ -496,6 +501,37 @@ fn shown(request: &Value, key: &str) -> Result<Shown, String> {
     Ok(Shown::Named(names))
 }
 
+/// The file a `picture` request asks for: a PNG unless its `format` names a JPEG, which may
+/// give its `quality`. A PNG has no quality, and one asked for is refused rather than left
+/// unheeded.
+fn picture_format(request: &Value) -> Result<Format, String> {
+    let quality = whole::<u8>(request, "quality")?;
+    let named = match request.get("format") {
+        None | Some(Value::Null) => "png".to_owned(),
+        Some(given) => given
+            .as_str()
+            .ok_or("format is \"png\" or \"jpeg\"")?
+            .trim()
+            .to_ascii_lowercase(),
+    };
+    match (named.as_str(), quality) {
+        ("png", None) => Ok(Format::Png),
+        ("png", Some(_)) => {
+            Err("quality is for a jpeg: a png keeps every pixel as it was".to_owned())
+        }
+        ("jpeg" | "jpg", quality) => {
+            let quality = quality.unwrap_or(PICTURE_QUALITY_USUAL);
+            if !(1..=100).contains(&quality) {
+                return Err("quality is from 1 to 100".to_owned());
+            }
+            Ok(Format::Jpeg(quality))
+        }
+        (other, _) => Err(format!(
+            "there is no format {other}: the formats are png and jpeg"
+        )),
+    }
+}
+
 /// What a line from a bot asks; the words that say what is wrong with it if it asks nothing.
 ///
 /// # Errors
@@ -522,6 +558,7 @@ pub fn read_request(request: &Value) -> Result<Request, String> {
                 bits,
                 chat: shown(request, "chat")?,
                 names: shown(request, "names")?,
+                format: picture_format(request)?,
             })
         }
         "pad" => Request::Pad(held_pad(request)?),
@@ -949,6 +986,7 @@ mod tests {
     use crate::game::{Mario, ThingKind};
     use crate::json::{self, Value};
     use crate::mailbox::HeldPad;
+    use crate::picture::Format;
     use crate::travel::{Order, Other, Seen};
     use b3313_protocol::PlayerId;
     use std::io::{BufRead, BufReader, Write};
@@ -1072,6 +1110,7 @@ mod tests {
                 most: 5,
             }))
         );
+        // A picture is a PNG unless asked for as a JPEG, as it was before JPEG was offered.
         assert_eq!(
             request(r#"{"type":"picture"}"#),
             Ok(Request::Picture(Shot {
@@ -1079,6 +1118,7 @@ mod tests {
                 bits: 5,
                 chat: Shown::Everyone,
                 names: Shown::Everyone,
+                format: Format::Png,
             }))
         );
         assert_eq!(
@@ -1088,6 +1128,7 @@ mod tests {
                 bits: 3,
                 chat: Shown::Nobody,
                 names: Shown::Nobody,
+                format: Format::Png,
             }))
         );
         assert_eq!(request(r#"{"type":"heal"}"#), Ok(Request::Heal(None)));
@@ -1143,6 +1184,38 @@ mod tests {
         // A kind there is none of is answered with those there are, for a bot to ask again.
         let unknown = request(r#"{"type":"objects","kinds":["dragon"]}"#);
         assert!(unknown.is_err_and(|why| why.contains("door, warp, star")));
+    }
+
+    #[test]
+    fn a_picture_is_a_png_unless_asked_for_as_a_jpeg() {
+        let format = |line: &str| match request(line) {
+            Ok(Request::Picture(shot)) => Ok(shot.format),
+            other => Err(format!("{other:?}")),
+        };
+        assert_eq!(format(r#"{"type":"picture"}"#), Ok(Format::Png));
+        assert_eq!(
+            format(r#"{"type":"picture","format":"png"}"#),
+            Ok(Format::Png)
+        );
+        assert_eq!(
+            format(r#"{"type":"picture","format":"JPEG","quality":40}"#),
+            Ok(Format::Jpeg(40))
+        );
+        assert_eq!(
+            format(r#"{"type":"picture","format":"jpg"}"#),
+            Ok(Format::Jpeg(85))
+        );
+        for wrong in [
+            r#"{"type":"picture","format":"gif"}"#,
+            r#"{"type":"picture","format":7}"#,
+            r#"{"type":"picture","format":"jpeg","quality":0}"#,
+            r#"{"type":"picture","format":"jpeg","quality":101}"#,
+            r#"{"type":"picture","format":"jpeg","quality":50.5}"#,
+            // A PNG has no quality, and is not to be taken for one that heeded it.
+            r#"{"type":"picture","quality":50}"#,
+        ] {
+            assert!(format(wrong).is_err(), "{wrong}");
+        }
     }
 
     /// `help` and `welcome` tell a bot of the requests in `REQUESTS`: each must be one the

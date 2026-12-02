@@ -201,9 +201,9 @@ and `look` shows how it went. A call the client withdraws stops Mario. The serve
 protocol's revisions that open with a handshake, up to 2025-11-25, and the one of 2026-07-28
 that needs none; it offers tools and nothing else. A client allows a tool's result only so
 much, and may count a picture by its size as a file, so `screenshot` keeps its pictures under
-64 KB of base64: a busy one is sent with fewer colors, and at the game's own size if it must
-be. If a client still refuses one, raise the client's limit, in Claude Code
-`MAX_MCP_OUTPUT_TOKENS`.
+64 KB of base64: a busy one is sent as a JPEG in all its colors, of a lower quality if it must
+be, and at the game's own size if even that is too large. If a client still refuses one, raise
+the client's limit, in Claude Code `MAX_MCP_OUTPUT_TOKENS`.
 
 ## Talking to the bridge
 
@@ -238,7 +238,7 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 | `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest; `0` stops it |
 | `{"type":"map"}` | `map` | The areas of the level the game is in, where each one's exits lead, and what and where those of Mario's area are (below) |
 | `{"type":"objects","kinds":["door","warp"],"within":3000,"limit":20}` | `objects` | The objects of the area Mario is in, the nearest first (below). All three values may be left out |
-| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"chat":false` blanks the chat's rows in it while the game draws them, and a list of players' names, as `"chat":["Luigi","Peach"]`, all of them but those players' lines; `"names":false`, or a list of names in the same way, has the game draw a number, as "Player 3", over every other player or over those not listed, for which the answer waits a few frames, and is refused after two seconds if the game draws none |
+| `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"format":"jpeg"` makes it a JPEG file instead, of `quality` from 1 to 100, 85 if left out (`{"type":"picture","format":"jpeg","quality":70}`), and a `quality` given for a PNG is refused; `"chat":false` blanks the chat's rows in it while the game draws them, and a list of players' names, as `"chat":["Luigi","Peach"]`, all of them but those players' lines; `"names":false`, or a list of names in the same way, has the game draw a number, as "Player 3", over every other player or over those not listed, for which the answer waits a few frames, and is refused after two seconds if the game draws none |
 | `{"type":"pad","buttons":["A"],"stick":[0,1],"frames":30}` | `ok` | Holds those buttons and that stick for so many of the game's frames, at most 900, in place of the controller; `"frames":0` lets go at once. The stick is `[right, up]`, each from -1 to 1. Left out, `frames` is 1, `buttons` none and `stick` `[0,0]` |
 | `{"type":"press","steps":[{"stick":[0,1],"frames":20},{"buttons":["A"],"stick":[0,1],"frames":8}]}` | `ok`, then `done` | Holds each step in turn, each as a `pad` of at least one frame, up to 32 of them and 900 frames together, and says `done` when the last is over |
 | `{"type":"say","text":"hi"}` | `ok` | Says a line in the chat, as typed by the bot's player. A command for the server, as `/list`, works as typed. `/warp`, `/goto`, `/follow`, `/stop`, `/map` and `/track` do not: a player's own bridge carries those out from the game's chat, and from a bot they reach the server, which knows none of them. Send the `warp`, `goto`, `follow` and `stop` requests instead. A command that takes the host's or a moderator's role, as `/kick` or `/end`, is refused: a bot gives none of those |
@@ -265,7 +265,9 @@ A request the bridge cannot read is refused with what is wrong with it, and one 
 does not know with the names it does: a bot can find its way from the refusals alone.
 
 This is version 2 of the API, as `welcome` says in `api`. It added requests and values to
-version 1 and took none away: a bot written for version 1 plays on as it did.
+version 1 and took none away: a bot written for version 1 plays on as it did. A picture's
+`format` came later in version 2, and changed nothing for a bot that does not give it; a bridge
+from before it answers every picture as a PNG, so read the answer's `format`.
 
 ### What comes unasked
 
@@ -382,6 +384,7 @@ area it leads to. The other players' Marios are not among the objects.
 
 ```json
 {"type":"picture","format":"png","width":640,"height":480,"data":"iVBORw0KGgo..."}
+{"type":"picture","format":"jpeg","width":640,"height":480,"data":"/9j/4AAQSkZJRg..."}
 ```
 
 The picture is the one the game last drew, as its player sees it, with the HUD, the chat and
@@ -394,7 +397,12 @@ with; where the picture is not kept, as with GLideN64's framebuffer emulation tu
 `picture` is refused and says so. A picture of
 640 by 480 is some 30 to 100 KB as a file, a third more in base64: the busier the picture, the
 larger. Fewer `bits` of each color make a busy one much smaller, four about two thirds of the
-size and three under half, and still plain to see.
+size and three under half, and still plain to see. A JPEG keeps every color and makes a busy
+picture smaller still: at quality 85, from a quarter to two fifths of the PNG at the game's
+own 320 by 240, and from a half to three quarters at twice that. A JPEG's color is kept for each square of two by two pixels,
+so a line of color one pixel wide blurs into what is beside it; its brightness, which is what
+text is read by, is kept for every pixel. The chat's rows and the players' names are kept out
+of a JPEG exactly as out of a PNG.
 
 ## Getting about in B3313
 
