@@ -9,6 +9,12 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 
 It plays with 0.4.11. The game did not change.
 
+- **`/track <player>`** (a name, or a number from `/list`) marks one player out on the
+  minimap: ringed, or an arrow at its edge pointing the way to them, and the chat says which
+  level and area they are in whenever that changes. `/track` alone, or the same player
+  again, stops it. Like `/map`, your own game carries it out.
+- The minimap keeps each player in their own color. With more than ten colors on the map,
+  some players were drawn in another player's color; the rest are now gray.
 - **Save a report**, on the Play page under the session's state, saves what the panel and
   your session did lately to a file in the panel's `reports` folder and shows it there, to
   send with a problem you saw. It keeps back what a crash report does: IP addresses, server
