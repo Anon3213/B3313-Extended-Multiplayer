@@ -47,6 +47,20 @@ use b3313_protocol::objects::CHILD_STATE_LIFETIME;
 const SETTLING_REFRESHES: u32 = 9;
 const QUIET_REFRESH_EVERY: u32 = 3;
 
+/// A player who has had no state of a copy for this many ticks, while its owner has a newer
+/// one, is sent it in a packet beyond the tick's first: 100 ms, which a game draws others in
+/// the past, so that a copy blended between its states has a fresh one to blend toward. Within
+/// it one packet a tick does: the first holds the states longest unsent, so up to three packets'
+/// worth of moving copies go with no more than before.
+const OVERDUE_TICKS: u64 = 3;
+/// The most overdue states sent in a tick beyond the first packet, in packets of their own:
+/// with the first packet, 32 states a tick keep 96 copies that move all the time at 10 a
+/// second, and with more, every copy still has its turn. That is 960 a second, under the
+/// about 1,260 a game takes from its bridge (21 a draw, `MOST_GIVEN` in the bridge's
+/// `object_motion.rs`), so what is sent reaches the game; four packets a tick are at most
+/// about 67 KB/s to one player.
+const MOST_OVERDUE_STATES: usize = 3 * MAX_OBJECTS_PER_PACKET;
+
 /// One player in the session, as object sync sees them.
 #[derive(Clone, Copy, Debug)]
 pub struct Present {
@@ -134,11 +148,79 @@ impl Area {
 struct Sent {
     place: Option<Place>,
     versions: HashMap<u16, u64>,
+    /// When each object's state last went to this player.
+    last_went: HashMap<u16, LastSent>,
+    /// Ticks this player has been asked about here: `updates_for` is asked once a tick.
+    ticks: u64,
+    /// States sent to this player here, counting on across ticks.
+    sends: u64,
     owned: ObjectSet,
     gone: ObjectSet,
     children: Option<Vec<u16>>,
     /// Refreshes asked for since the sets or the list last changed.
     unchanged_refreshes: u32,
+}
+
+/// When an object's state last went to a player: in which of its ticks, and how many states
+/// had gone to it by then, which orders the states of one tick too.
+#[derive(Clone, Copy, Debug)]
+struct LastSent {
+    tick: u64,
+    order: u64,
+}
+
+impl Sent {
+    /// Notes that `update`, of the version `version`, goes to the player in this tick.
+    fn sending(&mut self, update: &ObjectUpdate, version: u64) {
+        let id = object_id(&update.state);
+        self.versions.insert(id, version);
+        self.sends += 1;
+        let last = LastSent {
+            tick: self.ticks,
+            order: self.sends,
+        };
+        self.last_went.insert(id, last);
+    }
+
+    /// Where object `id` comes in the turn of the states due, earliest first: the one whose
+    /// state went to the player longest ago, and one never sent before any.
+    ///
+    /// Not by the version the player last had of each: the states sent in one tick have
+    /// versions in the order their owner's report listed them, so the first of every report
+    /// always went first, and with twelve moving objects four went every tick and eight every
+    /// other.
+    fn turn(&self, id: u16) -> u64 {
+        self.last_went.get(&id).map_or(0, |last| last.order)
+    }
+
+    /// Ticks since object `id`'s state last went to the player; endless if it never did.
+    fn waited(&self, id: u16) -> u64 {
+        self.last_went
+            .get(&id)
+            .map_or(u64::MAX, |last| self.ticks.saturating_sub(last.tick))
+    }
+}
+
+/// The newest states from other owners in `area` that `player` has not had, each with its
+/// version.
+fn news_for(area: &Area, sent: &Sent, player: PlayerId) -> Vec<(u64, ObjectUpdate)> {
+    area.states
+        .iter()
+        .filter(|&(&id, _)| area.owner_of(id) != Some(player))
+        // Nor its own last state of one it has handed over to another: its game would follow
+        // that until the new owner's first. One who took the number of a player who left
+        // waits so for the new owner's first state too, which replaces the old one.
+        .filter(|&(_, stored)| stored.update.owner != player)
+        .filter_map(|(&id, stored)| {
+            let seen = sent.versions.get(&id).copied().unwrap_or(0);
+            (seen < stored.version).then_some((stored.version, stored.update))
+        })
+        .collect()
+}
+
+/// Puts `due` in the turn `sent` gives its objects, and in order of version within it.
+fn in_turn(due: &mut [(u64, ObjectUpdate)], sent: &Sent) {
+    due.sort_unstable_by_key(|&(version, update)| (sent.turn(object_id(&update.state)), version));
 }
 
 #[derive(Debug, Default)]
@@ -238,24 +320,12 @@ impl Objects {
                 ..Sent::default()
             };
         }
+        sent.ticks += 1;
         let mut owned = ObjectSet::default();
         for (&id, _) in area.owners.iter().filter(|&(_, &owner)| owner == player) {
             owned.insert(id);
         }
-        // Each with the version this player last had of it, none counting as the oldest.
-        let mut due: Vec<(u64, u64, ObjectUpdate)> = area
-            .states
-            .iter()
-            .filter(|&(&id, _)| area.owner_of(id) != Some(player))
-            // Nor its own last state of one it has handed over to another: its game would follow
-            // that until the new owner's first. One who took the number of a player who left
-            // waits so for the new owner's first state too, which replaces the old one.
-            .filter(|&(_, stored)| stored.update.owner != player)
-            .filter_map(|(&id, stored)| {
-                let seen = sent.versions.get(&id).copied().unwrap_or(0);
-                (seen < stored.version).then_some((seen, stored.version, stored.update))
-            })
-            .collect();
+        let mut due = news_for(area, sent, player);
         let children = area.live_children();
         let is_changed = sent.owned != owned || sent.gone != area.gone || sent.children != children;
         if is_changed {
@@ -269,13 +339,13 @@ impl Objects {
         if due.is_empty() && !refresh && !is_changed {
             return None;
         }
-        // The copies this player has had no news of for longest go first. By each state's own
+        // The copies this player was sent a state of longest ago go first. By each state's own
         // age alone, an area with more news than a packet holds would send the same objects
         // every time, those whose owner's packets come first, and the rest would never move.
-        due.sort_unstable_by_key(|&(seen, version, _)| (seen, version));
+        in_turn(&mut due, sent);
         due.truncate(MAX_OBJECTS_PER_PACKET);
-        for (_, version, update) in &due {
-            sent.versions.insert(object_id(&update.state), *version);
+        for (version, update) in &due {
+            sent.sending(update, *version);
         }
         sent.owned = owned;
         sent.gone = area.gone;
@@ -286,8 +356,46 @@ impl Objects {
             owned,
             gone: area.gone,
             children,
-            states: due.into_iter().map(|(_, _, update)| update).collect(),
+            states: due.into_iter().map(|(_, update)| update).collect(),
         })
+    }
+
+    /// Packets of the states `player`, now in `place`, has had none of for `OVERDUE_TICKS` or
+    /// never had, beyond the packet `updates_for` gave it this tick, longest waiting first, up
+    /// to `MOST_OVERDUE_STATES`. Call it after that, once a tick. Each packet repeats what that
+    /// one said of who runs what and what is gone, which a packet cannot leave out.
+    ///
+    /// With more moving objects than a packet holds, one packet a tick told each copy of its
+    /// object only every few ticks: at 8 owners with four each, about 8 times a second, and at
+    /// 16 with eight each, twice, so a copy was blended toward a state long gone.
+    pub fn overdue_for(&mut self, player: PlayerId, place: Place) -> Vec<Packet> {
+        let (Some(area), Some(sent)) = (
+            self.areas.get(&place),
+            self.sent.get_mut(usize::from(player.get())),
+        ) else {
+            return Vec::new();
+        };
+        // Not asked about this place this tick: there is no first packet to go beyond.
+        if sent.place != Some(place) {
+            return Vec::new();
+        }
+        let mut due = news_for(area, sent, player);
+        due.retain(|(_, update)| sent.waited(object_id(&update.state)) >= OVERDUE_TICKS);
+        in_turn(&mut due, sent);
+        due.truncate(MOST_OVERDUE_STATES);
+        for (version, update) in &due {
+            sent.sending(update, *version);
+        }
+        due.chunks(MAX_OBJECTS_PER_PACKET)
+            .map(|chunk| Packet::ObjectUpdates {
+                level: place.0,
+                area: place.1,
+                owned: sent.owned,
+                gone: sent.gone,
+                children: sent.children.clone(),
+                states: chunk.iter().map(|&(_, update)| update).collect(),
+            })
+            .collect()
     }
 
     /// Who runs object `id` of `place`, and where it last was, if the server has heard.
@@ -376,8 +484,8 @@ fn nearest_keeping<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        CHILD_STATE_LIFETIME, CLAIM_HOLD, HANDOVER_MARGIN, Objects, Place, Present,
-        QUIET_REFRESH_EVERY, Report, SETTLING_REFRESHES,
+        CHILD_STATE_LIFETIME, CLAIM_HOLD, HANDOVER_MARGIN, MOST_OVERDUE_STATES, OVERDUE_TICKS,
+        Objects, Place, Present, QUIET_REFRESH_EVERY, Report, SETTLING_REFRESHES,
     };
     use b3313_protocol::objects::object_id;
     use b3313_protocol::{
@@ -819,5 +927,106 @@ mod tests {
             told.extend(updates(&mut objects, 1).1.iter().map(|&(object, _)| object));
         }
         assert_eq!(told.len(), 10, "told of {told:?}");
+    }
+
+    /// What player 1 hears in `ticks` ticks in each of which player 0, beside it, moves objects
+    /// 1 to `count`: the most ticks it went between two states of one object, the most packets
+    /// it was sent in one tick from the fourth on, and how many objects it was told of.
+    fn moving_in_every_tick(count: u16, ticks: u64) -> (u64, usize, usize) {
+        let mut objects = Objects::default();
+        let players = [at(0, 0.0, 0), at(1, 0.0, 1)];
+        let mut last_told = std::collections::HashMap::new();
+        let (mut longest, mut most_packets) = (0, 0);
+        for tick in 1..=ticks {
+            assign(&mut objects, &players);
+            let moved: Vec<ObjectState> = (1..=count).map(|object| state(object, 0.0, 0)).collect();
+            receive(&mut objects, 0, &none(), &moved);
+            let first = objects.updates_for(id(1), HALL, false);
+            let packets: Vec<Packet> = first
+                .into_iter()
+                .chain(objects.overdue_for(id(1), HALL))
+                .collect();
+            if tick > OVERDUE_TICKS {
+                most_packets = most_packets.max(packets.len());
+            }
+            for packet in packets {
+                let Packet::ObjectUpdates { states, .. } = packet else {
+                    continue;
+                };
+                assert!(states.len() <= MAX_OBJECTS_PER_PACKET);
+                for update in states {
+                    if let Some(then) = last_told.insert(object_id(&update.state), tick) {
+                        longest = longest.max(tick - then);
+                    }
+                }
+            }
+        }
+        (longest, most_packets, last_told.len())
+    }
+
+    /// Many objects that all move are more than one packet a tick holds. Each must still reach
+    /// every other player in the area often enough to be drawn smoothly between its states.
+    #[test]
+    fn every_moving_copy_is_told_within_a_few_ticks_while_the_packets_allowed_hold_them() {
+        // As many as the packets allowed carry in the ticks a copy may wait.
+        let ticks = usize::try_from(OVERDUE_TICKS).unwrap_or(0);
+        let most = (MAX_OBJECTS_PER_PACKET + MOST_OVERDUE_STATES) * ticks;
+        for count in [9, 30, 60, u16::try_from(most).unwrap_or(0)] {
+            let (longest, _, told) = moving_in_every_tick(count, 60);
+            assert_eq!(told, usize::from(count));
+            assert!(longest <= OVERDUE_TICKS, "{count} objects: {longest} ticks");
+        }
+    }
+
+    /// With more than even the extra packets hold, every object still has its turn, and no
+    /// tick sends more than the packets allowed.
+    #[test]
+    fn with_more_moving_copies_than_the_packets_allowed_hold_none_starves() {
+        let count = 200;
+        let (longest, most_packets, told) = moving_in_every_tick(count, 60);
+        assert_eq!(told, usize::from(count));
+        let per_tick = MAX_OBJECTS_PER_PACKET + MOST_OVERDUE_STATES;
+        let turn = u64::try_from(usize::from(count).div_ceil(per_tick)).unwrap_or(u64::MAX);
+        assert!(longest <= turn + 1, "{longest} ticks");
+        assert!(most_packets <= 1 + MOST_OVERDUE_STATES / MAX_OBJECTS_PER_PACKET);
+    }
+
+    /// Twelve moving objects are half again what a packet holds: each must have its share of
+    /// the packets, not the first eight of the owner's report go every tick and the rest wait.
+    #[test]
+    fn moving_copies_share_the_packets_evenly() {
+        let mut objects = Objects::default();
+        let players = [at(0, 0.0, 0), at(1, 0.0, 1)];
+        let mut told = std::collections::HashMap::<u16, u32>::new();
+        for tick in 1..=30 {
+            assign(&mut objects, &players);
+            let moved: Vec<ObjectState> = (1..=12).map(|object| state(object, 0.0, 0)).collect();
+            receive(&mut objects, 0, &none(), &moved);
+            let first = objects.updates_for(id(1), HALL, false);
+            let packets = first.into_iter().chain(objects.overdue_for(id(1), HALL));
+            for packet in packets.filter(|_| tick > OVERDUE_TICKS) {
+                if let Packet::ObjectUpdates { states, .. } = packet {
+                    for update in states {
+                        *told.entry(object_id(&update.state)).or_default() += 1;
+                    }
+                }
+            }
+        }
+        let (fewest, most) = (told.values().min(), told.values().max());
+        assert_eq!(told.len(), 12);
+        assert!(
+            most.zip(fewest)
+                .is_some_and(|(most, fewest)| most - fewest <= 1),
+            "{told:?}"
+        );
+    }
+
+    /// Where one packet a tick keeps every copy fresh, nothing more is sent.
+    #[test]
+    fn a_packet_a_tick_is_all_that_goes_while_it_keeps_every_copy_fresh() {
+        let fitting = u16::try_from(MAX_OBJECTS_PER_PACKET).unwrap_or(0) * 3;
+        let (longest, most_packets, _) = moving_in_every_tick(fitting, 60);
+        assert!(longest <= OVERDUE_TICKS);
+        assert_eq!(most_packets, 1);
     }
 }

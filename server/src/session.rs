@@ -1251,18 +1251,23 @@ impl Session {
         let players: Vec<Present> = present.iter().map(|&(_, present)| present).collect();
         self.objects.assign(&players, now);
         let tick = self.tick;
-        present
-            .iter()
-            .filter_map(|(address, present)| {
-                let place = (present.whereabouts.level, present.whereabouts.area);
-                // Staggered by player, like far updates, so refreshes spread over the ticks.
-                let refresh = tick
-                    .wrapping_add(u32::from(present.player.get()))
-                    .is_multiple_of(OBJECT_REFRESH_TICKS);
-                let updates = self.objects.updates_for(present.player, place, refresh)?;
-                Some((*address, updates))
-            })
-            .collect()
+        let mut outgoing = Vec::new();
+        for (address, present) in &present {
+            let place = (present.whereabouts.level, present.whereabouts.area);
+            // Staggered by player, like far updates, so refreshes spread over the ticks.
+            let refresh = tick
+                .wrapping_add(u32::from(present.player.get()))
+                .is_multiple_of(OBJECT_REFRESH_TICKS);
+            let first = self.objects.updates_for(present.player, place, refresh);
+            let overdue = self.objects.overdue_for(present.player, place);
+            outgoing.extend(
+                first
+                    .into_iter()
+                    .chain(overdue)
+                    .map(|packet| (*address, packet)),
+            );
+        }
+        outgoing
     }
 
     /// Takes one hit from the player at `attacker`, unless it repeats one already taken. If it
@@ -2423,6 +2428,33 @@ mod tests {
         };
         send(&mut session, client(0), &late, now);
         assert_eq!(states_sent(&mut session), []);
+
+        // More news than a packet holds, none of it sent before: it goes in more packets in
+        // the same tick, rather than a packet's worth a tick.
+        let full = u8::try_from(b3313_protocol::MAX_OBJECTS_PER_PACKET).unwrap_or(0);
+        for (sequence, first) in [(2, 10), (3, 10 + full)] {
+            let states = (first..first + full)
+                .map(|number| {
+                    let mut object = [0; OBJECT_STATE_SIZE];
+                    object[1] = number;
+                    object
+                })
+                .collect();
+            let report = Packet::Objects {
+                level: 16,
+                area: 1,
+                sequence,
+                gone: ObjectSet::default(),
+                gone_children: vec![],
+                states,
+            };
+            send(&mut session, client(0), &report, now);
+        }
+        let each = usize::from(full);
+        assert_eq!(
+            states_sent(&mut session),
+            [(client(1), each), (client(1), each)]
+        );
     }
 
     #[test]
