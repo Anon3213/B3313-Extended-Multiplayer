@@ -863,47 +863,110 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_picture_too_large_for_a_client_is_asked_for_again_with_fewer_colors() -> Result<(), String>
-    {
-        // A busy picture, large at the game's five bits of each color and small at fewer.
-        let (port, asked) = bridge(|request| match text(request, &["type"]) {
+    /// What a bridge answers a picture asked for as `format` with `setting` (its bits or
+    /// quality), as the file it made and its data.
+    type Pictures = fn(&str, Option<f64>) -> (&'static str, String);
+
+    /// A screenshot as the model is shown it: the image and its type, and the format and the
+    /// bits or quality of each picture asked of the bridge for it, in turn.
+    struct Screenshot {
+        data: String,
+        mime_type: String,
+        tries: Vec<(String, f64)>,
+    }
+
+    /// Takes a screenshot of a bridge that makes `pictures`.
+    fn screenshot_of(pictures: Pictures) -> Result<Screenshot, String> {
+        let (port, asked) = bridge(move |request| match text(request, &["type"]) {
             "picture" => {
-                let is_full = at(request, &["bits"]) == Some(&Value::Number(5.0));
-                let data = if is_full {
-                    "A".repeat(70_000)
-                } else {
-                    "small".to_owned()
-                };
-                let told = format!(r#"{{"type":"picture","format":"png","data":"{data}"}}"#);
+                let format = text(request, &["format"]);
+                let setting = at(request, &["bits"]).or_else(|| at(request, &["quality"]));
+                let (made, data) = pictures(format, setting.and_then(Value::as_f64));
+                let told = format!(r#"{{"type":"picture","format":"{made}","data":"{data}"}}"#);
                 vec![(true, told)]
             }
             _ => usual(request).unwrap_or_default(),
         })
         .map_err(|error| error.to_string())?;
-        let client = Client::of(port);
         let shot =
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"screenshot"}}"#;
-        let answer = client.ask(shot)?;
+        let answer = Client::of(port).ask(shot)?;
         let content = at(&answer, &["result", "content"]).and_then(Value::as_array);
         let image = content
             .unwrap_or_default()
             .iter()
             .find(|part| text(part, &["type"]) == "image")
             .ok_or("no picture in the result")?;
-        assert_eq!(text(image, &["data"]), "small");
-        assert_eq!(text(image, &["mimeType"]), "image/png");
         assert!(said(&answer).contains("Now: level 6 area 1"));
-        let bits: Vec<Option<f64>> = asked
+        let tries = asked
             .try_iter()
             .filter(|request| text(request, &["type"]) == "picture")
-            .map(|request| at(&request, &["bits"]).and_then(Value::as_f64))
+            .map(|request| {
+                let setting = at(&request, &["bits"]).or_else(|| at(&request, &["quality"]));
+                let setting = setting.and_then(Value::as_f64).unwrap_or_default();
+                (text(&request, &["format"]).to_owned(), setting)
+            })
             .collect();
+        Ok(Screenshot {
+            data: text(image, &["data"]).to_owned(),
+            mime_type: text(image, &["mimeType"]).to_owned(),
+            tries,
+        })
+    }
+
+    #[test]
+    fn a_picture_too_large_for_a_client_is_asked_for_again_as_a_jpeg() -> Result<(), String> {
+        let shown = |shot: &Screenshot| (shot.data.clone(), shot.mime_type.clone());
+        let asked_for = |asked: &[(&str, f64)]| -> Vec<(String, f64)> {
+            asked
+                .iter()
+                .map(|&(format, setting)| (format.to_owned(), setting))
+                .collect()
+        };
+        // A plain picture is sent as it is, every pixel as it was.
+        let plain = screenshot_of(|_, _| ("png", "plain".to_owned()))?;
+        assert_eq!(shown(&plain), ("plain".into(), "image/png".into()));
+        assert_eq!(plain.tries, asked_for(&[("png", 5.0)]));
+
+        // A busy one, large as a PNG and at a JPEG's first quality, is sent at the next, in
+        // all its colors, and said to be a JPEG.
+        let busy = screenshot_of(|format, setting| match (format, setting) {
+            ("jpeg", Some(quality)) if quality < 80.0 => ("jpeg", "small".to_owned()),
+            ("jpeg", _) => ("jpeg", "A".repeat(70_000)),
+            _ => ("png", "A".repeat(70_000)),
+        })?;
+        assert_eq!(shown(&busy), ("small".into(), "image/jpeg".into()));
         assert_eq!(
-            bits,
-            [Some(5.0), Some(4.0)],
-            "and no coarser than it had to be"
+            busy.tries,
+            asked_for(&[("png", 5.0), ("jpeg", 85.0), ("jpeg", 70.0)]),
+            "and no rougher than it had to be"
         );
+
+        // A bridge from before JPEG makes a PNG whatever it is asked: it is asked for fewer
+        // colors instead, as it was before, and the picture is said to be a PNG.
+        let older = screenshot_of(|format, setting| {
+            let is_full = format == "jpeg" || setting == Some(5.0);
+            (
+                "png",
+                if is_full {
+                    "A".repeat(70_000)
+                } else {
+                    "small".to_owned()
+                },
+            )
+        })?;
+        assert_eq!(shown(&older), ("small".into(), "image/png".into()));
+        assert_eq!(
+            older.tries,
+            asked_for(&[("png", 5.0), ("jpeg", 85.0), ("png", 4.0)])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_picture_has_only_the_chat_the_model_hears() -> Result<(), String> {
+        let shot =
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"screenshot"}}"#;
         // Set to hear everyone, it may see the chat in the picture; otherwise only the lines
         // of those it hears, its owner or the players named.
         let chat_asked = |hear: Hear| -> Result<Option<Value>, String> {

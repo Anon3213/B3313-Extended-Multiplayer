@@ -43,7 +43,13 @@ fn take_picture<M: ProcessMemory>(
     };
     // Blanked only while the game draws rows there, or just did.
     let without = drawn.and_then(|drawn| shot.chat.blanks(&drawn));
-    let picture = bots::picture(&pixels, shot.scale, shot.bits, without.as_ref());
+    let picture = bots::picture(
+        &pixels,
+        shot.scale,
+        shot.bits,
+        shot.format,
+        without.as_ref(),
+    );
     bots.reply(ticket, picture);
     Ok(())
 }
