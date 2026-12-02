@@ -56,6 +56,42 @@ const PROGRESS: [Choice; 3] = [
     },
 ];
 
+/// Whether players may warp about in their own games: the setting `allow_warps`.
+const WARPS: [Choice; 2] = [
+    Choice {
+        value: "yes",
+        label: "Allowed",
+        meaning: "Players may warp about in their own games: /warp, /goto and /follow in the \
+                  chat, and a bot's warps. The host can turn them off for a session with \
+                  /forbid warps.",
+    },
+    Choice {
+        value: "no",
+        label: "Turned off",
+        meaning: "Each player's own program refuses /warp, /goto and /follow, and a bot's \
+                  warps, until the host allows them with /allow warps. A program changed to \
+                  ignore it can, so this binds players who play fair.",
+    },
+];
+
+/// Whether a program may play a player's game: the setting `allow_bots`.
+const BOTS: [Choice; 2] = [
+    Choice {
+        value: "yes",
+        label: "Allowed",
+        meaning: "A program on a player's PC may play their game: a bot, Claude through the MCP \
+                  server, or the panel's bot games. The host can turn them off for a session \
+                  with /forbid bots.",
+    },
+    Choice {
+        value: "no",
+        label: "Turned off",
+        meaning: "Each player's own program lets no bot play, and starts no bot game, until the \
+                  host allows them with /allow bots. A program changed to ignore it can, so \
+                  this binds players who play fair.",
+    },
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     /// The setting's key in a config file.
@@ -105,6 +141,16 @@ pub const GROUPS: [Group; 6] = [
                 key: "progress",
                 label: "Shared progress",
                 kind: FieldKind::Choice(&PROGRESS),
+            },
+            Field {
+                key: "allow_warps",
+                label: "Warps",
+                kind: FieldKind::Choice(&WARPS),
+            },
+            Field {
+                key: "allow_bots",
+                label: "Bots",
+                kind: FieldKind::Choice(&BOTS),
             },
         ],
     },
@@ -286,6 +332,7 @@ impl SettingsForm {
 #[cfg(test)]
 mod tests {
     use super::{FieldKind, GROUPS, SettingsForm, help};
+    use b3313_protocol::{Rule, Rules};
     use b3313_server::Config;
     use b3313_server::config::{Keeping, SETTINGS};
     use std::path::PathBuf;
@@ -299,19 +346,39 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let [("progress", offered)] = choices.as_slice() else {
-            unreachable!("the choices are {choices:?}");
+        let offered_for = |key: &str| -> Vec<&str> {
+            let found = choices.iter().find(|(field, _)| *field == key);
+            let offered = found.map_or(&[][..], |(_, offered)| *offered);
+            offered.iter().map(|choice| choice.value).collect()
         };
-        let offered: Vec<&str> = offered.iter().map(|choice| choice.value).collect();
-        assert_eq!(offered, Keeping::ALL.map(Keeping::word));
+        assert_eq!(offered_for("progress"), Keeping::ALL.map(Keeping::word));
+        // Each rule of a session is a choice of yes or no, and nothing else is one.
+        let rules: Vec<String> = Rule::ALL
+            .iter()
+            .map(|rule| format!("allow_{}", rule.word()))
+            .collect();
+        for key in &rules {
+            assert_eq!(offered_for(key), ["yes", "no"], "{key}");
+        }
+        assert_eq!(choices.len(), 1 + rules.len(), "{choices:?}");
         // Each is a value the settings take, and a new form shows the default as chosen.
-        for word in &offered {
-            let mut form = SettingsForm::new(&Config::default());
-            form.set("progress", word);
-            assert!(form.config().is_ok(), "{word}");
+        for (key, _) in &choices {
+            for word in offered_for(key) {
+                let mut form = SettingsForm::new(&Config::default());
+                form.set(key, word);
+                assert!(form.config().is_ok(), "{key} = {word}");
+            }
         }
         let form = SettingsForm::new(&Config::default());
         assert_eq!(form.value("progress"), Keeping::default().word());
+        for key in &rules {
+            assert_eq!(form.value(key), "yes", "{key}");
+        }
+        // Chosen, a rule is turned off in the settings the server is given.
+        let mut form = SettingsForm::new(&Config::default());
+        form.set("allow_bots", "no");
+        let rules = form.config().map(|config| config.rules);
+        assert_eq!(rules, Ok(Rules::ALLOWED.with(Rule::Bots, false)));
     }
 
     #[test]

@@ -623,6 +623,11 @@ struct Client {
     watch: Option<(Duration, Instant)>,
 }
 
+/// What a bot is told while the session has bots turned off (`b3313_protocol::Rule::Bots`):
+/// as the answer to its hello, or as it is let go.
+pub const BOTS_TURNED_OFF: &str = "Bots are turned off in this session: no bot may play a game \
+                                   in it until they are allowed again.";
+
 /// The bot API's port, and the bot connected to it, if one is.
 #[derive(Debug)]
 pub struct Bots {
@@ -631,6 +636,9 @@ pub struct Bots {
     next_ticket: u32,
     /// Each request still to be answered: its ticket, and the `id` the bot gave it, if any.
     open: Vec<(u32, Option<Value>)>,
+    /// Why no bot may play now, while none may: the port stays open, so that a bot is told
+    /// why, and not only that nothing listens.
+    off: Option<&'static str>,
 }
 
 impl Bots {
@@ -646,7 +654,20 @@ impl Bots {
             client: None,
             next_ticket: 1,
             open: Vec::new(),
+            off: None,
         })
+    }
+
+    /// Whether a bot may play now.
+    #[must_use]
+    pub const fn is_on(&self) -> bool {
+        self.off.is_none()
+    }
+
+    /// Lets bots play again, or with `why` none: a hello is then refused with it, and a bot
+    /// playing is told it and let go at the next `poll`.
+    pub const fn turn_off(&mut self, why: Option<&'static str>) {
+        self.off = why;
     }
 
     /// Where bots connect.
@@ -668,6 +689,15 @@ impl Bots {
     /// is not JSON before its hello; the returned flag says one was, so that what it held is
     /// let go too.
     pub fn poll(&mut self, now: Instant) -> (Vec<Asked>, bool) {
+        if let Some(why) = self.off
+            && self.has_bot()
+        {
+            // Told unasked, with no `re`: an error that answers nothing it sent.
+            let parting = Value::object([("type", "error".into()), ("error", why.into())]);
+            self.send(&parting);
+            self.close();
+            return (Vec::new(), true);
+        }
         self.accept(now);
         let Some(client) = &mut self.client else {
             return (Vec::new(), false);
@@ -696,11 +726,20 @@ impl Bots {
         });
         if closed {
             let had_greeted = self.has_bot();
-            self.client = None;
-            self.open.clear();
+            self.close();
             return (asked, had_greeted);
         }
         (asked, false)
+    }
+
+    /// Lets the bot go, once what it was last told is written, as far as the connection takes
+    /// it now: a refusal of its hello, or why it is let go.
+    fn close(&mut self) {
+        if let Some(client) = &mut self.client {
+            let _ = client.stream.write_all(&client.outbox);
+        }
+        self.client = None;
+        self.open.clear();
     }
 
     /// Accepts a connection; while a bot is connected, says so to another and closes it.
@@ -709,7 +748,12 @@ impl Bots {
             if self.client.is_some() {
                 let busy = Value::object([
                     ("type", "error".into()),
-                    ("error", "another bot is playing this game".into()),
+                    (
+                        "error",
+                        "another bot is playing this game: one bot plays a game at a time, so \
+                         close the other, or use another bot game's port"
+                            .into(),
+                    ),
                 ]);
                 let _ = writeln!(stream, "{busy}");
                 continue;
@@ -747,6 +791,11 @@ impl Bots {
         let ticket = self.ticket(id);
         match request {
             Err(_) if !greeted => Err(()),
+            // Answered with why, and the connection closed with it.
+            Ok(Ok(Request::Hello)) if self.off.is_some() => {
+                self.refuse(ticket, self.off.unwrap_or_default());
+                Err(())
+            }
             Ok(Ok(Request::Hello)) => {
                 if let Some(client) = &mut self.client {
                     client.greeted = true;
@@ -1444,6 +1493,63 @@ mod tests {
         assert!(bots.client.is_none(), "so another bot can connect");
         let mut reader = BufReader::new(silent);
         assert_eq!(reader.read_line(&mut String::new())?, 0, "closed");
+        Ok(())
+    }
+
+    /// The words a bot is told, read from the bridge, and whether it then closed the link.
+    fn told_and_closed(reader: &mut BufReader<TcpStream>) -> Result<(String, bool), String> {
+        let told = next(reader)?;
+        let words = told
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mut rest = String::new();
+        let closed = reader.read_line(&mut rest).is_ok_and(|read| read == 0);
+        Ok((words.to_owned(), closed))
+    }
+
+    /// While a session has bots turned off, a bot playing is told why and let go, which lets
+    /// go what it held; a bot that says hello is told why and closed; and once bots are
+    /// allowed again, one is welcome.
+    #[test]
+    fn while_bots_are_turned_off_none_plays_and_each_is_told_why()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut bots = Bots::open(0)?;
+        let connect = |bots: &Bots| -> std::io::Result<(TcpStream, BufReader<TcpStream>)> {
+            let bot = TcpStream::connect(bots.address()?)?;
+            bot.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let reader = BufReader::new(bot.try_clone()?);
+            Ok((bot, reader))
+        };
+        let (mut playing, mut reader) = connect(&bots)?;
+        writeln!(playing, r#"{{"type":"hello"}}"#)?;
+        poll_until(&mut bots, |asked, _| !asked.is_empty());
+        assert!(bots.has_bot());
+
+        bots.turn_off(Some(super::BOTS_TURNED_OFF));
+        let (_, let_go) = bots.poll(Instant::now());
+        assert!(let_go, "what it held is to be let go");
+        assert!(!bots.has_bot());
+        let (words, closed) = told_and_closed(&mut reader)?;
+        assert!(words.contains("Bots are turned off"), "{words}");
+        assert!(closed);
+
+        let (mut refused, mut reader) = connect(&bots)?;
+        writeln!(refused, r#"{{"type":"hello","id":5}}"#)?;
+        let until = Instant::now() + Duration::from_millis(300);
+        let (asked, _) = poll_until(&mut bots, |_, _| Instant::now() > until);
+        assert_eq!(asked, [], "the session is asked nothing");
+        let (words, closed) = told_and_closed(&mut reader)?;
+        assert!(words.contains("Bots are turned off"), "{words}");
+        assert!(closed);
+
+        bots.turn_off(None);
+        assert!(bots.is_on());
+        let (mut welcome, _reader) = connect(&bots)?;
+        writeln!(welcome, r#"{{"type":"hello"}}"#)?;
+        let (asked, _) = poll_until(&mut bots, |asked, _| !asked.is_empty());
+        let requests: Vec<&Request> = asked.iter().map(|one| &one.request).collect();
+        assert_eq!(requests, [&Request::Hello]);
         Ok(())
     }
 }

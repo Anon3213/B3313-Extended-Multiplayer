@@ -367,6 +367,7 @@ impl Panel {
                 match event {
                     Event::Kicked(_)
                     | Event::RoleChanged(..)
+                    | Event::RulesChanged { .. }
                     | Event::ProgressReset
                     | Event::ProgressKept(_) => self.report(report.to_string()),
                     Event::ProgressNotKept(_) => self.report_problem(report.to_string()),

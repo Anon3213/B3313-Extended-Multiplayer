@@ -23,6 +23,7 @@ pub mod objects;
 pub mod people;
 pub mod port_map;
 pub mod progress;
+mod rules;
 pub mod saving;
 mod serve;
 mod session;

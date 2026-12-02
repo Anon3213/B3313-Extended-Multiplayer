@@ -8,7 +8,7 @@
 
 use crate::console::Command;
 use crate::people::{ChatCommand, Target};
-use b3313_protocol::{PlayerId, Role};
+use b3313_protocol::{PlayerId, Role, rules};
 
 /// Who may give a command in the chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +47,10 @@ const REMOVERS: Rule = only(
     "Only the host and moderators can remove a player.",
 );
 const APPOINTER: Rule = only(May::Host, "Only the host can appoint or remove moderators.");
+const RULE_MAKER: Rule = only(
+    May::Host,
+    "Only the host can change what the session allows.",
+);
 
 /// What follows a command's word, and the command the line then is: in the chat, and at the
 /// console, where the server's owner types the same word if the console has the command.
@@ -64,6 +68,11 @@ enum Form {
     },
     /// Words of the player's own, or none.
     Text(fn(String) -> ChatCommand),
+    /// One of the session's rules, by its word, in the chat and at the console alike.
+    Rule {
+        chat: fn(rules::Rule) -> ChatCommand,
+        console: fn(rules::Rule) -> Command,
+    },
 }
 
 #[derive(Debug)]
@@ -87,7 +96,19 @@ const fn of_a_player(
     }
 }
 
-static WORDS: [Word; 10] = [
+const fn of_a_rule(
+    name: &'static [&'static str],
+    chat: fn(rules::Rule) -> ChatCommand,
+    console: fn(rules::Rule) -> Command,
+) -> Word {
+    Word {
+        names: name,
+        rule: RULE_MAKER,
+        form: Form::Rule { chat, console },
+    }
+}
+
+static WORDS: [Word; 14] = [
     Word {
         names: &["help"],
         rule: ANYONE,
@@ -124,6 +145,27 @@ static WORDS: [Word; 10] = [
         names: &["name"],
         rule: ANYONE,
         form: Form::Text(ChatCommand::Name),
+    },
+    // What the session allows (`b3313_protocol::Rule`): told to anyone, changed by the host.
+    Word {
+        names: &["rules"],
+        rule: ANYONE,
+        // The console's `status` says them.
+        form: Form::Alone {
+            chat: || ChatCommand::Rules,
+            console: None,
+        },
+    },
+    of_a_rule(&["allow"], ChatCommand::Allow, Command::Allow),
+    of_a_rule(&["forbid"], ChatCommand::Forbid, Command::Forbid),
+    // Not "/ping" at the console, whose owner has no place to mark.
+    Word {
+        names: &["ping", "mark"],
+        rule: ANYONE,
+        form: Form::Alone {
+            chat: || ChatCommand::Ping,
+            console: None,
+        },
     },
     // Not "stop", which a player's own bridge takes for stopping a /warp, /goto or /follow:
     // typed at the console, it would end the session for everyone instead.
@@ -169,8 +211,23 @@ pub fn read(text: &str) -> Result<(ChatCommand, Rule), String> {
                 .map_or_else(|_| Target::Name(rest.to_owned()), Target::Number),
         ),
         Form::Text(chat) => chat(rest.to_owned()),
+        Form::Rule { chat, .. } => chat(rule_named(&format!("/{name}"), rest)?),
     };
     Ok((command, word.rule))
+}
+
+/// The rule `typed` names after the command `command`.
+///
+/// # Errors
+/// Fails, with a line for whoever typed it, if it names none.
+pub(crate) fn rule_named(command: &str, typed: &str) -> Result<rules::Rule, String> {
+    let words: Vec<&str> = rules::Rule::ALL.iter().map(|rule| rule.word()).collect();
+    let words = words.join(" or ");
+    if typed.is_empty() {
+        return Err(format!("{command} needs a rule: {words}."));
+    }
+    rules::Rule::named(typed)
+        .ok_or_else(|| format!("There is no rule {typed}; the rules are {words}."))
 }
 
 /// A word of the chat as the console takes it.
@@ -178,6 +235,7 @@ pub fn read(text: &str) -> Result<(ChatCommand, Rule), String> {
 pub(crate) enum AtConsole {
     Alone(fn() -> Command),
     Player(fn(PlayerId) -> Command),
+    Rule(fn(rules::Rule) -> Command),
 }
 
 /// What the console makes of a word it shares with the chat, if it has that command.
@@ -185,6 +243,7 @@ pub(crate) fn at_console(name: &str) -> Option<AtConsole> {
     match word(name)?.form {
         Form::Alone { console, .. } => console.map(AtConsole::Alone),
         Form::Player { console, .. } => Some(AtConsole::Player(console)),
+        Form::Rule { console, .. } => Some(AtConsole::Rule(console)),
         Form::Text(_) => None,
     }
 }
@@ -201,7 +260,7 @@ mod tests {
     use super::{Form, May, WORDS, names_a_player, read};
     use crate::console::{self, Command};
     use crate::people::{ChatCommand, HOST_HELP, Target};
-    use b3313_protocol::Role;
+    use b3313_protocol::{Role, Rule};
 
     #[test]
     fn a_commands_other_words_mean_the_same() {
@@ -239,7 +298,17 @@ mod tests {
             assert!(may(line, Role::Moderator), "{line}");
             assert!(may(line, Role::Host), "{line}");
         }
-        for line in ["/mod 1", "/unmod 1", "/host 1", "/end"] {
+        for line in ["/rules", "/ping", "/mark"] {
+            assert!(may(line, Role::Player), "{line}");
+        }
+        for line in [
+            "/mod 1",
+            "/unmod 1",
+            "/host 1",
+            "/end",
+            "/allow warps",
+            "/forbid bots",
+        ] {
             assert!(!may(line, Role::Moderator), "{line}");
             assert!(may(line, Role::Host), "{line}");
         }
@@ -271,6 +340,34 @@ mod tests {
         }
     }
 
+    /// A rule is named by its word in the chat and at the console alike, and a command that
+    /// takes one says which there are when it is given none, or another word.
+    #[test]
+    fn a_command_of_a_rule_takes_a_rules_word_everywhere() {
+        for rule in Rule::ALL {
+            let word = rule.word().to_uppercase();
+            let allow = read(&format!("/allow {word}")).map(|(command, _)| command);
+            assert_eq!(allow, Ok(ChatCommand::Allow(rule)));
+            let forbid = read(&format!("/Forbid {}", rule.word())).map(|(command, _)| command);
+            assert_eq!(forbid, Ok(ChatCommand::Forbid(rule)));
+            let typed = format!("forbid {}", rule.word());
+            assert_eq!(Command::parse(&typed), Ok(Command::Forbid(rule)));
+            assert_eq!(
+                Command::parse(&format!("/allow {word}")),
+                Ok(Command::Allow(rule))
+            );
+            assert!(!names_a_player("forbid"));
+        }
+        for line in ["/forbid", "/allow dancing"] {
+            let why = read(line).err().unwrap_or_default();
+            assert!(why.contains("warps or bots"), "{line}: {why}");
+        }
+        let why = Command::parse("forbid dancing").err().unwrap_or_default();
+        assert!(why.contains("warps or bots"), "{why}");
+        // The ping's other word means the same.
+        assert_eq!(read("/mark"), read("/ping"));
+    }
+
     #[test]
     fn the_console_has_the_chats_words_but_for_help_and_color() {
         assert_eq!(Command::parse("list"), Ok(Command::List));
@@ -298,7 +395,7 @@ mod tests {
             }
             let at_console = match word.form {
                 Form::Alone { console, .. } => console.is_some(),
-                Form::Player { .. } => true,
+                Form::Player { .. } | Form::Rule { .. } => true,
                 Form::Text(_) => false,
             };
             if at_console {

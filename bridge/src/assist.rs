@@ -12,7 +12,7 @@ use crate::mailbox::{HeldPad, Mailbox};
 use crate::people::{ChatDrawn, People};
 use crate::ram::{N64Ram, ProcessMemory};
 use crate::travel::{self, GameMoves, Moves, Order, Origin, Other, Report, Seen, Travel};
-use b3313_protocol::{Message, PlayerId, PlayerState, Whereabouts};
+use b3313_protocol::{Message, PlayerId, PlayerState, Rule, Rules, Whereabouts};
 use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
@@ -65,6 +65,9 @@ pub enum BotNotice {
     Connected,
     /// The bot connected went.
     Left,
+    /// The session has bots turned off: a bot that connects is told so, and one playing was
+    /// let go. `Listening` says when they are allowed again.
+    TurnedOff,
 }
 
 impl BotNotice {
@@ -76,6 +79,9 @@ impl BotNotice {
             Self::Unavailable(why) => format!("No bot can connect to this game: {why}."),
             Self::Connected => "A bot is playing this game.".to_owned(),
             Self::Left => "The bot playing this game left.".to_owned(),
+            Self::TurnedOff => {
+                "Bots are turned off in this session: no bot can play this game.".to_owned()
+            }
         }
     }
 }
@@ -179,6 +185,8 @@ impl Assist {
         notices: &mut impl FnMut(BotNotice),
     ) -> io::Result<()> {
         let now = Instant::now();
+        let rules = people.rules();
+        self.obey_bots_rule(rules.allows(Rule::Bots), notices);
         let (asked, bot_left) = match &mut self.bots {
             Some(bots) => bots.poll(now),
             None => (Vec::new(), false),
@@ -256,18 +264,7 @@ impl Assist {
             game: mailbox.game()?,
         };
         let mut moves = GameMoves { mailbox };
-        for order in orders {
-            let said = match order {
-                Ok(order) => {
-                    let (result, reports) =
-                        self.travel.order(order, Origin::Chat, &seen, &mut moves)?;
-                    self.report(people, &reports);
-                    result.unwrap_or_else(|why| why)
-                }
-                Err(why) => why,
-            };
-            people.say_here(&said);
-        }
+        self.obey_orders(orders, (&seen, &mut moves), people, rules)?;
         // Before what the next bot asked, so that its controller and its order are not taken
         // for the gone one's.
         if left_before {
@@ -291,6 +288,54 @@ impl Assist {
             self.bot_gone(&seen, mailbox, people, notices)?;
         }
         Ok(())
+    }
+
+    /// Carries out the commands the player sent for their own game, and says in the chat how
+    /// each went; but first stops what Mario was doing if it warps him and `rules` have warps
+    /// turned off, as they refuse any command that would.
+    fn obey_orders(
+        &mut self,
+        orders: Vec<Result<Order, String>>,
+        (seen, moves): (&Seen<'_>, &mut impl Moves),
+        people: &mut People,
+        rules: Rules,
+    ) -> io::Result<()> {
+        let warps_allowed = rules.allows(Rule::Warps);
+        if !warps_allowed && self.travel.may_warp() {
+            let reports = self.travel.halt(travel::STOPPED_FOR_WARPS, moves)?;
+            self.report(people, &reports);
+        }
+        for order in orders {
+            let said = match order {
+                Ok(order) if order.warps() && !warps_allowed => travel::WARPS_TURNED_OFF.to_owned(),
+                Ok(order) => {
+                    let (result, reports) = self.travel.order(order, Origin::Chat, seen, moves)?;
+                    self.report(people, &reports);
+                    result.unwrap_or_else(|why| why)
+                }
+                Err(why) => why,
+            };
+            people.say_here(&said);
+        }
+        Ok(())
+    }
+
+    /// Turns the bot API off while the session has bots turned off, and on again once it
+    /// allows them, saying which. A bot playing is let go at its next look, as one that left
+    /// is: what it held and sent Mario to do ends.
+    fn obey_bots_rule(&mut self, allowed: bool, notices: &mut impl FnMut(BotNotice)) {
+        let Some(bots) = &mut self.bots else {
+            return;
+        };
+        if bots.is_on() == allowed {
+            return;
+        }
+        bots.turn_off((!allowed).then_some(bots::BOTS_TURNED_OFF));
+        if !allowed {
+            notices(BotNotice::TurnedOff);
+        } else if let Ok(address) = bots.address() {
+            notices(BotNotice::Listening(address));
+        }
     }
 
     /// Tells the bot what this turn brought: what was said, who came to another area, and
@@ -452,7 +497,16 @@ impl Assist {
         let Some(bots) = &mut self.bots else {
             return Ok(());
         };
+        // Walking, the controller and healing play the game, as a bot may while bots are
+        // allowed; whatever moves Mario as no player could is a warp.
+        let warps_allowed = people.rules().allows(Rule::Warps);
         match request {
+            Request::Travel(order) if order.warps() && !warps_allowed => {
+                bots.refuse(ticket, travel::WARPS_TURNED_OFF);
+            }
+            Request::Teleport(_) if !warps_allowed => {
+                bots.refuse(ticket, travel::WARPS_TURNED_OFF);
+            }
             Request::Pad(pad) => {
                 let (travel, pressing) = (&mut self.travel, &mut self.pressing);
                 take_controller((travel, pressing), bots, people, seen, &mut moves)?;
@@ -778,7 +832,7 @@ mod tests {
     use crate::session::Input;
     use crate::session::testing::options;
     use crate::travel::Origin;
-    use b3313_protocol::{ChatLine, Message, PlayerId};
+    use b3313_protocol::{ChatLine, Message, PlayerId, Rule, Rules};
     use b3313_server::{Config, StopOnDrop, serve};
     use std::io::{self, BufRead as _, BufReader, Write as _};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
@@ -957,11 +1011,19 @@ mod tests {
     }
 
     fn in_a_session(test: impl FnOnce(&mut Rig<'_>) -> io::Result<()>) -> io::Result<()> {
+        in_a_session_of(Config::default(), test)
+    }
+
+    /// As `in_a_session`, on a server of `config`.
+    fn in_a_session_of(
+        config: Config,
+        test: impl FnOnce(&mut Rig<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         let server = socket.local_addr()?;
         let stop = AtomicBool::new(false);
         thread::scope(|scope| {
-            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            scope.spawn(|| serve(&socket, config, &stop, |_| {}));
             let _stopping = StopOnDrop(&stop);
             let process = game();
             make_ready(&process)?;
@@ -1195,6 +1257,151 @@ mod tests {
             // The player's own order may press a button for a few frames; the bot's long hold
             // is not what holds the controller.
             assert_ne!(rig.pad_frames()?, 900);
+            Ok(())
+        })
+    }
+
+    impl Rig<'_> {
+        /// Takes in what the server sent until the session's rules are `wanted`, for five
+        /// seconds at most; whether they came to be.
+        fn hear_rules(&mut self, wanted: Rules) -> io::Result<bool> {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let me = self.connection.player();
+            while Instant::now() < deadline {
+                let mut received = self
+                    .connection
+                    .poll(Instant::now() + Duration::from_millis(33))?;
+                self.people.receive(me, &mut received, &mut |_| {});
+                if self.people.rules() == wanted {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+
+        /// Has the player type `line` in the chat.
+        fn type_line(&mut self, line: &str) -> io::Result<()> {
+            let (typed, input) = mpsc::channel();
+            typed
+                .send(Input::Say(line.to_owned()))
+                .map_err(|_| io::Error::other("closed"))?;
+            self.people
+                .send(&mut self.connection, &input, Instant::now())
+        }
+    }
+
+    /// The rules the server sends are those the bridge obeys: with warps turned off, a travel
+    /// under way that warps stops, and neither the player nor a bot may warp, though a bot
+    /// may still walk Mario.
+    #[test]
+    fn with_warps_turned_off_nobody_warps_and_a_warp_under_way_stops() -> io::Result<()> {
+        let no_warps = Rules::ALLOWED.with(Rule::Warps, false);
+        in_a_session(|rig| {
+            rig.type_line("/warp 9")?;
+            rig.turn()?;
+            assert_eq!(rig.assist.travel.origin(), Some(Origin::Chat));
+
+            // As the server would say, once the host turned them off.
+            let mut received = Received {
+                rules: Some(no_warps),
+                ..Received::default()
+            };
+            let me = rig.connection.player();
+            rig.people.receive(me, &mut received, &mut |_| {});
+            rig.turn()?;
+            assert_eq!(
+                rig.assist.travel.doing(),
+                None,
+                "the warp under way stopped"
+            );
+            for line in ["/warp 6", "/goto Luigi", "/follow Luigi"] {
+                rig.type_line(line)?;
+                rig.turn()?;
+                assert_eq!(rig.assist.travel.doing(), None, "{line}");
+            }
+
+            let mut bot = TcpStream::connect(rig.port()?)?;
+            bot.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut heard = BufReader::new(bot.try_clone()?);
+            writeln!(bot, r#"{{"type":"hello"}}"#)?;
+            let warps = [
+                r#"{"type":"warp","level":9,"id":1}"#,
+                r#"{"type":"goto","player":"Luigi","id":2}"#,
+                r#"{"type":"follow","player":"Luigi","id":3}"#,
+                r#"{"type":"exit","node":10,"id":4}"#,
+                r#"{"type":"teleport","x":0,"y":0,"z":0,"id":5}"#,
+            ];
+            for line in warps {
+                writeln!(bot, "{line}")?;
+            }
+            writeln!(bot, r#"{{"type":"go","x":100,"y":0,"z":0,"id":6}}"#)?;
+            let connected = BotNotice::Connected;
+            assert!(rig.turn_until(|rig| Ok(rig.notices.contains(&connected)))?);
+            rig.turn()?;
+            for id in 1..=5 {
+                let refused = next_of(&mut heard, "error")?;
+                assert_eq!(refused.get("re"), Some(&Value::Number(f64::from(id))));
+                let why = refused.get("error").and_then(Value::as_str);
+                assert_eq!(why, Some(super::travel::WARPS_TURNED_OFF), "{id}");
+            }
+            // A walk is no warp: this game has no Mario in a level to walk, and says that.
+            let walking = next_of(&mut heard, "error")?;
+            assert_eq!(walking.get("re"), Some(&Value::Number(6.0)));
+            let why = walking.get("error").and_then(Value::as_str);
+            assert_eq!(why, Some(super::NOT_IN_A_LEVEL));
+            Ok(())
+        })?;
+
+        // And from a server whose settings turn them off, the bridge has it from the server.
+        let config = Config {
+            rules: no_warps,
+            ..Config::default()
+        };
+        in_a_session_of(config, |rig| {
+            assert!(
+                rig.hear_rules(no_warps)?,
+                "the server said so as the player joined"
+            );
+            rig.type_line("/warp 9")?;
+            rig.turn()?;
+            assert_eq!(rig.assist.travel.doing(), None);
+            Ok(())
+        })
+    }
+
+    /// With bots turned off, the bot playing is told why and let go, with what it held; the
+    /// player is told; and once they are allowed again, bots may connect where they did.
+    #[test]
+    fn with_bots_turned_off_the_bot_playing_is_let_go_and_told_why() -> io::Result<()> {
+        in_a_session(|rig| {
+            let port = rig.port()?;
+            let mut bot = TcpStream::connect(port)?;
+            bot.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut heard = BufReader::new(bot.try_clone()?);
+            writeln!(bot, r#"{{"type":"hello"}}"#)?;
+            writeln!(bot, r#"{{"type":"pad","buttons":["A"],"frames":900}}"#)?;
+            assert!(rig.turn_until(|rig| Ok(rig.pad_frames()? == 900))?);
+
+            let me = rig.connection.player();
+            let set = |rig: &mut Rig<'_>, rules| {
+                let mut received = Received {
+                    rules: Some(rules),
+                    ..Received::default()
+                };
+                rig.people.receive(me, &mut received, &mut |_| {});
+            };
+            set(rig, Rules::ALLOWED.with(Rule::Bots, false));
+            assert!(rig.turn_until(|rig| Ok(rig.was_told_left(1)))?);
+            assert!(rig.notices.contains(&BotNotice::TurnedOff));
+            assert_eq!(rig.pad_frames()?, 0, "A is held for no bot");
+            let parting = next_of(&mut heard, "error")?;
+            assert_eq!(parting.get("re"), None, "it answers nothing asked");
+            let why = parting.get("error").and_then(Value::as_str);
+            assert_eq!(why, Some(super::bots::BOTS_TURNED_OFF));
+
+            set(rig, Rules::ALLOWED);
+            rig.turn()?;
+            assert_eq!(rig.notices.last(), Some(&BotNotice::Listening(port)));
             Ok(())
         })
     }

@@ -16,7 +16,7 @@ use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{chat_key, chat_lines, chat_seconds};
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
-use b3313_protocol::{Outfit, PlayerId};
+use b3313_protocol::{Outfit, PlayerId, Rule, Rules};
 use b3313_server::address::{Reach, local_network_ip, place_to_give, port_to_open, reach};
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::console::with_numbers;
@@ -379,12 +379,19 @@ fn run_session(
     // What was last said of each bot game, said again only when it changes.
     let mut bot_lines: Vec<String> = Vec::new();
     let (mut me, mut leaving) = (None::<PlayerId>, false);
+    // What the session allows, which it says before it lists the player.
+    let mut rules = Rules::ALLOWED;
+    // Whether the player is yet to be told that bots are turned off: once is enough.
+    let mut refusal_unsaid = true;
     loop {
         for notice in bridge.drain() {
             match notice {
                 Notice::Event(event) => {
                     if let Event::Joined(player) = event {
                         me = Some(player);
+                    }
+                    if let Event::Rules(now) = event {
+                        rules = now;
                     }
                     let listed = matches!(event, Event::Roster(_));
                     reporter.event(&event);
@@ -393,8 +400,12 @@ fn run_session(
                         && flags.bots > 0
                         && let Some(me) = me
                     {
-                        bots = start_bots(request, flags, &reporter.name_of(me));
-                        bot_lines = vec![String::new(); bots.len()];
+                        if rules.allows(Rule::Bots) {
+                            bots = start_bots(request, flags, &reporter.name_of(me));
+                            bot_lines = vec![String::new(); bots.len()];
+                        } else if std::mem::take(&mut refusal_unsaid) {
+                            println!("Bots are turned off in this session: no bot game started.");
+                        }
                     }
                 }
                 Notice::SaveNotCopied => println!(

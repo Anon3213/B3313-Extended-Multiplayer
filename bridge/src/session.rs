@@ -22,7 +22,7 @@ use crate::text::{self, ChatSize};
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
 use b3313_protocol::{
-    Claim, HitKind, Hurt, Outfit, PlayerId, PlayerState, RemoveReason, RosterEntry, Terms,
+    Claim, HitKind, Hurt, Outfit, PlayerId, PlayerState, RemoveReason, RosterEntry, Rules, Terms,
     Whereabouts, WorldInputs,
 };
 use std::io;
@@ -181,6 +181,10 @@ pub enum Event {
     /// What became of the bot API: where a bot may connect, or why none can, and a bot
     /// connecting and leaving.
     Bot(BotNotice),
+    /// What the session allows, each time the server says it is other than the bridge knew:
+    /// everything is until the server says otherwise. The bridge obeys it itself; whoever
+    /// shows the session only learns of it.
+    Rules(Rules),
     /// The game's memory can no longer be read where it was found, though its emulator runs:
     /// the emulator closed the game, or is loading it again. The bridge looks for it there,
     /// with the player away to the others meanwhile. `LOOKING_FOR_GAME` puts it in words.

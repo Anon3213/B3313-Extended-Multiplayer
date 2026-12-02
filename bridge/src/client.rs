@@ -13,8 +13,8 @@ use b3313_protocol::{
     Ack, ChatLine, Claim, Coin, DecodeError, Hit, HitKind, Hurt, Inbox, Interaction,
     MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET,
     MAX_INTERACTIONS_PER_PACKET, Message, Name, ObjectState, Outbox, Outfit, PROTOCOL_VERSION,
-    Packet, PlayerId, PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason, RosterEntry,
-    Stream, Terms, Whereabouts, WorldInputs, game, is_oversized_datagram,
+    Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason,
+    RosterEntry, Rules, Stream, Terms, Whereabouts, WorldInputs, game, is_oversized_datagram,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -191,6 +191,10 @@ pub struct Received {
     pub roster: Option<Vec<RosterEntry>>,
     /// Chat lines for this player, each once, oldest first.
     pub said: Vec<ChatLine>,
+    /// What the session allows, if the server sent it.
+    pub rules: Option<Rules>,
+    /// Places other players marked, as the server sent them: each comes more than once.
+    pub pings: Vec<Ping>,
 }
 
 #[derive(Debug)]
@@ -988,7 +992,9 @@ impl Connection {
             | Packet::CoinsCollected(_)
             | Packet::Roster(_)
             | Packet::Said(_)
-            | Packet::Acks(_)),
+            | Packet::Acks(_)
+            | Packet::Rules(_)
+            | Packet::Pinged(_)),
         ) = Packet::decode(&inner)
         else {
             return;
@@ -1034,6 +1040,8 @@ impl Connection {
                 self.acknowledge(Stream::Chat);
             }
             Packet::Acks(acks) => self.acknowledged(&acks),
+            Packet::Rules(rules) => received.rules = Some(rules),
+            Packet::Pinged(ping) => received.pings.push(ping),
             Packet::ObjectUpdates {
                 level,
                 area,

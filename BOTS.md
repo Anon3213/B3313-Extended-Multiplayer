@@ -66,6 +66,13 @@ The port is open to programs on this PC alone, and only while the session is. On
 plays a game; a second one that connects is told so and let go. This has been tried with
 RetroArch's ParallelN64 core, as Parallel Launcher installs it.
 
+A session may have bots turned off, by its server's settings or by its host with `/forbid
+bots`. Each player's own program obeys that: a bot's `hello` is then answered with an error
+that says so, and the connection closed; a bot already playing is sent that error, with no
+`re`, and let go, as if it had left; and bot games are not started, or leave the session. The
+bridge says so on the panel's **Play** page, and when the host allows bots again with `/allow
+bots`, a bot may connect at the same port.
+
 ## For a language model: the MCP server
 
 `b3313-bridge mcp` is a bot ready made for a model: a
@@ -104,7 +111,8 @@ It plays the game at port 33130, the panel's own, unless told another: `--bot-po
 after `mcp` (in `args`, `["mcp", "--bot-port", "33131"]`) is the first bot game's, and a server
 for each port, under names of their own, gives a model several games. The server may be
 started before the session is: a tool called while no game listens says so, and what to ask
-the player for.
+the player for. In a session with bots turned off, a tool says that the game's bridge refused
+the bot, or let it go, and why.
 
 | Tool | What it does |
 |---|---|
@@ -170,8 +178,9 @@ over and over does not fill the chat. This holds for every bot, and cannot be tu
 
 A bot is never the one to remove a player or end a session. Whoever's game it plays, the
 host's too, the bridge refuses a bot the commands that take the host's or a moderator's role:
-`/kick`, `/ban`, `/unban`, `/mod`, `/unmod`, `/host` and `/end`. This holds for every bot,
-the MCP server's or one of your own.
+`/kick`, `/ban`, `/unban`, `/mod`, `/unmod`, `/host`, `/allow`, `/forbid` and `/end`. This
+holds for every bot, the MCP server's or one of your own. A bot may say `/ping`, which marks
+its Mario's place on the minimaps of the others in its level.
 
 Whatever it hears, run a model that plays with others with care:
 
@@ -251,6 +260,11 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 | `{"type":"stop"}` | `ok` | Ends a `warp`, `exit`, `goto`, `follow`, `go` or `press`, whose sender is told `done` with `"ok":false`, and lets go of the controller a `pad` held |
 | `{"type":"heal","lives":9}` | `ok` | Fills Mario's power meter, and gives him that many lives, from 1 to 99, if `lives` is given |
 
+In a session with warps turned off (by its server's settings, or by its host with `/forbid
+warps`), `warp`, `exit`, `teleport`, `goto` and `follow` are refused with an error that says
+so, and one under way ends, its `done` carrying `"ok":false`. `go`, `pad`, `press`, `stop` and
+`heal` play the game as a player could, and are a bot's for as long as bots are allowed.
+
 A player's name may be given whole, in any case, or by its start, if only one name starts so;
 an empty one is refused. `done` carries `"ok"`, true if Mario got there, and `"words"`, which
 say what happened: `"At 9-2."`, `"Level 9 has no area 15; it has 0, 1, 2, 3."`. A new `warp`,
@@ -278,6 +292,8 @@ from before it answers every picture as a PNG, so read the answer's `format`.
   in the old one, which is where a painting, a door or a pipe took them; `to` is where they
   came out.
 - `state`, while watching.
+- `{"type":"error","error":"..."}` with no `re`, just before the bridge closes the connection:
+  why it lets the bot go, as when the session turns bots off.
 
 ### The state
 
@@ -504,8 +520,9 @@ for line in lines:
   is sending Mario somewhere, the bridge holds it.
 - A `warp`, an `exit`, a `teleport`, a `heal`, a `goto`, and a `follow` that cannot keep up
   on foot, move or mend Mario as no player could. The commands `/warp`, `/goto`, `/follow` and
-  `/stop` let anyone do some of the same in their own game; the session's host cannot turn
-  any of it off.
+  `/stop` let anyone do some of the same in their own game. A session's host can turn the
+  warps off, and bots altogether; each player's own program obeys that, so it binds those who
+  play with the program as released, and not a program changed to ignore it.
 - The game goes on while a bot thinks. Nothing here pauses it: a bot that thinks for long
   leaves Mario where he is safe, and has `heal` for when he was not.
 - The game runs at 30 frames a second, so `"frames":30` is about a second.

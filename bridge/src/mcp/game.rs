@@ -103,6 +103,9 @@ pub(super) struct Game {
     /// model does not hear is told to it by number, as a name is its player's to choose and
     /// would be words from them.
     roster: Vec<(String, u32)>,
+    /// Why the bridge said it lets this bot go, if it did: what the model is told when the
+    /// link then closes.
+    parting: Option<String>,
 }
 
 /// The value of an object with its member `key` made by `change` from the text it was.
@@ -129,6 +132,7 @@ impl Game {
             unheard: 0,
             said: VecDeque::new(),
             roster: Vec::new(),
+            parting: None,
         }
     }
 
@@ -298,13 +302,14 @@ impl Game {
                 self.welcome = Some(welcome);
                 Ok(())
             }
+            // Another bot plays the game, or the session has bots turned off: the bridge's
+            // words say which, and what to do.
             Ok(refused) => {
                 self.link = None;
                 let why = refused.get("error").and_then(Value::as_str);
                 Err(Stopped::Lost(format!(
-                    "The game's bridge refused this bot: {}. One bot plays a game at a time: \
-                     close the other, or use another bot game's port.",
-                    why.unwrap_or("it did not say why")
+                    "The game's bridge refused this bot: {}.",
+                    why.unwrap_or("it did not say why").trim_end_matches('.')
                 )))
             }
             Err(stopped) => {
@@ -369,6 +374,12 @@ impl Game {
         }
         self.link = None;
         self.welcome = None;
+        // A bridge that lets the bot go says why first, as when bots are turned off.
+        if let Some(why) = self.parting.take() {
+            return Err(Stopped::Lost(format!(
+                "The game's bridge let this bot go: {why}"
+            )));
+        }
         Err(Stopped::Lost(
             "The game's bridge closed the link: the session ended, or the game was closed. \
              Call again once the player is in a session."
@@ -376,8 +387,15 @@ impl Game {
         ))
     }
 
-    /// Keeps what the bridge sent unasked as news, in words, if it is news.
+    /// Keeps what the bridge sent unasked as news, in words, if it is news; or, if it is an
+    /// error that answers nothing, as why the link is about to close.
     fn note(&mut self, message: &Value) {
+        let kind = message.get("type").and_then(Value::as_str);
+        if kind == Some("error") && message.get("re").is_none() {
+            let why = message.get("error").and_then(Value::as_str);
+            self.parting = why.map(str::to_owned);
+            return;
+        }
         let is_chat = message.get("type").and_then(Value::as_str) == Some("chat");
         if is_chat && !self.is_heard(message) {
             return;

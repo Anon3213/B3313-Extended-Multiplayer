@@ -19,7 +19,7 @@ use crate::event::{Event, Report};
 use crate::gate::Door;
 use crate::progress::{KeptSave, kept_file_name, read_kept, write_kept};
 use crate::{Config, Session};
-use b3313_protocol::{Packet, PlayerId, Terms, game};
+use b3313_protocol::{Packet, PlayerId, Rule, Terms, game};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -443,6 +443,46 @@ impl Sessions {
         }
     }
 
+    /// Allows `rule` or turns it off, as the server's owner asked: in `game`'s session, or
+    /// with none named in every session, and in those begun from now on until the server
+    /// stops. Each session changed says so to its players and reports it.
+    pub fn set_rule(&mut self, game: Option<u8>, rule: Rule, allowed: bool) {
+        let Some(game) = game else {
+            let before = self.config.rules;
+            self.config.rules = before.with(rule, allowed);
+            // Every session, not only up to the first that changed.
+            let mut changed = false;
+            for run in &mut self.running {
+                changed |= run.session.set_rule(rule, allowed, None).is_ok();
+            }
+            if before != self.config.rules || changed {
+                let event = Event::RulesChanged {
+                    rule,
+                    allowed,
+                    by: None,
+                };
+                self.reports.push(Report::of_server(event));
+            } else {
+                let already = format!(
+                    "Every session has {} {} already.",
+                    rule.word(),
+                    if allowed { "allowed" } else { "turned off" }
+                );
+                self.reports
+                    .push(Report::of_server(Event::CommandFailed(already)));
+            }
+            return;
+        };
+        let outcome = match self.session_mut(game) {
+            Some(session) => session.set_rule(rule, allowed, None),
+            None => Err(format!("Nobody is playing {}.", game::describe(game))),
+        };
+        if let Err(why) = outcome {
+            self.reports
+                .push(Report::of_server(Event::CommandFailed(why)));
+        }
+    }
+
     /// The session a command that names a player is for: the one named, or with none named
     /// the one session that has players.
     ///
@@ -515,7 +555,7 @@ mod tests {
     use crate::event::{Event, Report};
     use crate::gate::Door as _;
     use crate::progress::{kept_file_name, read_kept};
-    use b3313_protocol::{PROGRESS_SIZE, Packet, PlayerId, Progress, RejectReason};
+    use b3313_protocol::{PROGRESS_SIZE, Packet, PlayerId, Progress, RejectReason, Rule, Rules};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
     use std::time::Instant;
@@ -536,6 +576,56 @@ mod tests {
 
     fn is_welcome(reply: Option<&Packet>) -> bool {
         matches!(reply, Some(Packet::Welcome { .. }))
+    }
+
+    /// The server's owner, naming no session, changes the rule in every one and in those
+    /// begun after; naming one, in that one alone.
+    #[test]
+    fn the_owners_rule_is_of_every_session_and_those_to_come_or_of_the_one_named() {
+        let now = Instant::now();
+        let mut sessions = Sessions::new(Config::default());
+        join(&mut sessions, 1, 1, now);
+        sessions.take_reports();
+        sessions.set_rule(None, Rule::Warps, false);
+        let reports = sessions.take_reports();
+        let changed = Event::RulesChanged {
+            rule: Rule::Warps,
+            allowed: false,
+            by: None,
+        };
+        assert!(reports.contains(&Report::of_game(1, changed.clone())));
+        assert!(reports.contains(&Report::of_server(changed)));
+        join(&mut sessions, 2, 2, now);
+        for game in [1, 2] {
+            let rules = sessions.session_mut(game).map(|session| session.rules());
+            assert_eq!(
+                rules,
+                Some(Rules::ALLOWED.with(Rule::Warps, false)),
+                "{game}"
+            );
+        }
+        sessions.take_reports();
+        // So already, everywhere.
+        sessions.set_rule(None, Rule::Warps, false);
+        let reports = sessions.take_reports();
+        assert!(
+            matches!(reports.as_slice(), [Report { game: None, event: Event::CommandFailed(why) }] if why.contains("already")),
+            "{reports:?}"
+        );
+        // One session named, and one nobody plays.
+        sessions.set_rule(Some(2), Rule::Bots, false);
+        let bots = |sessions: &mut Sessions, game| {
+            let session = sessions.session_mut(game);
+            session.is_some_and(|session| session.rules().allows(Rule::Bots))
+        };
+        assert!(bots(&mut sessions, 1) && !bots(&mut sessions, 2));
+        sessions.take_reports();
+        sessions.set_rule(Some(3), Rule::Bots, false);
+        let reports = sessions.take_reports();
+        assert!(
+            matches!(reports.as_slice(), [Report { game: None, event: Event::CommandFailed(why) }] if why.contains("Nobody is playing")),
+            "{reports:?}"
+        );
     }
 
     /// A report of the first `stars` stars.

@@ -16,7 +16,7 @@ use crate::limits::Bucket;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
     Ack, ChatLine, Inbox, MAX_LINES_PER_PACKET, MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH, Message, Name,
-    Outbox, Outfit, Packet, PlayerId, Role, RosterEntry, SESSION_SIZE, Stream,
+    Outbox, Outfit, Packet, PlayerId, Role, RosterEntry, SESSION_SIZE, Stream, rules,
 };
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -40,16 +40,23 @@ const WEAR_INTERVAL: Duration = Duration::from_secs(1);
 const HELP: &[&str] = &[
     "/list: who is here. /color: your colors.",
     "/name <new name> renames you.",
+    "/ping marks you on others' minimaps.",
+    "/rules: what this session allows.",
 ];
 const MODERATOR_HELP: &[&str] = &[
     "/list: who is here. /color: your colors.",
     "/name <new name> renames you.",
+    "/ping marks you on others' minimaps.",
+    "/rules: what this session allows.",
     "/kick <player>, /ban <player>.",
     "<player>: a name, or a number in /list.",
 ];
 pub(crate) const HOST_HELP: &[&str] = &[
     "/list: who is here. /color: your colors.",
     "/name <new name> renames you.",
+    "/ping marks you on others' minimaps.",
+    "/rules: what this session allows.",
+    "/allow, /forbid warps or bots.",
     "/kick <player>, /ban <player>.",
     "/mod, /unmod, /host <player>.",
     "<player>: a name, or a number in /list.",
@@ -85,6 +92,14 @@ pub enum ChatCommand {
     Name(String),
     /// End the session for everyone.
     End,
+    /// Be told what the session allows.
+    Rules,
+    /// Let the session's players do what a rule covers again.
+    Allow(rules::Rule),
+    /// Turn what a rule covers off for the session's players.
+    Forbid(rules::Rule),
+    /// Mark one's place on the minimaps of the others in one's level.
+    Ping,
 }
 
 impl ChatCommand {

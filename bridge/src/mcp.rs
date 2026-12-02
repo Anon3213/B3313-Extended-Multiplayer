@@ -1028,4 +1028,85 @@ mod tests {
         assert!(stop.is_some(), "Mario is not left on his way for nobody");
         Ok(())
     }
+
+    const LOOK: &str =
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"look","arguments":{}}}"#;
+
+    /// A session with bots turned off refuses the model's hello, with why, which the model is
+    /// told as its tool's result.
+    #[test]
+    fn a_model_is_told_when_its_session_has_bots_turned_off() -> Result<(), String> {
+        let mut bots = crate::bots::Bots::open(0).map_err(|error| error.to_string())?;
+        bots.turn_off(Some(crate::bots::BOTS_TURNED_OFF));
+        let port = bots.address().map_err(|error| error.to_string())?.port();
+        let (done, finished) = mpsc::channel::<()>();
+        // The bridge's turns, until the test is done.
+        let polling = thread::spawn(move || {
+            while finished.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                bots.poll(std::time::Instant::now());
+                bots.flush();
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let answer = Client::of(port).ask(LOOK);
+        let _ = done.send(());
+        let _ = polling.join();
+        let answer = answer?;
+        assert_eq!(
+            at(&answer, &["result", "isError"]),
+            Some(&Value::Bool(true))
+        );
+        let words = said(&answer);
+        assert!(
+            words.contains("refused this bot: Bots are turned off in this session"),
+            "{words}"
+        );
+        Ok(())
+    }
+
+    /// A bridge that lets the model's bot go says why before it closes the link, as when its
+    /// session turns bots off: the model is told that, and not that the session ended.
+    #[test]
+    fn a_model_let_go_is_told_why() -> Result<(), String> {
+        let listener =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|error| error.to_string())?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| error.to_string())?
+            .port();
+        thread::spawn(move || {
+            let Some(Ok(stream)) = listener.incoming().next() else {
+                return;
+            };
+            let Ok(mut writer) = stream.try_clone() else {
+                return;
+            };
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                let Ok(request) = json::parse(&line) else {
+                    continue;
+                };
+                if text(&request, &["type"]) == "hello" {
+                    let mut welcome = json::parse(
+                        r#"{"type":"welcome","api":2,"name":"Bot 1","player":3,"game":"B3313"}"#,
+                    )
+                    .unwrap_or(Value::Null);
+                    if let Some(id) = request.get("id") {
+                        welcome.insert("re", id.clone());
+                    }
+                    let _ = writeln!(writer, "{welcome}");
+                    continue;
+                }
+                let why = crate::bots::BOTS_TURNED_OFF;
+                let _ = writeln!(writer, r#"{{"type":"error","error":"{why}"}}"#);
+                return;
+            }
+        });
+        let answer = Client::of(port).ask(LOOK)?;
+        let words = said(&answer);
+        assert!(
+            words.contains("let this bot go: Bots are turned off in this session"),
+            "{words}"
+        );
+        Ok(())
+    }
 }

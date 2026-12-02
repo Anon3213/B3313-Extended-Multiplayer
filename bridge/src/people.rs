@@ -15,7 +15,7 @@ use crate::text::{self, ChatSize, ROW_BYTES, TEXT_END};
 use crate::tracking::{self, Track};
 use crate::travel::{self, Order};
 use crate::typing::{CHAT_LINES_MIN, Draft, Key};
-use b3313_protocol::{Message, Name, Outfit, PlayerId, RosterEntry};
+use b3313_protocol::{Message, Name, Outfit, Ping, PlayerId, RosterEntry, Rules};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::mpsc::Receiver;
@@ -39,6 +39,9 @@ const HISTORY_ROWS: usize = 200;
 const SCROLL_STEP: usize = SHOWN_ROWS - 1;
 /// `CHAT_SHOWN_MOST`, as a count of rows.
 const SHOWN_ROWS: usize = crate::layout::len::CHAT_SHOWN_MOST;
+/// The most pings kept until the minimap takes them: each of the others' latest, sent a few
+/// times, is far fewer.
+const PINGS_KEPT: usize = 64;
 
 /// Who the players are to each other, as this bridge knows it: its own player's introduction, and
 /// the names the server last listed, to put to the chat lines that follow.
@@ -104,6 +107,11 @@ pub(crate) struct People {
     map_toggles: Vec<MapToggle>,
     /// Each `/track` the player sent since the session last asked.
     tracks: Vec<Track>,
+    /// What the session allows, as the server last said: everything until it says otherwise.
+    /// Kept while the link is lost, as the server's word for when it is back.
+    rules: Rules,
+    /// The places others marked, as the server sent them since the session last asked.
+    pings: Vec<Ping>,
 }
 
 /// How the player asked to show or hide the minimap.
@@ -256,7 +264,19 @@ impl People {
             heard: Vec::new(),
             map_toggles: Vec::new(),
             tracks: Vec::new(),
+            rules: Rules::ALLOWED,
+            pings: Vec::new(),
         }
+    }
+
+    /// What the session allows, as the server last said.
+    pub(crate) const fn rules(&self) -> Rules {
+        self.rules
+    }
+
+    /// The places others marked that the server sent since the last call, repeats and all.
+    pub(crate) fn take_pings(&mut self) -> Vec<Ping> {
+        std::mem::take(&mut self.pings)
     }
 
     /// Each time the player asked to show or hide the minimap since the last call.
@@ -708,6 +728,17 @@ impl People {
         received: &mut Received,
         events: &mut impl FnMut(Event),
     ) {
+        // Before the roster, which lists the player: a bridge in the session knows its rules.
+        if let Some(rules) = received.rules.take()
+            && rules != self.rules
+        {
+            self.rules = rules;
+            events(Event::Rules(rules));
+        }
+        self.pings.append(&mut received.pings);
+        // A session whose map is never drawn keeps none for long.
+        let over = self.pings.len().saturating_sub(PINGS_KEPT);
+        self.pings.drain(..over);
         if let Some(roster) = received.roster.take() {
             let mine = roster.iter().find(|entry| entry.player == me);
             self.listed = mine.is_some();

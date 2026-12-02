@@ -145,6 +145,7 @@ impl Kind {
             | Event::AddressBanned(_)
             | Event::Unbanned(_)
             | Event::RoleChanged(..)
+            | Event::RulesChanged { .. }
             | Event::ProgressReset => Self::Moderation,
             Event::Flagged(..)
             | Event::CoinsRefused(_)

@@ -6,7 +6,7 @@ use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{
     ChatLine, Claim, HitKind, Message, Name, Outfit, PLAYER_STATE_SIZE, PlayerId, PlayerUpdate,
-    RemoveReason, Role, RosterEntry, Terms,
+    RemoveReason, Role, RosterEntry, Rule, Rules, Terms,
 };
 use b3313_server::config::Keeping;
 use b3313_server::{Command, Config, Order, StopOnDrop, serve, serve_with_console};
@@ -502,6 +502,46 @@ fn each_line_of_help_is_one_row_of_the_chat_in_the_game() -> io::Result<()> {
             let normal = b3313_bridge::text::ChatSize::Normal;
             assert_eq!(b3313_bridge::text::rows(&shown, normal).len(), 1, "{shown}");
         }
+        Ok(())
+    })
+}
+
+/// A player's `/ping` reaches the bridge of another in their level as the place the server
+/// has them at, and the rules the host sets reach every bridge.
+#[test]
+fn a_ping_and_the_rules_reach_the_other_bridges() -> io::Result<()> {
+    let config = Config {
+        host_password: "my own".to_owned(),
+        ..Config::default()
+    };
+    with_configured_server(config, |server| {
+        let mut host = Chatter::join(server, "Mario", "my own")?;
+        let mut other = Chatter::join(server, "Luigi", "")?;
+        host.heard("Luigi joined")?;
+        host.connection.send_state(standing_at(250.0))?;
+        other.connection.send_state(standing_at(0.0))?;
+        host.say("/ping")?;
+        host.say("/forbid bots")?;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (mut pings, mut rules) = (Vec::new(), None);
+        while (pings.is_empty() || rules != Some(Rules::ALLOWED.with(Rule::Bots, false)))
+            && Instant::now() < deadline
+        {
+            let received = other
+                .connection
+                .poll(Instant::now() + Duration::from_millis(33))?;
+            pings.extend(received.pings);
+            rules = received.rules.or(rules);
+        }
+        let places: Vec<_> = pings.iter().map(|ping| (ping.from, ping.level)).collect();
+        assert!(
+            places.contains(&(host.connection.player(), 16)),
+            "{pings:?}"
+        );
+        let at = pings.first().map(|ping| ping.position.get());
+        assert_eq!(at, Some([250.0, 0.0, 0.0]));
+        assert_eq!(rules, Some(Rules::ALLOWED.with(Rule::Bots, false)));
         Ok(())
     })
 }

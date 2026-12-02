@@ -336,6 +336,8 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::HitRejected {
             attacker, target, ..
         } => vec![*attacker, *target],
+        // The host who changed a rule; the server's owner is nobody's number.
+        Event::RulesChanged { by, .. } => by.iter().copied().collect(),
         Event::Ticks(_)
         | Event::AddressBanned(_)
         | Event::Unbanned(_)
@@ -482,7 +484,8 @@ impl Dashboard {
             | Event::SaveNotPlayed { .. }
             | Event::ProgressKept(_)
             | Event::ProgressNotKept(_)
-            | Event::ProgressReset => {}
+            | Event::ProgressReset
+            | Event::RulesChanged { .. } => {}
         }
         let kind = Kind::of(event);
         // What led to a crash, but not the routine reports, which would push it out.

@@ -13,6 +13,10 @@
 //! left for players, and sixteen players may wear sixteen outfits: the outfits on the map are
 //! given those ten anew each time it is drawn, the tracked player's first, and whoever is left
 //! over is drawn in a gray that is no outfit's.
+//!
+//! A place a player marked (`/ping`) is a ring that grows from it over and over, in their
+//! color, as no player's mark moves; at the edge, an arrow the way to it; in another area, at
+//! the warp toward it. It takes a color only after every player on the map has one.
 
 use crate::game::Surface;
 use crate::layout::len;
@@ -39,6 +43,10 @@ const EDGE_INSET: f32 = 3.0;
 
 /// How far from a tracked player their ring is, in pixels: out past their arrow's outline.
 const RING_RADIUS: f32 = 6.0;
+/// A ping's ring grows from the first of these to the second over each pulse, and starts
+/// again: a mark that moves, unlike any player's.
+const PING_RING_LEAST: f32 = 2.0;
+const PING_RING_MOST: f32 = 7.0;
 
 /// The palette's places. Players' colors take what follows `FIRST_PLAYER`; players past the
 /// last are drawn in `SHARED`, a gray no outfit has.
@@ -238,6 +246,15 @@ pub enum Mark {
         outfit: Outfit,
         tracked: bool,
     },
+    /// A place a player wearing `outfit` marked (`/ping`), at `position` in this area or at
+    /// the warp toward their area: a ring that grows from a point, `pulse` of the way through
+    /// its growing (from 0 to 1), or an arrow at the edge pointing the way to it. It is given
+    /// a palette place only once every player has one, so it never takes a player's color.
+    Ping {
+        position: [f32; 3],
+        outfit: Outfit,
+        pulse: f32,
+    },
 }
 
 /// Another player's mark as it goes on the picture.
@@ -249,24 +266,31 @@ struct Placed {
     facing: Option<[f32; 2]>,
     outfit: Outfit,
     tracked: bool,
+    /// How far through its pulse a ping is; none for a player.
+    ping: Option<f32>,
 }
 
 impl Placed {
     fn of(mark: &Mark, view: &View) -> Option<Self> {
         let flat = |[x, _, z]: [f32; 3]| [x, z];
-        let (position, facing, outfit, tracked) = match *mark {
+        let (position, facing, outfit, tracked, ping) = match *mark {
             Mark::You { .. } => return None,
             Mark::Player {
                 position,
                 yaw,
                 outfit,
                 tracked,
-            } => (position, Some(view.facing(yaw)), outfit, tracked),
+            } => (position, Some(view.facing(yaw)), outfit, tracked, None),
             Mark::Through {
                 position,
                 outfit,
                 tracked,
-            } => (position, None, outfit, tracked),
+            } => (position, None, outfit, tracked, None),
+            Mark::Ping {
+                position,
+                outfit,
+                pulse,
+            } => (position, None, outfit, false, Some(pulse)),
         };
         let (at, beyond) = on_picture(view.place(flat(position)));
         Some(Self {
@@ -275,16 +299,23 @@ impl Placed {
             facing,
             outfit,
             tracked,
+            ping,
         })
     }
 
     /// Which marks are given a palette place of their own first: the tracked player, then
-    /// those near enough to be arrows, then the dots.
+    /// those near enough to be arrows, then the dots, and pings last, which wear their
+    /// player's place if that player is on the picture.
     fn precedence(&self) -> u8 {
-        match (self.tracked, self.facing.is_some() && !self.beyond) {
-            (true, _) => 0,
-            (false, true) => 1,
-            (false, false) => 2,
+        match (
+            self.tracked,
+            self.facing.is_some() && !self.beyond,
+            self.ping,
+        ) {
+            (_, _, Some(_)) => 3,
+            (true, _, None) => 0,
+            (false, true, None) => 1,
+            (false, false, None) => 2,
         }
     }
 }
@@ -486,15 +517,15 @@ impl Canvas {
         self.outline(&filled);
     }
 
-    /// A ring `RING_RADIUS` about `at`, a pixel wide, outlined.
-    fn ring(&mut self, at: [f32; 2], ink: u8) {
+    /// A ring `radius` about `at`, a pixel wide, outlined.
+    fn ring(&mut self, at: [f32; 2], radius: f32, ink: u8) {
         let [column, row] = [pixel_of(at[0]), pixel_of(at[1])];
-        let reach = pixel_of(RING_RADIUS) + 2;
+        let reach = pixel_of(radius) + 2;
         let mut filled = Vec::new();
         for r in row - reach..=row + reach {
             for c in column - reach..=column + reach {
                 let distance = (place_of(c) + 0.5 - at[0]).hypot(place_of(r) + 0.5 - at[1]);
-                if (distance - RING_RADIUS).abs() < 0.5 {
+                if (distance - radius).abs() < 0.5 {
                     self.set(c, r, ink);
                     filled.push([c, r]);
                 }
@@ -507,16 +538,36 @@ impl Canvas {
     /// them or at the edge on the way to them. A tracked player is ringed, or, beyond the
     /// edge, an arrow there pointing the way to them.
     fn player(&mut self, other: &Placed, ink: u8) {
-        if other.tracked && other.beyond {
+        if (other.tracked || other.ping.is_some()) && other.beyond {
             self.arrow(other.at, outward(other.at), ink);
             return;
         }
+        if let Some(pulse) = other.ping {
+            self.ping(other.at, pulse, ink);
+            return;
+        }
         if other.tracked {
-            self.ring(other.at, ink);
+            self.ring(other.at, RING_RADIUS, ink);
         }
         match other.facing {
             Some(facing) if !other.beyond => self.arrow(other.at, facing, ink),
             _ => self.dot(other.at, ink),
+        }
+    }
+
+    /// A ping at `at`: the pixel it marks, outlined, and a ring about it `pulse` of the way
+    /// from its least to its widest.
+    fn ping(&mut self, at: [f32; 2], pulse: f32, ink: u8) {
+        let grown = PING_RING_LEAST + (PING_RING_MOST - PING_RING_LEAST) * pulse.clamp(0.0, 1.0);
+        self.ring(at, grown, ink);
+        let [column, row] = [pixel_of(at[0]), pixel_of(at[1])];
+        self.set(column, row, ink);
+        // Outlined where the ring, small at first, does not touch it.
+        for (dc, dr) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let (c, r) = (column + dc, row + dr);
+            if self.get(c, r).is_some_and(|there| there != ink) {
+                self.set(c, r, OUTLINE);
+            }
         }
     }
 
@@ -624,12 +675,15 @@ pub fn draw(terrain: &Terrain, view: &View, marks: &[Mark]) -> Picture {
         .filter_map(|mark| Placed::of(mark, view))
         .collect();
     let inks = inks(&others, &mut palette);
-    // The tracked player over the others, and the local Mario over everyone.
-    let (tracked, untracked): (Vec<_>, Vec<_>) = others
-        .iter()
-        .zip(inks)
-        .partition(|(other, _)| other.tracked);
-    for (other, ink) in untracked.into_iter().chain(tracked) {
+    // Pings under the players, the tracked player over the others, and the local Mario over
+    // everyone.
+    let mut drawn: Vec<(&Placed, u8)> = others.iter().zip(inks).collect();
+    drawn.sort_by_key(|(other, _)| match (other.ping, other.tracked) {
+        (Some(_), _) => 0,
+        (None, false) => 1,
+        (None, true) => 2,
+    });
+    for (other, ink) in drawn {
         canvas.player(other, ink);
     }
     for mark in marks {
@@ -1007,6 +1061,91 @@ mod tests {
         assert_eq!(pixel(&ringed, half, half - 15), Some(FIRST_PLAYER));
         assert_eq!(pixel(&ringed, half - 12, half), Some(FIRST_PLAYER));
         assert_eq!(palette(&ringed, FIRST_PLAYER), Some(color(green.cap())));
+        Ok(())
+    }
+
+    fn ping(position: [f32; 3], outfit: Outfit, pulse: f32) -> Mark {
+        Mark::Ping {
+            position,
+            outfit,
+            pulse,
+        }
+    }
+
+    #[test]
+    fn a_ping_is_a_ring_that_grows_about_its_place_in_its_players_color() -> Result<(), &'static str>
+    {
+        let view = looking_north([0.0; 3]);
+        let gold = Outfit::named("gold").ok_or("gold is an outfit")?;
+        let half = SIDE / 2;
+        let at = [half, half - 15];
+        let place = [0.0, 0.0, 15.0 * UNITS_PER_PIXEL];
+        let early = draw(&Terrain::default(), &view, &[ping(place, gold, 0.0)]);
+        let late = draw(&Terrain::default(), &view, &[ping(place, gold, 1.0)]);
+        assert_eq!(palette(&early, FIRST_PLAYER), Some(color(gold.cap())));
+        // The place itself, and a ring close about it at first and wide at the last.
+        for picture in [&early, &late] {
+            assert_eq!(pixel(picture, at[0], at[1]), Some(FIRST_PLAYER));
+        }
+        // A pixel or two out, as the place is at a corner of its pixel.
+        assert_eq!(ink_around(&early, at, (1, 3), FIRST_PLAYER), [true; 4]);
+        assert_eq!(ink_around(&early, at, (5, 8), FIRST_PLAYER), [false; 4]);
+        assert_eq!(ink_around(&late, at, (6, 8), FIRST_PLAYER), [true; 4]);
+        assert_eq!(ink_around(&late, at, (2, 4), FIRST_PLAYER), [false; 4]);
+
+        // Far off, an arrow at the edge the way to it, as for a tracked player.
+        let far = draw(
+            &Terrain::default(),
+            &view,
+            &[ping([0.0, 0.0, 100_000.0], gold, 0.5)],
+        );
+        let rows = ink_per_row(&far, FIRST_PLAYER);
+        let (top, bottom) = ends(&rows).ok_or("the arrow is drawn")?;
+        assert!(top < bottom, "{rows:?}");
+        let drawn_in = (0..SIDE).filter(|&row| rows.get(row).is_some_and(|&count| count > 0));
+        assert!(drawn_in.into_iter().all(|row| row < 8));
+        Ok(())
+    }
+
+    /// A ping takes no palette place a player would have: it wears its player's if they are on
+    /// the picture, a free one if any is left, and else the gray that is no outfit's.
+    #[test]
+    fn a_ping_never_takes_a_players_color() -> Result<(), &'static str> {
+        let view = looking_north([0.0; 3]);
+        let outfits: Vec<Outfit> = Outfit::all().collect();
+        let (Some(&first), Some(&eleventh)) = (outfits.first(), outfits.get(10)) else {
+            return Err("there are sixteen outfits");
+        };
+        // Ten players in ten outfits fill every place; the ping, listed first, is another's.
+        let mut marks = vec![ping([0.0, 0.0, 0.0], eleventh, 0.0)];
+        marks.extend(outfits.iter().take(10).enumerate().map(|(i, &outfit)| {
+            let along = (f32::from(u8::try_from(i).unwrap_or(0)) - 5.0) * 5.0 * UNITS_PER_PIXEL;
+            player([along, 0.0, 20.0 * UNITS_PER_PIXEL], outfit, false)
+        }));
+        let picture = draw(&Terrain::default(), &view, &marks);
+        let caps: Vec<u16> = outfits
+            .iter()
+            .take(10)
+            .map(|outfit| color(outfit.cap()))
+            .collect();
+        let mut held: Vec<u16> = (6..16).filter_map(|ink| palette(&picture, ink)).collect();
+        held.sort_unstable();
+        let mut wanted = caps.clone();
+        wanted.sort_unstable();
+        assert_eq!(held, wanted, "every place holds a player's color");
+        let ping_ink = ink_at(&picture, &view, [0.0, 0.0]);
+        assert_eq!(ping_ink, Some(super::SHARED));
+
+        // A ping of a player on the picture wears that player's color.
+        let marks = [
+            ping([0.0, 0.0, 0.0], first, 0.0),
+            player([0.0, 0.0, 20.0 * UNITS_PER_PIXEL], first, false),
+        ];
+        let picture = draw(&Terrain::default(), &view, &marks);
+        let ping_ink = ink_at(&picture, &view, [0.0, 0.0]);
+        let player_ink = ink_at(&picture, &view, [0.0, 20.0 * UNITS_PER_PIXEL]);
+        assert_eq!(ping_ink, player_ink);
+        assert_eq!(ping_ink, Some(FIRST_PLAYER));
         Ok(())
     }
 

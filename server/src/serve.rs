@@ -246,6 +246,12 @@ impl Server<'_> {
                 self.tell_ended(ended);
                 (Vec::new(), None)
             }
+            // The sessions report it, or why not, themselves.
+            Command::Allow(rule) | Command::Forbid(rule) => {
+                let allowed = matches!(command, Command::Allow(_));
+                self.sessions.set_rule(game, rule, allowed);
+                (Vec::new(), None)
+            }
             Command::End => self.obey_end(game, asker),
             // Whoever starts the server again says so, and where players reach the server is
             // known only to the program that runs it.

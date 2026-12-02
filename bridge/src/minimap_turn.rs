@@ -1,7 +1,8 @@
 //! The minimap's turn in the session (`crate::minimap` draws it): reads the loaded area's walls
 //! and warps when the game loads one, and draws the map again for the game to show while Mario
 //! runs in a level and the player wants it, which `/map` and the map's key turn. It also
-//! carries out `/track` (`crate::tracking`), whose player the map marks out.
+//! carries out `/track` (`crate::tracking`), whose player the map marks out, and marks the
+//! places others pinged for `PING_SHOWN` from when each came.
 
 use crate::assist;
 use crate::game::{self, Area};
@@ -11,12 +12,40 @@ use crate::minimap::{Mark, Terrain, View, draw};
 use crate::people::{MapToggle, People};
 use crate::ram::ProcessMemory;
 use crate::tracking::Tracking;
-use b3313_protocol::{PlayerId, Whereabouts};
+use b3313_protocol::{PING_SHOWN, Ping, PlayerId, Whereabouts};
 use std::io;
 use std::time::{Duration, Instant};
 
 /// How often the map is drawn again: often enough that the marks move smoothly.
 const DRAW_EVERY: Duration = Duration::from_millis(50);
+/// How long one ring of a ping takes to grow, before the next begins.
+const PING_PULSE: Duration = Duration::from_millis(800);
+
+/// A place another player marked, and since when this bridge has had it.
+#[derive(Debug)]
+struct Pinged {
+    ping: Ping,
+    since: Instant,
+}
+
+/// The pings to mark at `now`: those `kept` already, those `arrived` since that are new, by
+/// their ids, each player's newest alone, and none older than `PING_SHOWN`.
+fn take_in_pings(kept: &mut Vec<Pinged>, arrived: Vec<Ping>, now: Instant) {
+    for ping in arrived {
+        if kept.iter().any(|pinged| pinged.ping == ping) {
+            continue;
+        }
+        kept.retain(|pinged| pinged.ping.from != ping.from);
+        kept.push(Pinged { ping, since: now });
+    }
+    kept.retain(|pinged| now.saturating_duration_since(pinged.since) < PING_SHOWN);
+}
+
+/// How far through its growing a ping's ring is, `shown_for` after it came.
+fn pulse(shown_for: Duration) -> f32 {
+    let period = PING_PULSE.as_secs_f32();
+    (shown_for.as_secs_f32() % period) / period
+}
 
 /// The minimap from one turn of the session to the next: the loaded area's terrain and warps,
 /// read again only when the game loads another area, and whether the game shows the map.
@@ -33,6 +62,9 @@ pub(crate) struct Minimap {
     shown: bool,
     /// The player `/track` marks out on the map.
     tracking: Tracking,
+    /// The places others marked, for as long as they are marked: taken in whether the map is
+    /// shown or not, so that one shown again has those still marked.
+    pings: Vec<Pinged>,
 }
 
 impl Minimap {
@@ -60,6 +92,12 @@ impl Minimap {
         (drawn, playing): (&Interpolator, bool),
     ) -> io::Result<()> {
         self.track_as_asked(people, me);
+        let arrived = people.take_pings();
+        if !arrived.is_empty() {
+            // A new mark drawn at once, not up to a turn later.
+            self.drawn = None;
+        }
+        take_in_pings(&mut self.pings, arrived, Instant::now());
         for toggle in people.take_map_toggles() {
             self.wanted = !self.wanted;
             // The key is seen to work; the command, typed into the chat, is answered there.
@@ -110,7 +148,7 @@ impl Minimap {
         if let Some(words) = self.tracking.tell_place(&others, current) {
             people.say_here(&words);
         }
-        let mut marks = Vec::new();
+        let mut marks = self.ping_marks(people, current, now);
         for other in others {
             let outfit = people.outfit_of(other.player);
             let tracked = self.tracking.player() == Some(other.player);
@@ -163,6 +201,32 @@ impl Minimap {
         }
     }
 
+    /// The marks of the pings kept, for the map of `current`, the loaded area, at `now`: each
+    /// where it is in this area, or at the warp toward its area of this level if one leads
+    /// straight there, and in their player's outfit. One of another level, or of an area no
+    /// warp leads to, is in the chat alone.
+    fn ping_marks(&self, people: &People, current: (i16, u8), now: Instant) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        for pinged in &self.pings {
+            let ping = &pinged.ping;
+            let position = if (ping.level, ping.area) == current {
+                Some(ping.position.get())
+            } else if ping.level == current.0 {
+                self.warp_toward(current.1, ping.area)
+            } else {
+                None
+            };
+            if let Some(position) = position {
+                marks.push(Mark::Ping {
+                    position,
+                    outfit: people.outfit_of(ping.from),
+                    pulse: pulse(now.saturating_duration_since(pinged.since)),
+                });
+            }
+        }
+        marks
+    }
+
     /// Where a warp of area `from`, the loaded one, leads straight to area `to` of this level.
     fn warp_toward(&self, from: u8, to: u8) -> Option<[f32; 3]> {
         let level = self.area.map(|((level, _), _)| level)?;
@@ -187,7 +251,56 @@ impl Minimap {
 
 #[cfg(test)]
 mod tests {
-    use super::Minimap;
+    use super::{Minimap, PING_PULSE, Pinged, pulse, take_in_pings};
+    use b3313_protocol::{PING_SHOWN, Ping, Position};
+    use std::time::{Duration, Instant};
+
+    fn ping(from: u8, id: u16) -> Ping {
+        Ping {
+            from: PlayerId::new(from).unwrap_or_else(|| unreachable!("{from} is a number")),
+            id,
+            level: 6,
+            area: 1,
+            position: Position::new([0.0; 3]).unwrap_or_else(|| unreachable!("a place")),
+        }
+    }
+
+    fn marked(kept: &[Pinged]) -> Vec<(u8, u16)> {
+        let pings = kept.iter().map(|pinged| pinged.ping);
+        pings.map(|ping| (ping.from.get(), ping.id)).collect()
+    }
+
+    /// A ping comes in a few packets, and a player's newer one replaces their older; each is
+    /// marked from when it first came, for as long as `PING_SHOWN`, and gone after.
+    #[test]
+    fn a_ping_is_marked_once_from_when_it_came_and_gone_after_its_time() {
+        let start = Instant::now();
+        let mut kept = Vec::new();
+        take_in_pings(&mut kept, vec![ping(1, 7), ping(1, 7), ping(2, 8)], start);
+        assert_eq!(marked(&kept), [(1, 7), (2, 8)]);
+        // The same again a moment later neither doubles it nor puts its time back.
+        let soon = start + Duration::from_millis(100);
+        take_in_pings(&mut kept, vec![ping(1, 7)], soon);
+        assert_eq!(marked(&kept), [(1, 7), (2, 8)]);
+        let player_1 = kept.iter().find(|pinged| pinged.ping.from.get() == 1);
+        assert_eq!(player_1.map(|pinged| pinged.since), Some(start));
+        // Player 1 pings again: the newer alone.
+        let later = start + Duration::from_secs(2);
+        take_in_pings(&mut kept, vec![ping(1, 9)], later);
+        assert_eq!(marked(&kept), [(2, 8), (1, 9)]);
+        take_in_pings(&mut kept, Vec::new(), start + PING_SHOWN);
+        assert_eq!(marked(&kept), [(1, 9)], "the first gone after its time");
+        take_in_pings(&mut kept, Vec::new(), later + PING_SHOWN);
+        assert_eq!(marked(&kept), []);
+    }
+
+    #[test]
+    fn a_pings_ring_grows_and_begins_again() {
+        assert!(pulse(Duration::ZERO).abs() < 1e-6);
+        let half = pulse(PING_PULSE / 2);
+        assert!((half - 0.5).abs() < 1e-3, "{half}");
+        assert!(pulse(PING_PULSE + PING_PULSE / 4) < half);
+    }
     use crate::interpolation::Interpolator;
     use crate::layout;
     use crate::mailbox::Mailbox;
