@@ -1,11 +1,12 @@
 //! The bridge's connection to the session server, and how a snapshot reaches the game.
 
 use crate::mailbox::{
-    Mailbox, NAME_ORDER_BYTES, NameOrder, ObjectsOut, REMOTE_SLOT_COUNT, REMOTE_SLOTS, RemoteSlot,
-    RingCoin, RingInteraction,
+    Mailbox, NAME_ORDER_BYTES, NameOrder, ObjectsOut, PING_BYTES, PingText, REMOTE_SLOT_COUNT,
+    REMOTE_SLOTS, RemoteSlot, RingCoin, RingInteraction,
 };
 use crate::objects::ObjectNews;
 use crate::ram::ProcessMemory;
+use crate::text;
 use b3313_protocol::metrics::{LinkMeter, LinkReport};
 use b3313_protocol::secure::{
     Binding, Channel, Initiator, Key, PublicKey, Salt, Token, derive_key,
@@ -232,6 +233,40 @@ impl NamesTold {
     }
 }
 
+/// The most milliseconds the game's list shows for a round trip, which fills its field.
+const PING_MOST: u128 = 999;
+
+/// The player's round trip as the game's list of players shows it: whole milliseconds, at
+/// most `PING_MOST`, or nothing before one is known.
+#[must_use]
+pub fn ping_text(round_trip: Option<Duration>) -> PingText {
+    let shown = round_trip.map(|took| took.as_millis().min(PING_MOST).to_string());
+    text::field::<PING_BYTES>(shown.as_deref().unwrap_or_default())
+}
+
+/// The round trip the game was last given to show, as text.
+#[derive(Debug, Default)]
+pub struct PingTold(Option<PingText>);
+
+impl PingTold {
+    /// Gives the game the player's round trip, if it is not what the game shows already.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be written.
+    pub fn tell<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        round_trip: Option<Duration>,
+    ) -> io::Result<()> {
+        let text = ping_text(round_trip);
+        if self.0 != Some(text) {
+            mailbox.write_ping(&text)?;
+            self.0 = Some(text);
+        }
+        Ok(())
+    }
+}
+
 /// Every other player's state at one server tick.
 #[derive(Debug)]
 pub struct Snapshot {
@@ -297,6 +332,8 @@ pub struct Connection {
     pings: VecDeque<(u32, Instant)>,
     next_ping: u32,
     last_ping: Option<Instant>,
+    /// The round trip the latest ping answered took.
+    round_trip: Option<Duration>,
     /// Hits landed, each sent until the server acknowledges it; and which hurts have been taken,
     /// so repeats are dropped.
     hits: Outbox<Hit>,
@@ -820,6 +857,7 @@ impl Connection {
             pings: VecDeque::with_capacity(PINGS_IN_FLIGHT),
             next_ping: 0,
             last_ping: None,
+            round_trip: None,
             hits: Outbox::default(),
             hurts: Inbox::default(),
             interactions: Outbox::default(),
@@ -957,6 +995,13 @@ impl Connection {
     #[must_use]
     pub const fn player(&self) -> PlayerId {
         self.player
+    }
+
+    /// How long the round trip to the server the latest answered ping took, once one has
+    /// been: pings go each second.
+    #[must_use]
+    pub const fn round_trip(&self) -> Option<Duration> {
+        self.round_trip
     }
 
     /// The key of the server joined, which it proved it holds: what to know it by next time.
@@ -1119,8 +1164,9 @@ impl Connection {
                 if let Some(index) = self.pings.iter().position(|&(sent, _)| sent == id) {
                     // Pings sent before this one and still unanswered are lost.
                     if let Some((_, sent)) = self.pings.drain(..=index).next_back() {
-                        self.meter
-                            .round_trip(arrived.saturating_duration_since(sent));
+                        let round_trip = arrived.saturating_duration_since(sent);
+                        self.meter.round_trip(round_trip);
+                        self.round_trip = Some(round_trip);
                     }
                 }
             }
@@ -1474,6 +1520,29 @@ mod tests {
         assert_eq!(written(&process), Vec::<usize>::new());
         told.tell(&mailbox, second, start + Duration::from_secs(6))?;
         assert!(written(&process).contains(&order_at));
+        Ok(())
+    }
+
+    #[test]
+    fn the_round_trip_is_given_the_game_as_whole_milliseconds_when_it_changes() -> io::Result<()> {
+        use crate::mailbox::testing::written;
+        let process = game();
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut told = super::PingTold::default();
+        // struct MpPeople at 0x5170 has the round trip at 0x164: up to three characters and
+        // the end, as the game draws text.
+        let ping_at = 0x5170 + 0x164;
+        told.tell(&mailbox, Some(Duration::from_micros(85_700)))?;
+        assert_eq!(raw(&process, ping_at, 4)?, b"85\0\0");
+        written(&process);
+        told.tell(&mailbox, Some(Duration::from_micros(85_200)))?;
+        assert_eq!(written(&process), Vec::<usize>::new());
+        // A round trip of more than the field holds is the most it does.
+        told.tell(&mailbox, Some(Duration::from_secs(3)))?;
+        assert_eq!(raw(&process, ping_at, 4)?, b"999\0");
+        // None known, as after joining again: none shown.
+        told.tell(&mailbox, None)?;
+        assert_eq!(raw(&process, ping_at, 4)?, [0; 4]);
         Ok(())
     }
 

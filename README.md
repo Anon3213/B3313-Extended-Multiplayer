@@ -103,7 +103,9 @@ page also covers passwords, your server's key, and running a server without the 
 
 ## Playing
 
-- **See who's playing:** hold **down on the D-pad**.
+- **See who's playing:** hold **down on the D-pad**: everyone, with the level and area each
+  is in. The number in your own row, before your level and area, is your round trip to the
+  server in milliseconds (999 for that or more).
 - **Find the others:** the minimap in the lower right corner shows the walls around you from
   above, turned with the camera, so up is the way you're looking. Each player in the same
   area is an arrow in the color of their cap; one beyond the map's edge is a dot at the edge,

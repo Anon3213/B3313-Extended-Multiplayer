@@ -350,6 +350,11 @@ struct MpCoinRing {
 // it has in view. The bridge writes it apart from the rest, as players move, under the same
 // sequence. It is where the sixteenth slot's name was, which no player ever had, so a bridge
 // of before leaves it 0, and the game then goes by the slots' order.
+//
+// `ping` is the local player's round trip to the server, in milliseconds, as text the list of
+// players shows beside them; empty, as from a bridge of before, it shows none. The bridge
+// writes it apart from the rest too. The others' round trips are the server's alone.
+#define MP_PING_BYTES 4
 struct MpPeople {
     /*0x000*/ u8 localRole;
     /*0x001*/ u8 roles[MP_PLAYER_SLOTS];
@@ -357,7 +362,7 @@ struct MpPeople {
     /*0x014*/ u8 localName[MP_NAME_BYTES];
     /*0x028*/ u8 names[MP_PUPPETS][MP_NAME_BYTES];
     /*0x154*/ u8 nameOrder[MP_PLAYER_SLOTS];
-    /*0x164*/ u8 pad2[4];
+    /*0x164*/ u8 ping[MP_PING_BYTES];
     /*0x168*/ u32 sequence;
 };
 

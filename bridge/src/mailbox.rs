@@ -167,9 +167,15 @@ const NAME_ORDER_ADDRESS: u32 = PEOPLE_ADDRESS + layout::PEOPLE_NAME_ORDER_OFFSE
 pub const NAME_ORDER_BYTES: usize = len::PLAYER_SLOTS;
 /// The remote slots, nearest first, each its number plus one (`client::name_order`).
 pub type NameOrder = [u8; NAME_ORDER_BYTES];
+/// `ping`: the player's round trip, as text of up to `PING_BYTES` less one characters.
+const PING_ADDRESS: u32 = PEOPLE_ADDRESS + layout::PEOPLE_PING_OFFSET;
+pub const PING_BYTES: usize = len::PING_BYTES;
+pub type PingText = [u8; PING_BYTES];
 const _: () = assert!(
-    len::PEOPLE_NAME_ORDER_OFFSET + NAME_ORDER_BYTES <= len::PEOPLE_SEQUENCE_OFFSET
+    len::PEOPLE_NAME_ORDER_OFFSET + NAME_ORDER_BYTES <= len::PEOPLE_PING_OFFSET
+        && len::PEOPLE_PING_OFFSET + PING_BYTES <= len::PEOPLE_SEQUENCE_OFFSET
         && len::PEOPLE_NAME_ORDER_OFFSET.is_multiple_of(4)
+        && len::PEOPLE_PING_OFFSET.is_multiple_of(4)
         && NAME_ORDER_BYTES >= len::PUPPETS
 );
 const PEOPLE_SEQUENCE_OFFSET: u32 = layout::PEOPLE_SEQUENCE_OFFSET;
@@ -849,6 +855,15 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         )
     }
 
+    /// Tells the game the player's round trip to the server, as text its list of players
+    /// shows beside them; empty, it shows none.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be written.
+    pub fn write_ping(&self, text: &PingText) -> io::Result<()> {
+        self.write_guarded(PING_ADDRESS, PEOPLE_ADDRESS + PEOPLE_SEQUENCE_OFFSET, text)
+    }
+
     /// Where the game drew the other players' names in its last few frames, or `None` from a
     /// game that does not say: one built before it did, or one that has drawn no frame of play
     /// yet. Read whole and unguarded, as the game writes it: of the frame it is drawing now,
@@ -937,10 +952,11 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
             self.show_chat(rows, keys_held, size)?;
             self.renew_lease()?;
         }
+        // Who is here, the order of their names and the player's round trip, all of it.
         self.write_guarded(
             PEOPLE_ADDRESS,
             PEOPLE_ADDRESS + PEOPLE_SEQUENCE_OFFSET,
-            &[TEXT_END; PEOPLE_RECORD_SIZE],
+            &[TEXT_END; len::PEOPLE_SEQUENCE_OFFSET],
         )?;
         // The session's progress goes with it: the save played has it already, and another
         // file opened later must not be given a finished session's stars. The game takes a

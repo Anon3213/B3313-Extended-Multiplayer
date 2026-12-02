@@ -93,6 +93,8 @@ typedef char ChatClearOfMapCheck[CHAT_BOX_RIGHT_LARGE <= MP_MAP_LEFT ? 1 : -1];
 // column's right for where the player is, as "13-1".
 #define LIST_NAME_LEFT 9
 #define LIST_COLUMN_GAP 8
+// Where the local player's round trip ends, in their row: clear of a place as wide as "13-11".
+#define LIST_PING_RIGHT 100
 #define LIST_SHADE_EDGE 6
 #define LIST_SHADE_ALPHA 150
 // A level and an area of up to three digits each, the dash between them, and the end.
@@ -361,6 +363,7 @@ static void draw_list_row(s32 index, s32 who, volatile u8 *name, s32 level, s32 
 static void draw_list(void) {
     volatile struct MpPeople *people = &gMpMailbox->people;
     volatile struct MpPlayerSlot *player;
+    u8 ping[MP_PING_BYTES];
     s32 rows = 1;
     s32 deepest;
     s32 slot;
@@ -376,6 +379,10 @@ static void draw_list(void) {
           SCREEN_WIDTH - LIST_LEFT + LIST_SHADE_EDGE, LIST_TOP + CELL_HEIGHT + LIST_SHADE_EDGE);
     gSPDisplayList(gDisplayListHead++, gMpTextBegin);
     draw_list_row(index, people->localRole, people->localName, gCurrLevelNum, gCurrAreaIndex);
+    // The local player's round trip to the server, as the bridge writes it, left of the place.
+    if (has_room(take_text(ping, people->ping, MP_PING_BYTES - 1))) {
+        draw_text(LIST_LEFT + LIST_PING_RIGHT - text_width(ping), LIST_TOP, ping, FALSE);
+    }
     for (slot = 0; slot < MP_PUPPETS; slot++) {
         player = &gMpMailbox->players[slot];
         if (player->active && people->names[slot][0] != MP_TEXT_END) {
