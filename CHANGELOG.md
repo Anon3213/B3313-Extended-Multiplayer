@@ -21,6 +21,10 @@ change.
 - **When the host leaves, or is not back within two minutes, the host's role passes** to the
   player longest in the session who joined with the host password. A server's owner can
   still hand it on at once with `host <player>`.
+- **Enemies run by other players move smoothly when many players are in one area.** The
+  server tells each game of every such enemy about ten times a second, where with eight or
+  more players it could fall to two to four. A server then sends more: with sixteen players
+  and many enemies moving at once, over a megabyte a second in all.
 - **Security:** someone who recorded a player joining could send that recording from
   elsewhere to take up places in a session, with no password. That no longer works.
 - **Banning an address** also drops the name and role kept for anyone whose connection
