@@ -262,13 +262,22 @@ impl People {
     }
 
     /// Keeps the name and role of `player`, who is being lost to the session, until `until`,
-    /// for their token to claim; `leave` then forgets them as ever. One with neither name nor
-    /// role has nothing to keep.
+    /// for their token to claim; `leave` then forgets them as ever.
+    ///
+    /// A seat keeps what the player chose, and is kept only for one whose bridge said who they
+    /// are and who has a name of their own or a role. A connection that never said has chosen
+    /// nothing, and may be anyone's, as one made by a first handshake message replayed from
+    /// its player's address: each would otherwise push out a seat of someone who did choose.
+    /// Nor is the name the server made up for a number kept from whoever has that number next.
     pub fn hold_seat(&mut self, player: PlayerId, until: Instant) {
         let Some(member) = self.member(player) else {
             return;
         };
-        if member.name.is_none() && member.role == Role::Player {
+        let has_own_name = member
+            .name
+            .as_ref()
+            .is_some_and(|name| name.as_str() != default_name(player));
+        if !member.introduced || (member.role == Role::Player && !has_own_name) {
             return;
         }
         let seat = member.seat(until);
@@ -1067,6 +1076,42 @@ mod tests {
         assert!(people.seats.len() <= super::SEATS_KEPT);
         assert!(people.host_seat_held());
         assert_eq!(people.host_seat_name().map(Name::as_str), Some("Mario"));
+    }
+
+    /// A seat keeps what a player chose. A connection that never said who its player is (as
+    /// one a first handshake message replayed from the player's own address makes), or said
+    /// nothing but that, chose nothing: it must not hold a seat, and so not push out one that
+    /// did, however often it joins and is lost.
+    #[test]
+    fn a_player_who_chose_no_name_keeps_no_seat_to_push_out_one_who_did() {
+        let now = Instant::now();
+        let mut people = people(&["Peach", "Mario"], now);
+        let until = now + Duration::from_secs(60);
+        people.hold_seat(id(1), until);
+        people.leave(id(1), "lost their connection");
+        let late = now + INTRODUCTION_GRACE;
+        for _ in 0..3 * super::SEATS_KEPT {
+            // Never said: named by the server once the grace is over.
+            people.join(id(2), token(), now);
+            people.name_the_silent(late);
+            // Said, but gave no name, and has no role.
+            people.join(id(3), token(), now);
+            people.introduce(id(3), None, (false, false));
+            for player in [id(2), id(3)] {
+                people.hold_seat(player, until);
+                people.leave(player, "lost their connection");
+            }
+        }
+
+        people.join(id(4), token(), late);
+        let named = people.introduce(id(4), Some(&name("mario")), (false, false));
+        assert_eq!(named, Some(name("mario 2")), "Mario's seat was pushed out");
+        // Nor is the name the server gave held from whoever has that number next.
+        people.join(id(3), token(), late);
+        assert_eq!(
+            people.introduce(id(3), None, (false, false)),
+            Some(name("Player 3"))
+        );
     }
 
     #[test]
