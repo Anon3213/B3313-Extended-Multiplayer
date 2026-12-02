@@ -7,7 +7,19 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 
 ## Not yet released
 
-It plays with 0.4.11. The game did not change.
+**It does not play with the versions before it:** everyone, players and server owners, needs
+this version. An older program is told the server is newer and to update. The game did not
+change.
+
+- **If your connection drops and your game joins again within two minutes, you come back as
+  yourself:** with your name, and still the host or a moderator if you were, even if your
+  internet address changed. Nobody else can take your name or the host's role meanwhile,
+  even with the host password.
+- **When the host leaves, or is not back within two minutes, the host's role passes** to the
+  player longest in the session who joined with the host password. A server's owner can
+  still hand it on at once with `host <player>`.
+- **Security:** someone who recorded a player joining could send that recording from
+  elsewhere to take up places in a session, with no password. That no longer works.
 
 - **Closing the game and loading it again no longer ends your session.** If you close the
   game in RetroArch and load it again while in a session, it is found again and you are
