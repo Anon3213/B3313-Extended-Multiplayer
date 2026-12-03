@@ -1,11 +1,11 @@
 # Changelog
 
 What each version changed, newest first. Versions of the same protocol play together. A
-version that changed it says it does not play with the ones before it, as 0.2.1, 0.3.0 and
-0.4.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
+version that changed it says it does not play with the ones before it, as 0.2.1, 0.3.0, 0.4.1
+and 0.5.0 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
-## Not yet released
+## 0.5.0
 
 **It does not play with the versions before it:** everyone, players and server owners, needs
 this version. An older program is told the server is newer and to update. The game changed,
