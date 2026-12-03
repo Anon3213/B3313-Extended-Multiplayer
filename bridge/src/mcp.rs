@@ -995,11 +995,24 @@ mod tests {
     #[test]
     fn a_call_the_client_withdraws_is_not_answered_and_mario_is_stopped() -> Result<(), String> {
         // A warp the game never finishes.
-        let (port, asked) = bridge(|request| match text(request, &["type"]) {
-            "warp" => vec![(
-                true,
-                r#"{"type":"ok","doing":"Warping to level 9."}"#.to_owned(),
-            )],
+        withdrawn_warp_stops_mario(vec![(
+            true,
+            r#"{"type":"ok","doing":"Warping to level 9."}"#.to_owned(),
+        )])
+    }
+
+    /// The bridge may have the order though it has not said so yet: a client that withdraws in
+    /// that moment has Mario stopped too. Without the bridge's word the call always is in that
+    /// moment, where a slow machine once left it by chance.
+    #[test]
+    fn a_call_withdrawn_before_the_bridge_answered_has_mario_stopped_too() -> Result<(), String> {
+        withdrawn_warp_stops_mario(Vec::new())
+    }
+
+    /// A warp the client withdraws, which the bridge answered with `to_warp` and no more.
+    fn withdrawn_warp_stops_mario(to_warp: Vec<(bool, String)>) -> Result<(), String> {
+        let (port, asked) = bridge(move |request| match text(request, &["type"]) {
+            "warp" => to_warp.clone(),
             "stop" => vec![(true, r#"{"type":"ok"}"#.to_owned())],
             _ => usual(request).unwrap_or_default(),
         })

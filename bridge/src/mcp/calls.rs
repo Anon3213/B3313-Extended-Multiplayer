@@ -179,7 +179,11 @@ fn travel(
     arguments: &Value,
     cancelled: Cancel<'_>,
 ) -> Result<(String, bool), Failed> {
-    let (id, started) = ask(game, kind, arguments, cancelled)?;
+    let (id, started) = match ask(game, kind, arguments, cancelled) {
+        // Withdrawn before the bridge said it had the order, which it may have all the same.
+        Err(Failed::Cancelled) => return Err(stop_for_nobody(game)),
+        asked => asked?,
+    };
     match game.done(id, ARRIVE_WITHIN, cancelled) {
         Ok(done) => {
             let words = done.get("words").and_then(Value::as_str).unwrap_or("Done.");
@@ -195,14 +199,17 @@ fn travel(
             ),
             false,
         )),
-        Err(Stopped::Cancelled) => {
-            // Whoever sent Mario no longer waits for him: he is not left on his way.
-            let stop = Value::object([("type", "stop".into())]);
-            let _ = game.ask(stop, Duration::from_secs(1), &mut || false);
-            Err(Failed::Cancelled)
-        }
+        Err(Stopped::Cancelled) => Err(stop_for_nobody(game)),
         Err(lost) => Err(lost.into()),
     }
+}
+
+/// Stops Mario for a call its client withdrew: whoever sent him no longer waits for him, so he
+/// is not left on his way. The call's failure, to return.
+fn stop_for_nobody(game: &mut Game) -> Failed {
+    let stop = Value::object([("type", "stop".into())]);
+    let _ = game.ask(stop, Duration::from_secs(1), &mut || false);
+    Failed::Cancelled
 }
 
 /// The exits of the area Mario is in now, for a tool that brought him somewhere new: what a

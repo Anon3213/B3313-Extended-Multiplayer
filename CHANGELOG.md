@@ -15,12 +15,17 @@ play together, and the next that does not will be 0.6.0.
 
 ## Not yet released
 
-Only the server changed: a 0.5.1 player sees it on a server of this version.
+It plays with 0.5.1. The `/ping` change is the server's alone: a 0.5.1 player sees it on a
+server of this version.
 
 - **`/ping` is told to everyone in the session.** Players in your level see the ring on their
   minimaps as before; players in other levels, who could not see it and were told nothing,
   now read in the chat which level and area you pinged in. You can ping with nobody else in
   your level.
+- **Fixed, for a model playing through `b3313-bridge mcp`:** a warp, walk or follow that the
+  model's program withdrew in the instant after sending it, before the bridge had said it
+  took the order, left Mario on his way with nobody waiting for him. He is stopped now, as
+  for a call withdrawn later.
 
 ## 0.5.1
 
