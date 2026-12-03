@@ -14,6 +14,15 @@ the second number, and one that only fixes raises the third: versions that diffe
 third number play together, and one that does not play with those before it still says so at
 its top.
 
+## Not yet released
+
+Only the server changed: a 0.5.1 player sees it on a server of this version.
+
+- **`/ping` is told to everyone in the session.** Players in your level see the ring on their
+  minimaps as before; players in other levels, who could not see it and were told nothing,
+  now read in the chat which level and area you pinged in. You can ping with nobody else in
+  your level.
+
 ## 0.5.1
 
 0.5.0 was never published: its build stopped at a check of the panel's dependencies, one of

@@ -114,7 +114,8 @@ page also covers passwords, your server's key, and running a server without the 
   rest are gray. Press **M** to hide or show it, or type `/map`; `/track <player>` marks one
   player out on it. Type `/ping` to mark where you are for everyone in your level: their
   minimaps show a ring growing from that place, in your color, for five seconds, and their
-  chat says you pinged.
+  chat says you pinged. Players in other levels, whose minimaps show another place, are told
+  in the chat which level and area you are in.
 - **Change Mario's colors:** pick a swatch on the **Play** page, or type `/color` in the chat
   to list the colors and `/color green` to wear one.
 - **Chat:** press **T** in the game, type a line, and press **Enter** to send it. Press **/**
@@ -234,7 +235,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/list` | Anyone | Lists who is in the session, with their numbers |
 | `/color [name]` | Anyone | Wears the colors you name, or lists them |
 | `/name [new name]` | Anyone | Changes your name, or shows the one you have |
-| `/ping` (or `/mark`) | Anyone | Marks where your Mario is on the minimap of everyone in your level, for five seconds, and tells them in the chat. Once every five seconds |
+| `/ping` (or `/mark`) | Anyone | Marks where your Mario is on the minimap of everyone in your level, for five seconds, and tells them in the chat; players elsewhere are told your level and area. Once every five seconds |
 | `/rules` | Anyone | Says whether warps and bots are allowed in this session |
 | `/kick <player>` | Host, moderators | Removes a player from the session |
 | `/ban <player>` | Host, moderators | Removes a player and keeps them out |

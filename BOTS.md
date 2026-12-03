@@ -183,7 +183,8 @@ A bot is never the one to remove a player or end a session. Whoever's game it pl
 host's too, the bridge refuses a bot the commands that take the host's or a moderator's role:
 `/kick`, `/ban`, `/unban`, `/mod`, `/unmod`, `/host`, `/allow`, `/forbid` and `/end`. This
 holds for every bot, the MCP server's or one of your own. A bot may say `/ping`, which marks
-its Mario's place on the minimaps of the others in its level.
+its Mario's place on the minimaps of the others in its level and tells everyone else its level
+and area.
 
 Whatever it hears, run a model that plays with others with care:
 

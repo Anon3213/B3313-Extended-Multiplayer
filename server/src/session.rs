@@ -517,13 +517,13 @@ impl Session {
     }
 
     /// Marks where `player`'s Mario is, by the server's own latest state of them, for the
-    /// others in their level: on their minimaps, and in their chat. At most once in
-    /// `PING_SHOWN`.
+    /// others: on the minimaps of those in their level, and in everyone's chat, which says the
+    /// level and area to those elsewhere. At most once in `PING_SHOWN`.
     ///
     /// # Errors
     /// Fails, with a line for the player, if they have no Mario in a level, pinged a moment
-    /// ago, or nobody else is in their level to see it, or the game being played keeps their
-    /// place from someone.
+    /// ago, or nobody else is in the session, or the game being played keeps their place from
+    /// someone.
     fn ping(&mut self, player: PlayerId, now: Instant) -> Result<(), String> {
         self.mode.may_ping(player)?;
         let index = usize::from(player.get());
@@ -551,30 +551,39 @@ impl Session {
         };
         let name = self.people.name_of(player);
         let mut told = Vec::new();
+        let mut marked = 0_usize;
         for (other, slot) in self.players.iter_mut().enumerate() {
             let Some(receiver) = slot.as_mut().filter(|_| other != index) else {
                 continue;
             };
-            let Some((_, state)) = receiver.latest else {
-                continue;
-            };
-            let there = Whereabouts::of(&state);
-            if there.level != here.level {
-                continue;
-            }
-            receiver.pings.push((ping, PING_SENDS));
-            let line = if there.area == here.area {
-                format!("{name} pinged where they are.")
-            } else {
-                format!(
-                    "{name} pinged where they are, in area {} of this level.",
-                    here.area
-                )
+            // Only a player in the level has a minimap the place can be on; the others, and
+            // those at a menu, are told where it is in words.
+            let there = receiver
+                .latest
+                .map(|(_, state)| Whereabouts::of(&state))
+                .filter(|there| there.level == here.level);
+            let line = match there {
+                Some(there) => {
+                    receiver.pings.push((ping, PING_SENDS));
+                    marked += 1;
+                    if there.area == here.area {
+                        format!("{name} pinged where they are.")
+                    } else {
+                        format!(
+                            "{name} pinged where they are, in area {} of this level.",
+                            here.area
+                        )
+                    }
+                }
+                None => format!(
+                    "{name} pinged where they are, in level {}, area {}.",
+                    here.level, here.area
+                ),
             };
             told.extend(Self::id(other).map(|other| (other, line)));
         }
         if told.is_empty() {
-            return Err("Nobody else is in your level to see it.".to_owned());
+            return Err("Nobody else is in the session to see it.".to_owned());
         }
         for (other, line) in &told {
             self.people.tell(*other, line);
@@ -583,14 +592,8 @@ impl Session {
         if let Some(pinger) = self.players.get_mut(index).and_then(Option::as_mut) {
             pinger.pinged_at = Some(now);
         }
-        let seen_by = match told.len() {
-            1 => "1 other player".to_owned(),
-            count => format!("{count} other players"),
-        };
-        self.people.tell(
-            player,
-            &format!("Your place is marked for {seen_by} in this level."),
-        );
+        self.people
+            .tell(player, &ping_receipt(marked, told.len() - marked));
         Ok(())
     }
 
@@ -1848,6 +1851,34 @@ impl Session {
 /// The bit of every player in the session who is somewhere: whose game has said where its
 /// Mario is, and not since that it has none to show. A bridge stops showing a player whose
 /// bit is not set, and who else is in the session it knows from the roster.
+/// What a player who pinged is told: how many have the place on their minimaps, being in the
+/// level, and how many elsewhere were told of it in words.
+fn ping_receipt(marked: usize, elsewhere: usize) -> String {
+    let players = |count: usize| match count {
+        1 => "1 other player".to_owned(),
+        count => format!("{count} other players"),
+    };
+    match (marked, elsewhere) {
+        (0, elsewhere) => format!(
+            "Nobody else is in this level to see your place on the minimap; {} told where you are.",
+            if elsewhere == 1 {
+                "1 other player was".to_owned()
+            } else {
+                format!("{elsewhere} other players were")
+            }
+        ),
+        (marked, 0) => format!(
+            "Your place is marked for {} in this level.",
+            players(marked)
+        ),
+        (marked, elsewhere) => format!(
+            "Your place is marked for {} in this level, and {} elsewhere told of it.",
+            players(marked),
+            elsewhere
+        ),
+    }
+}
+
 fn states_present(players: &[Option<Player>]) -> u16 {
     players
         .iter()
@@ -4285,7 +4316,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ping_marks_where_the_server_has_the_player_for_those_in_their_level_alone() {
+    fn a_ping_marks_the_minimaps_of_those_in_the_level_and_is_told_to_everyone() {
         let now = Instant::now();
         let mut session = spread_out(now);
         say(&mut session, 0, 0, "/ping", now);
@@ -4299,7 +4330,7 @@ mod tests {
         let again = pings_for(&mut session, 1, 5, now);
         assert_eq!(again.len(), usize::from(super::PING_SENDS) - 1);
         assert!(again.iter().all(|resent| resent == ping));
-        // Not to Peach, in another level, nor back to Mario.
+        // No mark to Peach, whose minimap is of another level, nor back to Mario.
         say(&mut session, 0, 1, "/mark", now);
         assert_eq!(pings_for(&mut session, 2, 5, now), []);
         assert_eq!(pings_for(&mut session, 0, 5, now), []);
@@ -4308,9 +4339,17 @@ mod tests {
         assert!(luigi.contains("Mario pinged where they are."), "{luigi}");
         let wario = chat_for(&mut session, 3, now).join(" ");
         assert!(wario.contains("in area 1 of this level"), "{wario}");
-        assert_eq!(chat_for(&mut session, 2, now), Vec::<String>::new());
+        // Peach is told in words, with the level, as she cannot see it.
+        let peach = chat_for(&mut session, 2, now).join(" ");
+        assert!(
+            peach.contains("Mario pinged where they are, in level 16, area 1."),
+            "{peach}"
+        );
         let mario = chat_for(&mut session, 0, now).join(" ");
-        assert!(mario.contains("2 other players"), "{mario}");
+        assert!(
+            mario.contains("marked for 2 other players in this level, and 1 elsewhere told"),
+            "{mario}"
+        );
         // And the second, said at once after, was too soon.
         assert!(mario.contains("Wait a moment"), "{mario}");
     }
@@ -4331,10 +4370,18 @@ mod tests {
         let told = chat_for(&mut session, 1, later).join(" ");
         assert!(told.contains("Wait a moment"), "{told}");
 
-        // Peach is alone in her level.
+        // Peach is alone in her level: nobody's minimap has her place, and all are told.
         say(&mut session, 2, 0, "/ping", now);
         let told = chat_for(&mut session, 2, now).join(" ");
-        assert!(told.contains("Nobody else is in your level"), "{told}");
+        assert!(
+            told.contains("Nobody else is in this level") && told.contains("3 other players were"),
+            "{told}"
+        );
+        let wario = chat_for(&mut session, 3, later).join(" ");
+        assert!(
+            wario.contains("Peach pinged where they are, in level "),
+            "{wario}"
+        );
         // At a menu, Luigi has no place to mark.
         let away = Packet::Alive {
             sequence: 2,

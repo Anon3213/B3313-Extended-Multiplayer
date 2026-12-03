@@ -1,4 +1,5 @@
-//! A ping: a player's place marked for the others in their level, on each one's minimap. The
+//! A ping: a player's place marked for the others in their level, on each one's minimap
+//! (those elsewhere the server tells in the chat, with no ping sent). The
 //! place is the one the server has from that player's latest state, never one the player
 //! names, so nobody can mark a place they are not at.
 
