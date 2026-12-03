@@ -9,10 +9,9 @@ From 0.5.1 on, versions follow [Semantic Versioning](https://semver.org/). What 
 number is about is what players, server owners and bot writers depend on: which versions play
 together, the game the panel builds, the bots' API and the MCP tools, the settings files, the
 save and progress files, the chat's and the console's commands, and the programs' command
-lines. While the first number is 0, a version that breaks any of those or adds to them raises
-the second number, and one that only fixes raises the third: versions that differ only in the
-third number play together, and one that does not play with those before it still says so at
-its top.
+lines. While the first number is 0, only a version that breaks any of those raises the second
+number, and every other, one that adds a feature included, raises the third: 0.5.x versions
+play together, and the next that does not will be 0.6.0.
 
 ## Not yet released
 
