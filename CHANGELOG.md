@@ -5,6 +5,14 @@ version that changed it says it does not play with the ones before it, as 0.2.1,
 and 0.5.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
+From 0.5.1 on, versions follow [Semantic Versioning](https://semver.org/). What a version
+number is about is what players, server owners and bot writers depend on: which versions play
+together, the game the panel builds, the bots' API and the MCP tools, the settings files, the
+save and progress files, the chat's and the console's commands, and the programs' command
+lines. While the first number is 0, a version that breaks any of those raises the second
+number, and any other raises the third: 0.5.x versions play together, and the next that does
+not will be 0.6.0.
+
 ## 0.5.1
 
 0.5.0 was never published: its build stopped at a check of the panel's dependencies, one of
