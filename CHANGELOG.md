@@ -13,7 +13,7 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.5.x versions
 play together, and the next that does not will be 0.6.0.
 
-## Not yet released
+## 0.5.2
 
 It plays with 0.5.1. The `/ping` change is the server's alone: a 0.5.1 player sees it on a
 server of this version.
