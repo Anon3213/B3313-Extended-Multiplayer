@@ -11,7 +11,7 @@ use std::net::IpAddr;
 pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
                         | unban <IP address> | bans | mod <player> | unmod <player> | \
                         host <player> | allow <rule> | forbid <rule> | say <message> | reset | \
-                        hide [player] [30s] [5m] | race [10m] [new] | endgame | invite | \
+                        hide [player] [30s] [3m] | race [10m] [new] | endgame | invite | \
                         restart | end. A player \
                         is their number from list, or their name; a rule is warps or bots, \
                         which status shows; hide starts hide-and-seek, the player named or one \

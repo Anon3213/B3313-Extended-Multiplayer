@@ -13,6 +13,15 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.5.x versions
 play together, and the next that does not will be 0.6.0.
 
+## Not yet released
+
+- **Hide-and-seek plays more like other mods' versions of it.** A game is 3 minutes unless
+  the host says otherwise (it was 5). More players seek from the start in a large session:
+  two when more than four players are in a level, three when more than ten, the player the
+  host names among them. A seeker's punch or kick that lands on a hider finds them, as a
+  touch does. A hider who dies seeks from then on, but their first death in a game is
+  forgiven, and they are told so.
+
 ## 0.5.2
 
 It plays with 0.5.1. The `/ping` change is the server's alone: a 0.5.1 player sees it on a

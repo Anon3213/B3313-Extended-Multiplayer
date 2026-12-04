@@ -244,7 +244,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/host <player>` | Host | Hands the host role to another player |
 | `/forbid warps`, `/allow warps` | Host | Turns off, or allows again, `/warp`, `/goto`, `/follow` and a bot's warps, for everyone in the session |
 | `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
-| `/hide [player] [30s] [5m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, or one chosen at random; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 5 unless given) |
+| `/hide [player] [30s] [3m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, with as many more chosen at random as the number of players asks; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 3 unless given) |
 | `/race [10m] [new]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected |
 | `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
@@ -277,13 +277,18 @@ and are no lock.
 ### Hide-and-seek
 
 The host starts a game with `/hide` (the server owner with `hide` at the server's console),
-which needs two players with a Mario in a level. One player seeks and everyone else hides:
+which needs two players with a Mario in a level. A few players seek and everyone else hides:
+one seeker, two when more than four players have a Mario in a level, three when more than
+ten. A player the host names is one of them; the rest are chosen at random.
 
 - **Hiding.** For the hiding time each seeker's Mario is held still, and the seekers are told
   how long is left. Seekers see nothing of the hiders meanwhile.
 - **Seeking.** A seeker finds a hider by touching them: their Marios side by side, or one just
-  over the other. No punch is needed, and the server decides it from where it has the two, so
-  nobody can claim a find. A hider found seeks from then on, and the chat tells everyone.
+  over the other. The server decides it from where it has the two, so nobody can claim a find.
+  A seeker's punch or kick that lands on a hider finds them too. A hider found seeks from then
+  on, and the chat tells everyone.
+- **Dying.** A hider who dies seeks from then on, but their first death in a game is forgiven,
+  and they are told so.
 - **The end.** The seekers win when nobody is left hiding; when time is up, those still hiding
   win. The chat says who was found by whom, in order, and who lasted. A hider with no Mario in a
   level, at a menu or with their connection lost, for more than 30 seconds in all while the

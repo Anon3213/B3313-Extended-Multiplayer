@@ -21,7 +21,7 @@ use b3313_protocol::{
     Ack, Coin, Hit, Hurt, Inbox, Interaction, MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Message,
     Name, Outbox, Outfit, PING_SHOWN, PLAYER_STATE_SIZE, Packet, Ping, PlayerId, PlayerState,
     PlayerUpdate, Position, Progress, REJOIN_WINDOW, RejectReason, RemoveReason, Role, Rule, Rules,
-    SESSION_SIZE, Sighting, StarNews, Stream, Whereabouts, WorldInputs,
+    SESSION_SIZE, Sighting, StarNews, Stream, Vitals, Whereabouts, WorldInputs,
 };
 use std::hash::{BuildHasher as _, RandomState};
 use std::net::{IpAddr, SocketAddr};
@@ -341,6 +341,7 @@ impl Session {
                 name: self.people.name_of(id),
                 token: self.people.token_of(id)?,
                 whereabouts: player.latest.map(|(_, state)| Whereabouts::of(&state)),
+                vitals: player.latest.map(|(_, state)| Vitals::of(&state)),
             })
         });
         listed.collect()
@@ -456,6 +457,17 @@ impl Session {
         if judged == Judged::Won {
             self.follow_mode();
         }
+    }
+
+    /// Tells the game being played of a hit that landed, and follows what came of it.
+    fn tell_game_of_hit(&mut self, attacker: PlayerId, target: PlayerId, now: Instant) {
+        if !self.mode.is_playing() {
+            return;
+        }
+        let mut said = Said::default();
+        self.mode.hit_landed(attacker, target, now, &mut said);
+        self.say(said);
+        self.follow_mode();
     }
 
     /// Ends the game being played, as the host or, with no player `by`, the server's owner
@@ -1768,6 +1780,7 @@ impl Session {
             target: hit.target,
             kind: hit.kind,
         });
+        self.tell_game_of_hit(attacker_id, hit.target, now);
     }
 
     /// Checks a hit against what the server knows: both players present and playing, in the same

@@ -422,7 +422,7 @@ mod tests {
             seeking: Duration::from_secs(minutes * 60),
         };
         let chat = |line: &str| read(line).map(|(command, _)| command);
-        assert_eq!(chat("/hide"), Ok(ChatCommand::Hide(start(None, 30, 5))));
+        assert_eq!(chat("/hide"), Ok(ChatCommand::Hide(start(None, 30, 3))));
         let luigi = Some(Target::Name("Big Luigi".to_owned()));
         assert_eq!(
             chat("/HIDE 45S Big Luigi 8m"),
@@ -434,7 +434,7 @@ mod tests {
         );
         assert_eq!(
             Command::parse("hide 3 20s"),
-            Ok(Command::Hide(start(Some(Target::Number(3)), 20, 5)))
+            Ok(Command::Hide(start(Some(Target::Number(3)), 20, 3)))
         );
         assert_eq!(Command::parse("endgame"), Ok(Command::EndGame));
         assert_eq!(chat("/endgame"), Ok(ChatCommand::EndGame));
