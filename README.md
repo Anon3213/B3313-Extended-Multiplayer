@@ -116,6 +116,9 @@ page also covers passwords, your server's key, and running a server without the 
   minimaps show a ring growing from that place, in your color, for five seconds, and their
   chat says you pinged. Players in other levels, whose minimaps show another place, are told
   in the chat which level and area you are in.
+- **See how the others are doing:** each other player's name ends with the wedges left of
+  their power meter, as "Luigi 6/8", eight being full; a long name is cut short to make room.
+  Type `/health` to hide or show it. A player on a version before this one is named alone.
 - **Change Mario's colors:** pick a swatch on the **Play** page, or type `/color` in the chat
   to list the colors and `/color green` to wear one.
 - **Chat:** press **T** in the game, type a line, and press **Enter** to send it. Press **/**
@@ -136,7 +139,8 @@ Under **Preferences → Chat and minimap in the game** you can change:
 - whether resting the mouse on the chat's corner of the game shows it (off unless you turn it
   on);
 - whether the game shows the minimap as you join (on unless you turn it off), and the key that
-  shows or hides it (M, or none if you play Mario with that key; `/map` always works).
+  shows or hides it (M, or none if you play Mario with that key; `/map` always works);
+- whether the others' health follows their names (on unless you turn it off).
 
 Your name can be up to 16 plain characters. If someone already has your name, you get a number
 after it. A name that reads as a player's number or an address, such as `5`, `Player 7` or
@@ -260,12 +264,13 @@ These six are carried out by your own game, and only change your own game:
 | `/follow <player>` | Has Mario follow a player by himself, through the paintings and doors they take, until you type `/stop`; your controller does nothing meanwhile |
 | `/stop` | Stops a `/warp`, `/goto` or `/follow` |
 | `/map` | Hides the minimap, or shows it again, as its key does |
+| `/health` | Hides the others' health after their names, or shows it again |
 | `/track <player>` | Marks a player out on the minimap, by name or a number from `/list`: ringed, or an arrow at the map's edge pointing the way to them, and the chat says which level and area they are in whenever that changes. `/track` alone, or the same player again, stops it |
 
 Level and area numbers are the ones the player list shows, as "9-2". A number that is no level
 to play in, as 1, the title screen, or one that stops the game, is refused. Any player can use these in their own game, unless
-the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops. `/stop`, `/map`
-and `/track` always work.
+the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops. `/stop`, `/map`,
+`/health` and `/track` always work.
 
 The server owner chooses whether a session allows warps and bots from the start (the settings
 `allow_warps` and `allow_bots`, on the panel's **Settings** page), and the host can change it
