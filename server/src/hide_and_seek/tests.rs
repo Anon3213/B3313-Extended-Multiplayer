@@ -1,262 +1,42 @@
-//! Hide-and-seek through a session's own interface, as its players' bridges and its host drive
-//! it: packets in, ticks, and what goes out and is said. Time is the tests' own, so a game's
-//! half minute of hiding takes none.
+//! Hide-and-seek through a session's own interface, at the games' test table
+//! (`crate::mode::table`): packets in, ticks, and what goes out and is said.
 
 use super::{AWAY_ALLOWED, Start, TAG_HEIGHT, TAG_REACH, seekers_outfit};
-use crate::{Config, Event, HitRejection, Session, TICK_INTERVAL};
-use b3313_protocol::secure::Token;
+use crate::mode::table::{HOME, Table, at as at_place, contains, home, id, outfit};
+use crate::{Event, HitRejection};
 use b3313_protocol::{
-    Ack, HideAndSeek as Told, Hit, HitKind, Message, Mode, Name, Outfit, PLAYER_STATE_SIZE, Packet,
-    Phase, PlayerId, PlayerState, Rule, Rules, Stream,
+    HideAndSeek as Told, Mode, Outfit, PLAYER_STATE_SIZE, Phase, PlayerState, Rule, Rules,
 };
-use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddr};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const HOST_PASSWORD: &str = "crown";
 /// The level the tests play in.
-const LEVEL: i16 = 9;
-/// Where every bridge of a test is, by its port.
-const FIRST_PORT: u16 = 40_000;
+const LEVEL: i16 = HOME.0;
 
-fn client(port: u16) -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::LOCALHOST, FIRST_PORT + port))
-}
-
-fn id(number: u8) -> PlayerId {
-    PlayerId::new(number).unwrap_or_else(|| unreachable!("{number} is a player's number"))
-}
-
-fn outfit(name: &str) -> Outfit {
-    Outfit::named(name).unwrap_or_else(|| unreachable!("{name} is an outfit"))
-}
-
-/// A Mario at `position` in `area` of `level`, as the game's slot lays it out.
+/// A Mario at `position` in `area` of `level`.
 fn at(level: i16, area: u8, position: [f32; 3]) -> PlayerState {
-    let mut state = [0; PLAYER_STATE_SIZE];
-    let [high, low] = level.to_be_bytes();
-    let mut bytes = vec![1, area, high, low];
-    bytes.extend(position.iter().flat_map(|along| along.to_be_bytes()));
-    for (slot, byte) in state.iter_mut().zip(bytes) {
-        *slot = byte;
-    }
-    state
+    at_place((level, area), position)
 }
 
-/// Where the player at `port` stands until a test moves them: in area 1, a thousand units
-/// from each other, far from touching.
+/// Where the player at `port` stands until a test moves them: a thousand units from each
+/// other, far from touching.
 fn apart(port: u16) -> PlayerState {
-    at(LEVEL, 1, [1000.0 * f32::from(port), 0.0, 0.0])
+    home(port)
 }
 
-/// A session and its players' bridges, by port, each sending its game's state every step.
-struct Table {
-    session: Session,
-    now: Instant,
-    sequence: u32,
-    /// Each port in the session, with its Mario, or none for a game at a menu.
-    games: BTreeMap<u16, Option<PlayerState>>,
-    tokens: BTreeMap<u16, Token>,
-    said: u16,
-    /// What each port was told in the chat, not yet looked at.
-    chat: BTreeMap<u16, Vec<String>>,
-    /// The game, the rules, and each other player's state, as each port was last sent them.
-    modes: BTreeMap<u16, Option<Mode>>,
-    rules: BTreeMap<u16, Rules>,
-    states: BTreeMap<(u16, PlayerId), Vec<PlayerState>>,
-    events: Vec<Event>,
-}
-
-impl Table {
-    /// `names` in a session, the first its host, each in the level apart from the others.
-    fn new(names: &[&str]) -> Self {
-        let mut table = Self {
-            session: Session::with_config(Config {
-                host_password: HOST_PASSWORD.to_owned(),
-                ..Config::default()
-            }),
-            now: Instant::now(),
-            sequence: 1,
-            games: BTreeMap::new(),
-            tokens: BTreeMap::new(),
-            said: 0,
-            chat: BTreeMap::new(),
-            modes: BTreeMap::new(),
-            rules: BTreeMap::new(),
-            states: BTreeMap::new(),
-            events: Vec::new(),
-        };
-        for (port, name) in (0..).zip(names) {
-            table.join(port, name, (None, None));
-            table.put(port, Some(apart(port)));
-        }
-        table.settle();
-        table.heard_by_all();
-        table
-    }
-
-    /// A bridge joins from `port` for `name`, with the outfit it brings, and showing a token
-    /// if it joins again.
-    fn join(
-        &mut self,
-        port: u16,
-        name: &str,
-        (outfit, returning): (Option<Outfit>, Option<Token>),
-    ) {
-        let hello = Packet::Hello {
-            cookie: 0,
-            game: 1,
-            handshake: Vec::new(),
-        };
-        if let Some(Packet::Welcome { token, .. }) =
-            self.session.receive(client(port), hello, self.now)
-        {
-            self.tokens.insert(port, token);
-        }
-        let introduce = Packet::Introduce {
-            name: Name::new(name),
-            outfit,
-            host_password: if port == 0 { HOST_PASSWORD } else { "" }.to_owned(),
-            returning,
-        };
-        self.session.receive(client(port), introduce, self.now);
-        self.games.insert(port, None);
-    }
-
-    /// The player at `port` goes: for good, or only this connection, as before joining again.
-    fn leave(&mut self, port: u16, returning: bool) {
-        self.session
-            .receive(client(port), Packet::Bye { returning }, self.now);
-        self.games.remove(&port);
-    }
-
-    fn put(&mut self, port: u16, state: Option<PlayerState>) {
-        self.games.insert(port, state);
-    }
-
-    /// `by` passes, after which every bridge sends its game's state, or that it is away, and
-    /// the session ticks; what it sends each port is taken in, and its chat acknowledged.
-    fn step(&mut self, by: Duration) {
-        self.now += by;
-        let slots = by.as_millis() / TICK_INTERVAL.as_millis();
-        self.sequence += u32::try_from(slots).unwrap_or(1).max(1);
-        for (&port, game) in &self.games {
-            let packet = match game {
-                Some(state) => Packet::State {
-                    sequence: self.sequence,
-                    state: *state,
-                },
-                None => Packet::Alive {
-                    sequence: self.sequence,
-                    away: true,
-                },
-            };
-            self.session.receive(client(port), packet, self.now);
-        }
-        for (address, packet) in self.session.tick(self.now) {
-            let port = address.port() - FIRST_PORT;
-            match packet {
-                Packet::Said(lines) => {
-                    let texts = lines.iter().map(|line| line.text.as_str().to_owned());
-                    self.chat.entry(port).or_default().extend(texts);
-                    if let Some(last) = lines.last() {
-                        let ack = Packet::Acks(vec![Ack {
-                            stream: Stream::Chat,
-                            id: last.id,
-                        }]);
-                        self.session.receive(address, ack, self.now);
-                    }
-                }
-                Packet::Mode(mode) => {
-                    self.modes.insert(port, mode);
-                }
-                Packet::Rules(rules) => {
-                    self.rules.insert(port, rules);
-                }
-                Packet::Snapshot { players, .. } => {
-                    for update in players {
-                        let seen = self.states.entry((port, update.player)).or_default();
-                        seen.push(update.state);
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.events.extend(self.session.take_events());
-    }
-
-    /// A third of a second of ticks, for what was asked to be sent and said.
-    fn settle(&mut self) {
-        for _ in 0..10 {
-            self.step(TICK_INTERVAL);
-        }
-    }
-
-    /// `time` passes, a second at a step, and then the session settles.
-    fn pass(&mut self, time: Duration) {
-        let mut left = time;
-        while !left.is_zero() {
-            let by = left.min(Duration::from_secs(1));
-            self.step(by);
-            left -= by;
-        }
-        self.settle();
-    }
-
-    /// The player at `port` types `text`, and two seconds pass: a player may say no oftener
-    /// than that for long.
-    fn say(&mut self, port: u16, text: &str) {
-        let text = Message::new(text).unwrap_or_else(|| unreachable!("{text} is a line"));
-        self.said += 1;
-        let say = Packet::Say {
-            id: self.said,
-            text,
-        };
-        self.session.receive(client(port), say, self.now);
-        self.pass(Duration::from_secs(2));
-    }
-
-    /// What the player at `port` was told since last asked.
-    fn heard(&mut self, port: u16) -> Vec<String> {
-        self.chat.remove(&port).unwrap_or_default()
-    }
-
-    /// Forgets what everyone was told so far.
-    fn heard_by_all(&mut self) {
-        self.chat.clear();
-        self.events.clear();
-    }
-
-    /// The game of hide-and-seek the player at `port` was last sent, if one.
-    fn game(&self, port: u16) -> Option<Told> {
-        match self.modes.get(&port).copied().flatten()? {
-            Mode::HideAndSeek(game) => Some(game),
-            Mode::Race(_) => None,
-        }
-    }
-
-    fn worn(&self, player: u8) -> Option<Outfit> {
-        let roster = self.session.roster();
-        let entry = roster.iter().find(|entry| entry.player == id(player));
-        entry.map(|entry| entry.outfit)
-    }
-
-    /// Starts a game with the host's `/hide` and lets the hiding time run out.
-    fn start_and_seek(&mut self, line: &str, hiding: Duration) {
-        self.say(0, line);
-        self.pass(hiding);
-        assert_eq!(self.game(0).map(|game| game.phase), Some(Phase::Seeking));
-        self.heard_by_all();
-    }
-
-    /// What the player at `port` was sent of player `other` since last asked.
-    fn states_of(&mut self, port: u16, other: u8) -> Vec<PlayerState> {
-        self.states.remove(&(port, id(other))).unwrap_or_default()
+/// The game of hide-and-seek the player at `port` was last sent, if one.
+fn game(table: &Table, port: u16) -> Option<Told> {
+    match table.mode(port)? {
+        Mode::HideAndSeek(game) => Some(game),
+        Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_) => None,
     }
 }
 
-fn contains(lines: &[String], words: &str) -> bool {
-    lines.iter().any(|line| line.contains(words))
+/// Starts a game with the host's `/hide` and lets the hiding time run out.
+fn start_and_seek(table: &mut Table, line: &str, hiding: Duration) {
+    table.say(0, line);
+    table.pass(hiding);
+    assert_eq!(game(table, 0).map(|game| game.phase), Some(Phase::Seeking));
+    table.heard_by_all();
 }
 
 #[test]
@@ -273,7 +53,7 @@ fn only_the_host_starts_a_game_and_only_with_two_players_in_a_level() {
     table.say(0, "/hide");
     let said = table.heard(0);
     assert!(contains(&said, "needs two players in a level"), "{said:?}");
-    assert_eq!(table.game(0), None);
+    assert_eq!(game(&table, 0), None);
     assert_eq!(
         table.modes.get(&0),
         Some(&None),
@@ -285,37 +65,78 @@ fn only_the_host_starts_a_game_and_only_with_two_players_in_a_level() {
     table.settle();
     for _ in 0..8 {
         table.say(0, "/hide");
-        let game = table
-            .game(2)
-            .unwrap_or_else(|| unreachable!("a game began"));
-        assert!(!game.seekers.contains(id(2)) && game.hiders.contains(id(2)));
+        let told = game(&table, 2).unwrap_or_else(|| unreachable!("a game began"));
+        assert!(!told.seekers.contains(id(2)) && told.hiders.contains(id(2)));
         let seekers = [0, 1]
             .iter()
-            .filter(|&&n| game.seekers.contains(id(n)))
+            .filter(|&&n| told.seekers.contains(id(n)))
             .count();
-        assert_eq!(seekers, 1, "{game:?}");
+        assert_eq!(seekers, 1, "{told:?}");
         assert!(contains(&table.heard(2), "Hide-and-seek!"));
         table.say(1, "/endgame");
-        assert!(table.game(0).is_some(), "only the host ends it");
+        assert!(game(&table, 0).is_some(), "only the host ends it");
         table.say(0, "/endgame");
-        assert_eq!(table.game(0), None);
+        assert_eq!(game(&table, 0), None);
         assert!(contains(&table.heard(1), "Mario ended the game."));
     }
     table.say(0, "/endgame");
     assert!(contains(&table.heard(0), "No game is being played."));
 }
 
+/// One seeks among four players in a level, two among five, three among eleven; a seeker the
+/// host names is one of them, and the rest are chosen among those in a level.
+#[test]
+fn more_seek_first_as_more_play_and_one_named_is_among_them() {
+    let names = [
+        "Mario", "Luigi", "Peach", "Toad", "Yoshi", "Wario", "Daisy", "Boo", "Koopa", "Bob",
+        "Lakitu", "Goomba",
+    ];
+    let seekers = |count: usize, line: &str| -> Option<Told> {
+        let playing = names.get(..count).unwrap_or_default();
+        let mut table = Table::new(playing);
+        table.say(0, line);
+        game(&table, 0)
+    };
+    for (count, wanted) in [(4, 1), (5, 2), (10, 2), (11, 3), (12, 3)] {
+        let told = seekers(count, "/hide").unwrap_or_else(|| unreachable!("a game began"));
+        let numbers = 0..u8::try_from(count).unwrap_or_default();
+        let seeking = numbers.filter(|&n| told.seekers.contains(id(n))).count();
+        assert_eq!(seeking, wanted, "{count} players: {told:?}");
+    }
+    for _ in 0..6 {
+        let told = seekers(5, "/hide Peach").unwrap_or_else(|| unreachable!("a game began"));
+        assert!(told.seekers.contains(id(2)), "{told:?}");
+        let seeking = (0..5).filter(|&n| told.seekers.contains(id(n))).count();
+        assert_eq!(seeking, 2, "{told:?}");
+    }
+
+    // Toad at his menu is never chosen.
+    let mut table = Table::new(names.get(..5).unwrap_or_default());
+    table.put(3, None);
+    table.put(4, None);
+    table.settle();
+    table.put(4, Some(apart(4)));
+    table.join(5, "Wario");
+    table.settle();
+    for _ in 0..8 {
+        table.say(0, "/hide");
+        let told = game(&table, 0).unwrap_or_else(|| unreachable!("a game began"));
+        assert!(told.hiders.contains(id(3)), "{told:?}");
+        table.say(0, "/endgame");
+    }
+    let said = table.heard(1);
+    assert!(contains(&said, " seek, in orange;"), "{said:?}");
+}
+
 #[test]
 fn the_seekers_are_held_and_counted_down_while_the_hiders_hide_then_seek() {
     let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
     table.say(0, "/hide Mario");
-    let game = table
-        .game(1)
-        .unwrap_or_else(|| unreachable!("a game began"));
-    assert_eq!(game.phase, Phase::Hiding);
+    let told = game(&table, 1).unwrap_or_else(|| unreachable!("a game began"));
+    assert_eq!(told.phase, Phase::Hiding);
     // As it was sent at the start, which the resends a second apart bring down after.
-    assert!((27..=30).contains(&game.seconds_left), "{game:?}");
-    assert!(game.seekers.contains(id(0)) && game.hiders.contains(id(1)));
+    assert!((27..=30).contains(&told.seconds_left), "{told:?}");
+    assert!(told.seekers.contains(id(0)) && told.hiders.contains(id(1)));
     assert!(contains(
         &table.heard(0),
         "You seek: your Mario is held still for 30 s"
@@ -330,13 +151,13 @@ fn the_seekers_are_held_and_counted_down_while_the_hiders_hide_then_seek() {
     assert!(contains(&said, "Seeking begins in 20 s."), "{said:?}");
     assert!(table.heard(1).is_empty(), "the hiders are not counted down");
     // Sent again as it runs down, so a bridge that missed the first still holds its seeker.
-    let left = table.game(0).map(|game| game.seconds_left);
+    let left = game(&table, 0).map(|game| game.seconds_left);
     assert!(left.is_some_and(|left| left <= 20), "{left:?}");
     table.pass(Duration::from_secs(19));
-    assert_eq!(table.game(0).map(|game| game.phase), Some(Phase::Seeking));
+    assert_eq!(game(&table, 0).map(|game| game.phase), Some(Phase::Seeking));
     let said = table.heard(1);
     assert!(
-        contains(&said, "Ready or not: seek! 5 min to find 2 hiders."),
+        contains(&said, "Ready or not: seek! 3 min to find 2 hiders."),
         "{said:?}"
     );
 }
@@ -353,9 +174,7 @@ fn a_hider_is_found_by_a_seekers_touch_by_the_servers_own_states_alone() {
     table.put(1, Some(at(LEVEL, 1, [50.0, 0.0, 0.0])));
     table.pass(Duration::from_secs(5));
     assert!(
-        table
-            .game(0)
-            .is_some_and(|game| game.hiders.contains(id(1))),
+        game(&table, 0).is_some_and(|game| game.hiders.contains(id(1))),
         "not while hiding"
     );
     table.pass(Duration::from_secs(5));
@@ -380,9 +199,7 @@ fn a_hider_is_found_by_a_seekers_touch_by_the_servers_own_states_alone() {
         table.put(2, place);
         table.pass(Duration::from_secs(1));
         assert!(
-            table
-                .game(0)
-                .is_some_and(|game| game.hiders.contains(id(2))),
+            game(&table, 0).is_some_and(|game| game.hiders.contains(id(2))),
             "{why}"
         );
     }
@@ -391,9 +208,7 @@ fn a_hider_is_found_by_a_seekers_touch_by_the_servers_own_states_alone() {
     table.put(2, None);
     table.pass(Duration::from_secs(1));
     assert!(
-        table
-            .game(0)
-            .is_some_and(|game| game.hiders.contains(id(2))),
+        game(&table, 0).is_some_and(|game| game.hiders.contains(id(2))),
         "away"
     );
     // Back, and touched by Luigi.
@@ -415,8 +230,75 @@ fn a_hider_is_found_by_a_seekers_touch_by_the_servers_own_states_alone() {
         luigi.is_some() && peach.is_some() && luigi < peach,
         "in order: {found}"
     );
-    assert_eq!(table.game(0), None);
+    assert_eq!(game(&table, 0), None);
     assert_eq!(table.rules.get(&1), Some(&Rules::ALLOWED), "warps back");
+}
+
+/// A seeker's hit that lands on a hider while seeking finds them as a touch does, from
+/// farther than a touch reaches; a hider's hit on a seeker finds nobody.
+#[test]
+fn a_seekers_hit_that_lands_on_a_hider_finds_them() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    start_and_seek(&mut table, "/hide Mario 10s", Duration::from_secs(10));
+    // Beyond a touch, within a punch's reach as the server allows it.
+    table.put(0, Some(at(LEVEL, 1, [0.0, 0.0, 0.0])));
+    table.put(1, Some(at(LEVEL, 1, [TAG_REACH + 60.0, 0.0, 0.0])));
+    table.settle();
+    table.hit(1, 0);
+    assert!(game(&table, 0).is_some_and(|game| game.hiders.contains(id(1))));
+    assert!(
+        table
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Hit { .. })),
+        "the hit landed: {:?}",
+        table.events
+    );
+    table.hit(0, 1);
+    let said = table.heard(2);
+    assert!(
+        contains(&said, "Mario found Luigi! Luigi seeks now;"),
+        "{said:?}"
+    );
+    assert!(game(&table, 0).is_some_and(|game| game.seekers.contains(id(1))));
+}
+
+/// A hider who dies is forgiven once, and told so; dying again, they seek. A seeker's deaths
+/// change nothing, and the last hider's ends the game.
+#[test]
+fn a_hiders_first_death_is_forgiven_and_the_second_makes_them_seek() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    start_and_seek(&mut table, "/hide Mario 10s", Duration::from_secs(10));
+    table.die(1);
+    table.settle();
+    assert!(contains(
+        &table.heard(1),
+        "Your first death is forgiven: die again and you seek."
+    ));
+    assert!(table.heard(2).is_empty(), "nobody else is told");
+    assert!(game(&table, 0).is_some_and(|game| game.hiders.contains(id(1))));
+    table.die(0);
+    table.settle();
+    assert!(game(&table, 0).is_some_and(|game| game.seekers.contains(id(0))));
+    table.die(1);
+    table.settle();
+    let said = table.heard(2);
+    assert!(
+        contains(&said, "Luigi died and seeks now; 1 player is still hiding."),
+        "{said:?}"
+    );
+    assert_eq!(table.worn(1), Some(seekers_outfit()));
+    // Peach's first is forgiven too, her own; the second ends the game.
+    table.die(2);
+    table.settle();
+    table.die(2);
+    table.settle();
+    let said = table.heard(0);
+    assert!(contains(&said, "Peach died, the last hider."), "{said:?}");
+    assert!(
+        contains(&said, "Everyone was found: the seekers win!"),
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -472,11 +354,11 @@ fn a_player_back_keeps_their_side_and_a_newcomer_seeks() {
             .get(usize::from(port))
             .copied()
             .unwrap_or_default();
-        table.join(back_at, name, (None, token));
+        table.join_as(back_at, name, (None, token));
         table.put(back_at, Some(apart(back_at)));
         table.settle();
     }
-    table.join(12, "Toad", (None, None));
+    table.join(12, "Toad");
     table.put(12, Some(apart(12)));
     table.settle();
     let said = table.heard(2);
@@ -488,24 +370,19 @@ fn a_player_back_keeps_their_side_and_a_newcomer_seeks() {
         !contains(&said, "Mario joins") && !contains(&said, "Luigi joins"),
         "{said:?}"
     );
-    let game = table
-        .game(2)
-        .unwrap_or_else(|| unreachable!("a game is played"));
-    let numbers = |name: &str| {
-        let roster = table.session.roster();
-        let entry = roster.iter().find(|entry| entry.name.as_str() == name);
-        entry.map(|entry| entry.player)
-    };
-    let (Some(mario), Some(luigi), Some(toad)) =
-        (numbers("Mario"), numbers("Luigi"), numbers("Toad"))
-    else {
+    let sides = game(&table, 2).unwrap_or_else(|| unreachable!("a game is played"));
+    let (Some(mario), Some(luigi), Some(toad)) = (
+        table.number_of("Mario"),
+        table.number_of("Luigi"),
+        table.number_of("Toad"),
+    ) else {
         unreachable!("all three are listed");
     };
     assert!(
-        game.seekers.contains(mario) && game.seekers.contains(toad),
-        "{game:?}"
+        sides.seekers.contains(mario) && sides.seekers.contains(toad),
+        "{sides:?}"
     );
-    assert!(game.hiders.contains(luigi), "{game:?}");
+    assert!(sides.hiders.contains(luigi), "{sides:?}");
     assert_eq!(table.worn(mario.get()), Some(seekers_outfit()));
     // Mario, the host, plays from port 10 now.
     table.say(10, "/endgame");
@@ -519,7 +396,7 @@ fn a_game_ends_when_its_last_hider_or_last_seeker_leaves_for_good() {
     table.say(0, "/hide Mario 10s");
     table.leave(2, false);
     table.settle();
-    assert!(table.game(0).is_some(), "Luigi still hides");
+    assert!(game(&table, 0).is_some(), "Luigi still hides");
     table.leave(1, false);
     table.settle();
     let said = table.heard(0);
@@ -531,7 +408,7 @@ fn a_game_ends_when_its_last_hider_or_last_seeker_leaves_for_good() {
         contains(&said, "Nobody is left hiding: the game is over."),
         "{said:?}"
     );
-    assert_eq!(table.game(0), None);
+    assert_eq!(game(&table, 0), None);
 
     let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
     table.say(0, "/hide Luigi 10s");
@@ -551,7 +428,7 @@ fn a_game_ends_when_its_last_hider_or_last_seeker_leaves_for_good() {
 #[test]
 fn time_up_names_those_who_lasted_and_not_one_away_too_long() {
     let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
-    table.start_and_seek("/hide Mario 10s 1m", Duration::from_secs(10));
+    start_and_seek(&mut table, "/hide Mario 10s 1m", Duration::from_secs(10));
     table.put(2, None);
     table.pass(AWAY_ALLOWED + Duration::from_secs(2));
     table.put(2, Some(apart(2)));
@@ -590,37 +467,46 @@ fn a_seeker_is_sent_a_hiders_place_only_in_their_own_area_while_seeking() {
     }
     table.say(0, "/hide Mario 10s");
     let nowhere = [0; PLAYER_STATE_SIZE];
+    // What a player is sent of another, as their bridge wrote it: but for the vitals, which
+    // the table's bridges fill in.
+    let without_vitals = |mut state: PlayerState| {
+        for byte in state
+            .get_mut(b3313_protocol::Vitals::HEALTH_AT..)
+            .into_iter()
+            .flatten()
+        {
+            *byte = 0;
+        }
+        state
+    };
+    let is = |states: &[PlayerState], wanted: PlayerState| {
+        states.iter().all(|&state| without_vitals(state) == wanted)
+    };
     // A second's ticks, so that each far update has come.
     let second = |table: &mut Table| {
         table.states.clear();
         for _ in 0..30 {
-            table.step(TICK_INTERVAL);
+            table.step(crate::TICK_INTERVAL);
         }
     };
     second(&mut table);
     let of_luigi = table.states_of(0, 1);
-    assert!(!of_luigi.is_empty() && of_luigi.iter().all(|state| *state == nowhere));
+    assert!(!of_luigi.is_empty() && is(&of_luigi, nowhere));
     assert!(
         of_luigi.len() <= 2,
         "as seldom as one elsewhere: {}",
         of_luigi.len()
     );
-    assert!(table.states_of(0, 2).iter().all(|state| *state == nowhere));
-    assert!(
-        table.states_of(1, 0).iter().all(|state| *state == mario),
-        "hiders see seekers"
-    );
-    assert!(
-        table.states_of(2, 1).iter().all(|state| *state == luigi),
-        "and each other"
-    );
+    assert!(is(&table.states_of(0, 2), nowhere));
+    assert!(is(&table.states_of(1, 0), mario), "hiders see seekers");
+    assert!(is(&table.states_of(2, 1), luigi), "and each other");
 
     table.pass(Duration::from_secs(10));
     second(&mut table);
     let of_luigi = table.states_of(0, 1);
-    assert!(of_luigi.len() >= 25 && of_luigi.iter().all(|state| *state == luigi));
+    assert!(of_luigi.len() >= 25 && is(&of_luigi, luigi));
     let of_peach = table.states_of(0, 2);
-    assert!(!of_peach.is_empty() && of_peach.iter().all(|state| *state == nowhere));
+    assert!(!of_peach.is_empty() && is(&of_peach, nowhere));
 }
 
 #[test]
@@ -644,23 +530,14 @@ fn a_hider_may_not_ping_and_no_hit_lands_across_sides_while_the_hiders_hide() {
     table.say(0, "/ping");
     assert!(contains(&table.heard(1), "Mario pinged where they are."));
 
-    let punch = |table: &mut Table, hit: u16| {
-        let hits = Packet::Hits(vec![Hit {
-            target: id(0),
-            kind: HitKind::Punch,
-            id: hit,
-        }]);
-        table.session.receive(client(1), hits, table.now);
-        table.settle();
-    };
-    punch(&mut table, 1);
+    table.hit(1, 0);
     let refused = HitRejection::Game;
     let is_refused =
         |event: &Event| matches!(event, Event::HitRejected { reason, .. } if *reason == refused);
     assert!(table.events.iter().any(is_refused), "{:?}", table.events);
     table.pass(Duration::from_secs(10));
     table.events.clear();
-    punch(&mut table, 2);
+    table.hit(1, 0);
     assert!(
         table
             .events
@@ -721,11 +598,7 @@ fn the_servers_owner_starts_and_ends_a_game_as_the_host_does() {
     let again = table.session.start_hide_and_seek(&start, None, table.now);
     assert!(again.is_err_and(|why| why.contains("A game is being played")));
     table.settle();
-    assert!(
-        table
-            .game(0)
-            .is_some_and(|game| game.seekers.contains(id(1)))
-    );
+    assert!(game(&table, 0).is_some_and(|game| game.seekers.contains(id(1))));
     let started = Event::Game("The server's owner started hide-and-seek.".to_owned());
     assert!(table.events.contains(&started), "{:?}", table.events);
     assert_eq!(table.session.end_game(None, table.now), Ok(()));

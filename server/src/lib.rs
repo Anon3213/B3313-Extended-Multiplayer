@@ -16,6 +16,7 @@ mod event;
 mod gate;
 pub mod health;
 pub mod hide_and_seek;
+pub mod hunt;
 pub mod key_file;
 mod kind;
 mod limits;
@@ -33,6 +34,7 @@ mod session;
 mod sessions;
 pub mod stars;
 mod upnp;
+pub mod where_am_i;
 
 pub use config::Config;
 pub use console::{Command, Order};

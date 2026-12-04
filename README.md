@@ -127,7 +127,7 @@ page also covers passwords, your server's key, and running a server without the 
   in the chat which level and area you are in.
 - **See how the others are doing:** each other player's name ends with the wedges left of
   their power meter, as "Luigi 6/8", eight being full; a long name is cut short to make room.
-  Type `/health` to hide or show it. A player on a version before this one is named alone.
+  Type `/health` to hide or show it.
 - **Change Mario's colors:** pick a swatch on the **Play** page, or type `/color` in the chat
   to list the colors and `/color green` to wear one.
 - **Chat:** press **T** in the game, type a line, and press **Enter** to send it. Press **/**
@@ -257,8 +257,10 @@ Type these in the chat, in the game or on the **Play** page:
 | `/host <player>` | Host | Hands the host role to another player |
 | `/forbid warps`, `/allow warps` | Host | Turns off, or allows again, `/warp`, `/goto`, `/follow` and a bot's warps, for everyone in the session |
 | `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
-| `/hide [player] [30s] [5m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, or one chosen at random; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 5 unless given) |
-| `/race [10m] [new]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected |
+| `/hide [player] [30s] [3m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, with as many more chosen at random as the number of players asks; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 3 unless given) |
+| `/race [10m] [new] [many]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected; with `many`, to one star after another, the most stars winning |
+| `/hunt [players] [2 runners] [3 stars] [1 life] [20m]` | Host | Starts a [hunt](#a-hunt): the players named, with commas between, and as many more as asked run and collect the stars asked for, with the lives given to spare, while everyone else hunts them for the minutes given (5 to 60, 20 unless given) |
+| `/whereami [3 rounds] [15s] [4m]` | Host | Starts ["Where am I?"](#where-am-i), from where the host stands: the rounds given (1 to 10, 3 unless given), each showing a place for the seconds given (5 to 60, 15 unless given) and leaving the minutes given to find it (1 to 15, 4 unless given) |
 | `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
@@ -278,8 +280,9 @@ These six are carried out by your own game, and only change your own game:
 
 Level and area numbers are the ones the player list shows, as "9-2". A number that is no level
 to play in, as 1, the title screen, or one that stops the game, is refused. Any player can use these in their own game, unless
-the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops. `/stop`, `/map`,
-`/health` and `/track` always work.
+the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops, but for a
+hunter's `/goto` to a runner in a [hunt](#a-hunt), and the trips of ["Where am I?"](#where-am-i).
+`/stop`, `/map`, `/health` and `/track` always work.
 
 The server owner chooses whether a session allows warps and bots from the start (the settings
 `allow_warps` and `allow_bots`, on the panel's **Settings** page), and the host can change it
@@ -291,13 +294,18 @@ and are no lock.
 ### Hide-and-seek
 
 The host starts a game with `/hide` (the server owner with `hide` at the server's console),
-which needs two players with a Mario in a level. One player seeks and everyone else hides:
+which needs two players with a Mario in a level. A few players seek and everyone else hides:
+one seeker, two when more than four players have a Mario in a level, three when more than
+ten. A player the host names is one of them; the rest are chosen at random.
 
 - **Hiding.** For the hiding time each seeker's Mario is held still, and the seekers are told
   how long is left. Seekers see nothing of the hiders meanwhile.
 - **Seeking.** A seeker finds a hider by touching them: their Marios side by side, or one just
-  over the other. No punch is needed, and the server decides it from where it has the two, so
-  nobody can claim a find. A hider found seeks from then on, and the chat tells everyone.
+  over the other. The server decides it from where it has the two, so nobody can claim a find.
+  A seeker's punch or kick that lands on a hider finds them too. A hider found seeks from then
+  on, and the chat tells everyone.
+- **Dying.** A hider who dies seeks from then on, but their first death in a game is forgiven,
+  and they are told so.
 - **The end.** The seekers win when nobody is left hiding; when time is up, those still hiding
   win. The chat says who was found by whom, in order, and who lasted. A hider with no Mario in a
   level, at a menu or with their connection lost, for more than 30 seconds in all while the
@@ -349,11 +357,70 @@ where the star was. Anyone who joins meanwhile races too, and is told the hints 
   server has their Mario in that star's area, beside where it is: so nobody wins by saying so
   from elsewhere, and a player at a menu or out of a level cannot win until they are back in
   one.
+- **One star after another.** `/race many` draws a new star each time one is collected, never
+  one already won in that race, and counts each player's stars. When time is up, or no star
+  the server knows is left, the most stars wins, and players tied for the most share the win.
+  Each star is hinted at from when it was drawn: its level at once, its area two minutes
+  later, and how near the racers are every two minutes after that.
 - Warps are off for everyone while it runs, as `/warp` or `/goto` would decide it, and are as
   the host last chose them once it ends. `/track` and `/ping` work as ever.
 
 A program changed to say its player took the star could win from beside the star without
 taking it; it would still have to find the star from the hints and get there.
+
+### A hunt
+
+The host starts a hunt with `/hunt` (the server owner with `hunt` at the server's console),
+which needs two players with a Mario in a level. A few players run, and collect stars
+together, while everyone else hunts them: one runner among up to four players in a level, a
+quarter of them among more, unless the host says `2 runners`. Players the host names run, with
+commas between their names, as `/hunt Luigi, Peach`; the rest are chosen at random. Someone in
+a level always hunts.
+
+- **The head start.** For ten seconds each hunter's Mario is held still.
+- **Lives.** Each death of a runner's, and each punch or kick of a hunter's that lands on one,
+  costs the runner a life; for three seconds after, nothing costs another. A runner who loses a
+  life with none left is caught, and hunts from then on. Runners have one life to spare unless
+  the host says, as `0 lives` or `3 lives`.
+- **Stars.** The runners win once they have collected, between them, as many stars as the host
+  asked for (3 unless said, as `5 stars`): any star, had before or not, each counted once. As
+  in a race, a star counts only if the server has the runner's Mario beside it.
+- **The end.** The hunters win when every runner is caught, or when time is up (20 minutes
+  unless said, 5 to 60, as `30m`). The chat says who collected which stars and who was caught
+  by whom.
+
+While a hunt runs, hunters wear orange and nobody else may, warps are off for everyone, and no
+punch lands between two hunters or two runners, nor any during the head start. A hunter may
+still `/goto` a runner, and is held still for five seconds on arriving, so the runner sees them
+come. A player who joins hunts.
+
+Nothing is hidden in a hunt. A program changed not to hold its hunter still gains those
+seconds; one changed to claim stars still needs its Mario where the server knows each star is,
+though a star the server never saw, such as one a box gives, it could claim from anywhere its
+Mario stands.
+
+### Where am I?
+
+The host starts it with `/whereami` while standing in a level (the server owner with `whereami`
+at the server's console, from where the first player listed stands). Each round goes:
+
+- **Look.** Everyone's game takes them to a place: a level and area some player has stood in
+  this session, or where a star is known, that nobody stands in now. They have 15 seconds to
+  look around (`20s` for 20).
+- **Back.** Everyone's game takes them back to where the game began.
+- **Seek.** Everyone finds their way to the place, with warps off. The first there scores 3
+  points, the second 2 and the third 1; coming back to it counts only after leaving it. At half
+  time the chat says the level. The round ends when everyone is there, or after 4 minutes
+  (`6m` for 6), and says where the place was.
+
+After the last round (3 unless the host says, as `5 rounds`), the most points wins, and `/endgame`
+ends it early with the points as they stand. A player who joins plays at once. The start and the
+place are a level and area, not a spot in it. If a player's game cannot warp to the place, as
+to an area of a level that stops the game, the chat tells them so and they stay where they are.
+
+Nothing is hidden: a program changed to read where the place is, which the server tells every
+game for its trip, could go straight there, or stay where it was taken; staying scores nothing,
+as only an arrival counts.
 
 ## Bots
 

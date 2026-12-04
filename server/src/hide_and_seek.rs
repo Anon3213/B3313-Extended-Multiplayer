@@ -1,9 +1,14 @@
 //! Hide-and-seek, a game a session plays (`crate::mode`), as the host starts it with `/hide`:
-//! one player seeks and everyone else hides. For the hiding time each seeker's own bridge
+//! a few players seek and everyone else hides. For the hiding time each seeker's own bridge
 //! holds their controller still, and then they seek. A seeker finds a hider by touching them,
 //! which the server judges from the two players' own latest states it holds, never from a
-//! claim, and the hider found seeks from then on. The game ends when nobody is left hiding, or
-//! when its time is up, when those still hiding win.
+//! claim, or by a hit that lands on them, which the server took as it takes every hit; the
+//! hider found seeks from then on. A hider who dies seeks too, but for their first death in a
+//! game, which is forgiven. The game ends when nobody is left hiding, or when its time is up,
+//! when those still hiding win.
+//!
+//! How many seek first goes by how many players have a Mario in a level, as the games this
+//! one follows have it: one, two among more than four, three among more than ten.
 //!
 //! While it runs every seeker wears `seekers_outfit` and nobody else may (a hider whose own it
 //! is wears another), warps are held off for everyone, a hider may not `/ping`, and no hit lands
@@ -22,12 +27,13 @@
 //! all (a snapshot's `present`), the area of its own level where someone collected a coin
 //! (`CoinsCollected` names no collector), and what everyone's progress gained.
 
-use crate::mode::{Game, Going, Present, Said, clock, packed, seconds_up};
+use crate::mode::{
+    Entrants, Game, Going, Present, Said, choose, clock, listed, packed, seconds_up,
+};
 use crate::people::Target;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
-    HideAndSeek as Told, MAX_PHASE_SECONDS, Mode, Outfit, Phase, PlayerId, PlayerSet, Rule, Rules,
-    Whereabouts,
+    HideAndSeek as Told, MAX_PHASE_SECONDS, Mode, Outfit, Phase, PlayerId, Rule, Rules, Whereabouts,
 };
 use std::time::{Duration, Instant};
 
@@ -36,9 +42,13 @@ use std::time::{Duration, Instant};
 /// that the seekers are not left holding still for long.
 pub const DEFAULT_HIDING: Duration = Duration::from_secs(30);
 const HIDING_TIMES: (Duration, Duration) = (Duration::from_secs(10), Duration::from_secs(120));
-/// How long the seekers seek unless the host says, and the least and most a host may give.
-pub const DEFAULT_SEEKING: Duration = Duration::from_mins(5);
+/// How long the seekers seek unless the host says, as the games this one follows have it, and
+/// the least and most a host may give.
+pub const DEFAULT_SEEKING: Duration = Duration::from_mins(3);
 const SEEKING_TIMES: (Duration, Duration) = (Duration::from_mins(1), Duration::from_mins(30));
+/// How many seek first, by how many players have a Mario in a level: one, and one more past
+/// each of these counts.
+const MORE_SEEKERS_PAST: [usize; 2] = [4, 10];
 
 /// How near a seeker's Mario must come to a hider's, side to side, for the hider to be found.
 /// Two Marios touch at 74 units, their two cylinders of radius 37 side by side (Mario's hitbox,
@@ -57,19 +67,54 @@ pub const TAG_HEIGHT: f32 = 160.0;
 /// count as having lasted when time is up: a lost connection is joined again within a few
 /// seconds and a game reset is back about as soon, and thirty seconds allows two of either.
 /// More would let a hider out of every seeker's reach, at a menu or with the network cut, for
-/// a tenth of a five-minute game; they still hide, and may still be found once back.
+/// a sixth of a three-minute game; they still hide, and may still be found once back.
 pub const AWAY_ALLOWED: Duration = Duration::from_secs(30);
 /// The seconds before seeking begins at which the seekers are told how long is left.
 const COUNTDOWN: [u64; 3] = [20, 10, 5];
-/// The most tokens kept for one player: each joining again adds one, and their bridge shows the
-/// newest.
-const TOKENS_KEPT: usize = 4;
 
 /// What the seekers wear while a game runs: orange, the color hunters wear to be seen, which
 /// no other outfit is near but red, Mario's own, which has blue overalls where orange has teal.
 #[must_use]
 pub fn seekers_outfit() -> Outfit {
     Outfit::named("orange").unwrap_or_else(|| unreachable!("orange is one of the outfits"))
+}
+
+/// What a player is to wear over `own` while a game marks out one side by `seekers_outfit`:
+/// that, if they are `marked`; another if their own is it, one nobody of `others` wears where
+/// there is one; and else their own.
+pub(crate) fn dress_marked(marked: bool, own: Outfit, others: &[Outfit]) -> Option<Outfit> {
+    let orange = seekers_outfit();
+    if marked {
+        return Some(orange);
+    }
+    if own != orange {
+        return None;
+    }
+    let mut free = Outfit::all().filter(|outfit| *outfit != orange);
+    let unworn = Outfit::all().find(|o| *o != orange && !others.contains(o));
+    unworn.or_else(|| free.next())
+}
+
+/// Whether a player may choose `outfit` as their own while a game marks out one side by
+/// `seekers_outfit`, as `Game::may_choose` says: not it, unless they are `marked`, who are told
+/// they wear their choice once the game ends. `side` names the marked side in the chat's words,
+/// as "Seekers".
+pub(crate) fn may_choose_marked(
+    marked: Option<bool>,
+    outfit: Outfit,
+    side: &str,
+) -> Result<Option<String>, String> {
+    match marked {
+        Some(false) if outfit == seekers_outfit() => Err(format!(
+            "{side} wear orange while the game runs: choose another color."
+        )),
+        Some(true) => Ok(Some(format!(
+            "You wear {} once the game ends: {} wear orange until then.",
+            outfit.name(),
+            side.to_ascii_lowercase()
+        ))),
+        _ => Ok(None),
+    }
 }
 
 /// A `/hide`: who seeks first, if the host named one, and how long each part lasts.
@@ -82,7 +127,7 @@ pub struct Start {
 
 impl Start {
     /// Reads what follows `/hide`: a player, by name or number, and the hiding time and the
-    /// seeking time as a number of seconds and of minutes, `30s` and `5m`, in any order.
+    /// seeking time as a number of seconds and of minutes, `30s` and `3m`, in any order.
     ///
     /// # Errors
     /// Fails, with a line for whoever typed it, on a time out of its range or given twice.
@@ -117,7 +162,7 @@ impl Start {
         }
         if !(SEEKING_TIMES.0..=SEEKING_TIMES.1).contains(&seeking) {
             return Err(format!(
-                "The game is {} to {} minutes long, as 5m.",
+                "The game is {} to {} minutes long, as 3m.",
                 SEEKING_TIMES.0.as_secs() / 60,
                 SEEKING_TIMES.1.as_secs() / 60
             ));
@@ -150,25 +195,31 @@ enum Side {
     Seeker,
 }
 
-/// Someone playing: the session's numbers change as players join again, so a player is known
-/// by the tokens their bridges were given.
+/// What the game keeps of each entrant.
 #[derive(Debug)]
-struct Entrant {
-    tokens: Vec<Token>,
-    /// Their number now, or none while they are out of the session and may come back.
-    player: Option<PlayerId>,
-    /// Their name as last listed.
-    name: String,
+struct Standing {
     side: Side,
     /// How long they have been with no Mario in a level while hiding and the seekers sought.
     unseen: Duration,
+    /// Whether a death of theirs while hiding was forgiven already: only the first is.
+    forgiven: bool,
 }
 
-/// A hider found: who, by whom, and how long after seeking began.
+impl Standing {
+    const fn new(side: Side) -> Self {
+        Self {
+            side,
+            unseen: Duration::ZERO,
+            forgiven: false,
+        }
+    }
+}
+
+/// A hider found: who, by whom or how, and how long after seeking began.
 #[derive(Debug)]
 struct Found {
     hider: String,
-    seeker: String,
+    by: String,
     after: Duration,
 }
 
@@ -184,7 +235,7 @@ enum Ending {
 /// A game of hide-and-seek under way.
 #[derive(Debug)]
 pub(crate) struct HideAndSeek {
-    entrants: Vec<Entrant>,
+    entrants: Entrants<Standing>,
     phase: Phase,
     seek_at: Instant,
     ends_at: Instant,
@@ -217,10 +268,18 @@ fn hiding_count(count: usize) -> String {
     }
 }
 
+/// How many seek first among `playing` with a Mario in a level.
+fn first_seekers(playing: usize) -> usize {
+    1 + MORE_SEEKERS_PAST
+        .iter()
+        .filter(|&&past| playing > past)
+        .count()
+}
+
 impl HideAndSeek {
-    /// A game begun at `now` as `start` asks, by the players on `roll`, with `seeker` seeking
-    /// first: or, with none named, one of those with a Mario in a level, chosen by `random`.
-    /// What everyone and each side is told goes into `said`.
+    /// A game begun at `now` as `start` asks, by the players on `roll`, with `seeker` among
+    /// those who seek first, and as many more as the head count asks chosen by `random` among
+    /// those with a Mario in a level. What everyone and each side is told goes into `said`.
     ///
     /// # Errors
     /// Fails, with a line for whoever asked, while fewer than two players have a Mario in a
@@ -242,31 +301,31 @@ impl HideAndSeek {
                 }
             ));
         }
-        let seeker = if let Some(named) = seeker {
-            let mut listed = roll.iter();
-            let found = listed.find(|present| present.player == named);
-            found.ok_or_else(|| "That player is not listed yet.".to_owned())?
-        } else {
-            let count = u64::try_from(playing.len()).unwrap_or(u64::MAX);
-            let index = usize::try_from(random % count).unwrap_or(0);
-            let chosen = playing.get(index).or(playing.first()).copied();
-            chosen.ok_or_else(|| "Nobody is in a level to seek.".to_owned())?
-        };
-        let entrants: Vec<Entrant> = roll
-            .iter()
-            .map(|present| Entrant {
-                tokens: vec![present.token],
-                player: Some(present.player),
-                name: present.name.clone(),
-                side: if present.player == seeker.player {
-                    Side::Seeker
-                } else {
-                    Side::Hider
-                },
-                unseen: Duration::ZERO,
-            })
+        let mut seekers: Vec<PlayerId> = Vec::new();
+        if let Some(named) = seeker {
+            if !roll.iter().any(|present| present.player == named) {
+                return Err("That player is not listed yet.".to_owned());
+            }
+            seekers.push(named);
+        }
+        let wanted = first_seekers(playing.len());
+        let others: Vec<&&Present> = (playing.iter())
+            .filter(|present| !seekers.contains(&present.player))
             .collect();
-        let hiders = entrants.len() - 1;
+        let more = wanted.saturating_sub(seekers.len());
+        for index in choose(random, others.len(), more) {
+            seekers.extend(others.get(index).map(|present| present.player));
+        }
+        let mut entrants = Entrants::default();
+        for present in roll {
+            let side = if seekers.contains(&present.player) {
+                Side::Seeker
+            } else {
+                Side::Hider
+            };
+            entrants.enter(present, Standing::new(side));
+        }
+        let hiders = entrants.count(|part| part.side == Side::Hider);
         let seek_at = now + start.hiding;
         let game = Self {
             entrants,
@@ -282,11 +341,16 @@ impl HideAndSeek {
             hider_left_last: false,
             version: 0,
         };
-        let (hide, seek) = (start.hiding.as_secs(), start.seeking.as_secs() / 60);
+        let names: Vec<String> = (game.entrants.iter())
+            .filter(|entrant| entrant.part.side == Side::Seeker)
+            .map(|entrant| entrant.name.clone())
+            .collect();
+        let seek = if names.len() == 1 { "seeks" } else { "seek" };
         said.all(format!(
-            "Hide-and-seek! {} seeks, in orange; everyone else hides.",
-            seeker.name
+            "Hide-and-seek! {} {seek}, in orange; everyone else hides.",
+            listed(&names)
         ));
+        let (hide, seek) = (start.hiding.as_secs(), start.seeking.as_secs() / 60);
         said.all(format!(
             "{hide} s to hide, then {seek} min to find {}.",
             match hiders {
@@ -294,40 +358,38 @@ impl HideAndSeek {
                 count => format!("all {count} hiders"),
             }
         ));
-        for entrant in &game.entrants {
+        for entrant in game.entrants.iter() {
             let Some(player) = entrant.player else {
                 continue;
             };
-            match entrant.side {
+            match entrant.part.side {
                 Side::Seeker => said.one(
                     player,
-                    format!("You seek: your Mario is held still for {hide} s. Touch a hider to find them."),
+                    format!(
+                        "You seek: your Mario is held still for {hide} s. Touch or hit a hider \
+                         to find them."
+                    ),
                 ),
                 Side::Hider => said.one(
                     player,
-                    "Hide! A seeker sees no name or map mark of yours, only your Mario.",
+                    "Hide! Seekers see your Mario, never your name or map mark. Your first \
+                     death is forgiven.",
                 ),
             }
         }
         Ok(game)
     }
 
-    fn entrant(&self, player: PlayerId) -> Option<&Entrant> {
-        let mut entrants = self.entrants.iter();
-        entrants.find(|entrant| entrant.player == Some(player))
-    }
-
     fn side(&self, player: PlayerId) -> Option<Side> {
-        self.entrant(player).map(|entrant| entrant.side)
+        self.entrants.of(player).map(|entrant| entrant.part.side)
     }
 
     fn count(&self, side: Side) -> usize {
-        let on_side = self.entrants.iter().filter(|entrant| entrant.side == side);
-        on_side.count()
+        self.entrants.count(|part| part.side == side)
     }
 
     /// Follows the players on `roll`: their names, how long a hider has had no Mario in a
-    /// level, who is gone for good, and who joined, who seeks.
+    /// level, who died, who is gone for good, and who joined, who seeks.
     fn follow_roll(
         &mut self,
         roll: &[Present],
@@ -335,44 +397,32 @@ impl HideAndSeek {
         since: Duration,
         said: &mut Said,
     ) {
+        let died = self.entrants.follow(roll);
         let seeking = self.phase == Phase::Seeking;
-        for entrant in &mut self.entrants {
+        for entrant in self.entrants.iter_mut() {
             let present = entrant
                 .player
                 .and_then(|player| roll.iter().find(|present| present.player == player));
-            if let Some(present) = present {
-                entrant.name.clone_from(&present.name);
-            }
             let away = present.is_none_or(|present| present.whereabouts.is_none());
-            if away && seeking && entrant.side == Side::Hider {
-                entrant.unseen += since;
+            if away && seeking && entrant.part.side == Side::Hider {
+                entrant.part.unseen += since;
             }
         }
-        let is_gone = |entrant: &Entrant| {
-            entrant.player.is_none() && !entrant.tokens.iter().any(|&token| may_come_back(token))
-        };
-        for gone in self.entrants.iter().filter(|entrant| is_gone(entrant)) {
+        for (player, _) in died {
+            self.died(player, said);
+        }
+        let gone = self.entrants.drop_gone(may_come_back);
+        for gone in &gone {
             said.all(format!("{} is out of the game: they left.", gone.name));
-            if gone.side == Side::Hider {
+            if gone.part.side == Side::Hider {
                 self.hider_left_last = true;
             }
         }
-        let before = self.entrants.len();
-        self.entrants.retain(|entrant| !is_gone(entrant));
-        if self.entrants.len() != before {
+        if !gone.is_empty() {
             self.version += 1;
         }
-        for present in roll {
-            if self.entrant(present.player).is_some() {
-                continue;
-            }
-            self.entrants.push(Entrant {
-                tokens: vec![present.token],
-                player: Some(present.player),
-                name: present.name.clone(),
-                side: Side::Seeker,
-                unseen: Duration::ZERO,
-            });
+        for present in self.entrants.newcomers(roll) {
+            self.entrants.enter(present, Standing::new(Side::Seeker));
             self.version += 1;
             said.all(format!("{} joins the game as a seeker.", present.name));
             let hiding = hiding_count(self.count(Side::Hider));
@@ -381,6 +431,38 @@ impl HideAndSeek {
                 format!("Hide-and-seek is on: you seek, in orange. {hiding} still hiding."),
             );
         }
+    }
+
+    /// `player` died: a hider seeks from now on, unless it is their first death in the game,
+    /// which is forgiven.
+    fn died(&mut self, player: PlayerId, said: &mut Said) {
+        let Some(entrant) = self.entrants.of_mut(player) else {
+            return;
+        };
+        if entrant.part.side != Side::Hider {
+            return;
+        }
+        if !entrant.part.forgiven {
+            entrant.part.forgiven = true;
+            said.one(
+                player,
+                "Your first death is forgiven: die again and you seek.",
+            );
+            return;
+        }
+        entrant.part.side = Side::Seeker;
+        let name = entrant.name.clone();
+        self.version += 1;
+        self.hider_left_last = false;
+        let left = self.count(Side::Hider);
+        said.all(if left > 0 {
+            format!(
+                "{name} died and seeks now; {} still hiding.",
+                hiding_count(left)
+            )
+        } else {
+            format!("{name} died, the last hider.")
+        });
     }
 
     /// Tells the seekers how long is left of the hiding time, at each of `COUNTDOWN`, and
@@ -411,51 +493,63 @@ impl HideAndSeek {
             return;
         }
         self.countdown += 1;
-        for entrant in &self.entrants {
-            if let (Side::Seeker, Some(player)) = (entrant.side, entrant.player) {
+        for entrant in self.entrants.iter() {
+            if let (Side::Seeker, Some(player)) = (entrant.part.side, entrant.player) {
                 said.one(player, format!("Seeking begins in {left} s."));
             }
         }
     }
 
     /// Finds each hider a seeker touches, by the two players' latest states.
-    fn find_hiders(&mut self, roll: &[Present], now: Instant, said: &mut Said) {
+    fn find_touched(&mut self, roll: &[Present], now: Instant, said: &mut Said) {
         let place = |player: Option<PlayerId>| {
             let present = roll.iter().find(|present| Some(present.player) == player)?;
             present.whereabouts
         };
         // The seekers as the tick began: one found now seeks from the next.
         let seekers: Vec<(String, Whereabouts)> = (self.entrants.iter())
-            .filter(|entrant| entrant.side == Side::Seeker)
+            .filter(|entrant| entrant.part.side == Side::Seeker)
             .filter_map(|entrant| Some((entrant.name.clone(), place(entrant.player)?)))
             .collect();
-        let mut found = Vec::new();
-        for entrant in &mut self.entrants {
-            let Some(hider) = place(entrant.player).filter(|_| entrant.side == Side::Hider) else {
-                continue;
-            };
-            if let Some((seeker, _)) = seekers.iter().find(|(_, at)| touching(at, &hider)) {
-                entrant.side = Side::Seeker;
-                found.push(Found {
-                    hider: entrant.name.clone(),
-                    seeker: seeker.clone(),
-                    after: now.saturating_duration_since(self.seek_at),
-                });
-            }
+        let touched: Vec<(PlayerId, String)> = (self.entrants.iter())
+            .filter(|entrant| entrant.part.side == Side::Hider)
+            .filter_map(|entrant| {
+                let player = entrant.player?;
+                let hider = place(Some(player))?;
+                let (seeker, _) = seekers.iter().find(|(_, at)| touching(at, &hider))?;
+                Some((player, seeker.clone()))
+            })
+            .collect();
+        for (hider, seeker) in touched {
+            self.find(hider, &seeker, now, said);
         }
-        for one in found {
-            self.version += 1;
-            self.hider_left_last = false;
-            let left = self.count(Side::Hider);
-            let found = format!("{} found {}!", one.seeker, one.hider);
-            said.all(if left > 0 {
-                let still = hiding_count(left);
-                format!("{found} {} seeks now; {still} still hiding.", one.hider)
-            } else {
-                found
-            });
-            self.found.push(one);
+    }
+
+    /// The hider `player` is found by the seeker called `seeker`, and seeks from now on.
+    fn find(&mut self, player: PlayerId, seeker: &str, now: Instant, said: &mut Said) {
+        let Some(entrant) = self.entrants.of_mut(player) else {
+            return;
+        };
+        if entrant.part.side != Side::Hider {
+            return;
         }
+        entrant.part.side = Side::Seeker;
+        let hider = entrant.name.clone();
+        self.version += 1;
+        self.hider_left_last = false;
+        let left = self.count(Side::Hider);
+        let found = format!("{seeker} found {hider}!");
+        said.all(if left > 0 {
+            let still = hiding_count(left);
+            format!("{found} {hider} seeks now; {still} still hiding.")
+        } else {
+            found
+        });
+        self.found.push(Found {
+            hider,
+            by: seeker.to_owned(),
+            after: now.saturating_duration_since(self.seek_at),
+        });
     }
 
     /// Why the game is over at `now`, if it is.
@@ -484,18 +578,20 @@ impl HideAndSeek {
             Ending::Stopped(by) => format!("{by} ended the game."),
         };
         said.all(headline);
-        let hiders = self
-            .entrants
-            .iter()
-            .filter(|entrant| entrant.side == Side::Hider);
-        let (lasted, away): (Vec<&Entrant>, Vec<&Entrant>) =
-            hiders.partition(|entrant| entrant.unseen <= AWAY_ALLOWED);
-        let names = |entrants: &[&Entrant]| -> Vec<String> {
-            entrants
-                .iter()
-                .map(|entrant| entrant.name.clone())
-                .collect()
-        };
+        let (mut lasted, mut away) = (Vec::new(), Vec::new());
+        for entrant in self.entrants.iter() {
+            match entrant.part {
+                Standing {
+                    side: Side::Hider,
+                    unseen,
+                    ..
+                } if unseen <= AWAY_ALLOWED => lasted.push(entrant.name.clone()),
+                Standing {
+                    side: Side::Hider, ..
+                } => away.push(entrant.name.clone()),
+                Standing { .. } => {}
+            }
+        }
         let stopped = matches!(ending, Ending::Stopped(_));
         if !lasted.is_empty() {
             let lead = if stopped {
@@ -503,17 +599,17 @@ impl HideAndSeek {
             } else {
                 "Lasted, and win:"
             };
-            said.everyone.extend(packed(lead, &names(&lasted)));
+            said.everyone.extend(packed(lead, &lasted));
         } else if matches!(ending, Ending::TimeUp | Ending::NoSeekers) {
             said.all("Nobody lasted.");
         }
         if !away.is_empty() {
             said.everyone
-                .extend(packed("Away too long to count:", &names(&away)));
+                .extend(packed("Away too long to count:", &away));
         }
         if !self.found.is_empty() {
             let found: Vec<String> = (self.found.iter())
-                .map(|one| format!("{} by {} at {}", one.hider, one.seeker, clock(one.after)))
+                .map(|one| format!("{} by {} at {}", one.hider, one.by, clock(one.after)))
                 .collect();
             said.everyone.extend(packed("Found:", &found));
         }
@@ -534,33 +630,19 @@ impl Game for HideAndSeek {
         self.follow_roll(roll, may_come_back, since, said);
         match self.phase {
             Phase::Hiding => self.count_down(now, said),
-            Phase::Seeking => self.find_hiders(roll, now, said),
+            Phase::Seeking => self.find_touched(roll, now, said),
         }
-        match self.ending(now) {
-            Some(ending) => {
-                self.finish(&ending, said);
-                Going::Over
-            }
-            None => Going::On,
-        }
+        self.going(now, said)
     }
 
     fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) {
-        let mut entrants = self.entrants.iter_mut();
-        if let Some(entrant) = entrants.find(|entrant| entrant.tokens.contains(&shown)) {
-            entrant.player = Some(player);
-            if entrant.tokens.len() >= TOKENS_KEPT {
-                entrant.tokens.remove(0);
-            }
-            entrant.tokens.push(given);
+        if self.entrants.came_back(player, shown, given) {
             self.version += 1;
         }
     }
 
     fn lost(&mut self, player: PlayerId) {
-        let mut entrants = self.entrants.iter_mut();
-        if let Some(entrant) = entrants.find(|entrant| entrant.player == Some(player)) {
-            entrant.player = None;
+        if self.entrants.lost(player) {
             self.version += 1;
         }
     }
@@ -575,18 +657,12 @@ impl Game for HideAndSeek {
             Phase::Seeking => self.ends_at,
         }
         .saturating_duration_since(now);
-        let on = |side: Side| -> PlayerSet {
-            (self.entrants.iter())
-                .filter(|entrant| entrant.side == side)
-                .filter_map(|entrant| entrant.player)
-                .collect()
-        };
         let seconds = u16::try_from(seconds_up(left)).unwrap_or(MAX_PHASE_SECONDS);
         Mode::HideAndSeek(Told {
             phase: self.phase,
             seconds_left: seconds.min(MAX_PHASE_SECONDS),
-            seekers: on(Side::Seeker),
-            hiders: on(Side::Hider),
+            seekers: self.entrants.players(|part| part.side == Side::Seeker),
+            hiders: self.entrants.players(|part| part.side == Side::Hider),
         })
     }
 
@@ -607,16 +683,7 @@ impl Game for HideAndSeek {
     }
 
     fn dress(&self, player: PlayerId, own: Outfit, others: &[Outfit]) -> Option<Outfit> {
-        let orange = seekers_outfit();
-        match self.side(player)? {
-            Side::Seeker => Some(orange),
-            Side::Hider if own == orange => {
-                let mut free = Outfit::all().filter(|outfit| *outfit != orange);
-                let unworn = Outfit::all().find(|o| *o != orange && !others.contains(o));
-                unworn.or_else(|| free.next())
-            }
-            Side::Hider => None,
-        }
+        dress_marked(self.side(player)? == Side::Seeker, own, others)
     }
 
     fn may_ping(&self, player: PlayerId) -> Result<(), String> {
@@ -629,17 +696,8 @@ impl Game for HideAndSeek {
     }
 
     fn may_choose(&self, player: PlayerId, outfit: Outfit) -> Result<Option<String>, String> {
-        let orange = seekers_outfit();
-        match self.side(player) {
-            Some(Side::Hider) if outfit == orange => {
-                Err("Seekers wear orange while the game runs: choose another color.".to_owned())
-            }
-            Some(Side::Seeker) => Ok(Some(format!(
-                "You wear {} once the game ends: seekers wear orange until then.",
-                outfit.name()
-            ))),
-            _ => Ok(None),
-        }
+        let seeks = self.side(player).map(|side| side == Side::Seeker);
+        may_choose_marked(seeks, outfit, "Seekers")
     }
 
     fn allows_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
@@ -649,6 +707,35 @@ impl Game for HideAndSeek {
             (Some(Side::Hider), Some(Side::Seeker)) | (Some(Side::Seeker), Some(Side::Hider))
         );
         !(self.phase == Phase::Hiding && across)
+    }
+
+    /// A seeker's hit that lands on a hider while seeking finds them, as a touch does.
+    fn hit_landed(
+        &mut self,
+        attacker: PlayerId,
+        target: PlayerId,
+        now: Instant,
+        said: &mut Said,
+    ) -> Going {
+        let sides = (self.side(attacker), self.side(target));
+        if self.phase == Phase::Seeking && sides == (Some(Side::Seeker), Some(Side::Hider)) {
+            let seeker = (self.entrants.of(attacker)).map_or_else(String::new, |e| e.name.clone());
+            self.find(target, &seeker, now, said);
+        }
+        self.going(now, said)
+    }
+}
+
+impl HideAndSeek {
+    /// Whether the game goes on at `now`; if not, it says how it ended.
+    fn going(&self, now: Instant, said: &mut Said) -> Going {
+        match self.ending(now) {
+            Some(ending) => {
+                self.finish(&ending, said);
+                Going::Over
+            }
+            None => Going::On,
+        }
     }
 }
 

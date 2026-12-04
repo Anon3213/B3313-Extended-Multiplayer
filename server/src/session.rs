@@ -4,6 +4,7 @@
 use crate::coins::{CoinAllowance, CollectedCoins};
 use crate::commands;
 use crate::hide_and_seek::{HideAndSeek, Start};
+use crate::hunt::{self, Hunt};
 use crate::limits::LogLimit;
 use crate::mode::{Collected, Judged, Present as InGame, Said, SessionMode};
 use crate::movement::{Movement, Verdict};
@@ -13,6 +14,7 @@ use crate::progress::{Allowance, Outcome, SessionProgress};
 use crate::race::{self, Race};
 use crate::rules::{self, SessionRules, Told};
 use crate::stars::StarRecord;
+use crate::where_am_i::{self, Places, WhereAmI};
 use crate::{Command, Config, Event, HitRejection, Listed, Status, TickReport};
 
 use b3313_protocol::metrics::{LinkMeter, LinkReport, REPORT_INTERVAL};
@@ -21,7 +23,7 @@ use b3313_protocol::{
     Ack, Coin, Hit, Hurt, Inbox, Interaction, MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Message,
     Name, Outbox, Outfit, PING_SHOWN, PLAYER_STATE_SIZE, Packet, Ping, PlayerId, PlayerState,
     PlayerUpdate, Position, Progress, REJOIN_WINDOW, RejectReason, RemoveReason, Role, Rule, Rules,
-    SESSION_SIZE, Sighting, StarNews, Stream, Whereabouts, WorldInputs,
+    SESSION_SIZE, Sighting, StarNews, Stream, Vitals, Whereabouts, WorldInputs,
 };
 use std::hash::{BuildHasher as _, RandomState};
 use std::net::{IpAddr, SocketAddr};
@@ -229,6 +231,8 @@ pub struct Session {
     mode: SessionMode,
     /// The stars of its game the server knows of, which a race may be for.
     stars: StarRecord,
+    /// The places its players stood in, which "Where am I?" takes its rounds to.
+    places: Places,
 }
 
 impl Session {
@@ -341,6 +345,7 @@ impl Session {
                 name: self.people.name_of(id),
                 token: self.people.token_of(id)?,
                 whereabouts: player.latest.map(|(_, state)| Whereabouts::of(&state)),
+                vitals: player.latest.map(|(_, state)| Vitals::of(&state)),
             })
         });
         listed.collect()
@@ -395,8 +400,84 @@ impl Session {
         let game = Race::new(start, &pool, &self.roll(), (random, now), &mut said)?;
         self.mode.start(Box::new(game))?;
         let who = self.who(by);
+        let race = if start.series {
+            "a race to one star after another"
+        } else {
+            "a race to one star"
+        };
         self.events
-            .push(Event::Game(format!("{who} started a race to one star.")));
+            .push(Event::Game(format!("{who} started {race}.")));
+        self.say(said);
+        self.follow_mode();
+        Ok(())
+    }
+
+    /// Starts a hunt as `start` asks, by the host or, with no player `by`, the server's owner;
+    /// everyone is told, and every bridge sent the game.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, while a game is played, if a runner named is not
+    /// here, while fewer than two players have a Mario in a level, or if nobody would hunt.
+    pub fn start_hunt(
+        &mut self,
+        start: &hunt::Start,
+        by: Option<PlayerId>,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.mode.may_start()?;
+        let named = (start.runners.iter())
+            .map(|target| self.people.find(target))
+            .collect::<Result<Vec<_>, _>>()?;
+        let random = RandomState::new().hash_one(self.tick);
+        let mut said = Said::default();
+        let game = Hunt::new(start, &self.roll(), &named, (random, now), &mut said)?;
+        self.mode.start(Box::new(game))?;
+        let who = self.who(by);
+        self.events
+            .push(Event::Game(format!("{who} started a hunt.")));
+        self.say(said);
+        self.follow_mode();
+        Ok(())
+    }
+
+    /// Starts a game of "Where am I?" as `start` asks, by the host or, with no player `by`, the
+    /// server's owner, from where the host stands, or the first player listed in a level for
+    /// the server's owner; everyone is told, and every bridge sent the game.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, while a game is played, while whoever it would
+    /// start from is in no level, or if no place is known that nobody stands in.
+    pub fn start_where_am_i(
+        &mut self,
+        start: &where_am_i::Start,
+        by: Option<PlayerId>,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.mode.may_start()?;
+        let roll = self.roll();
+        let starter = match by {
+            Some(by) => roll.iter().find(|present| present.player == by),
+            None => roll.iter().find(|present| present.whereabouts.is_some()),
+        };
+        let home = (starter.and_then(|present| present.whereabouts))
+            .map(|at| (at.level, at.area))
+            .filter(|&(level, _)| level > 1)
+            .ok_or_else(|| {
+                "\"Where am I?\" starts where the host stands: in a level first.".to_owned()
+            })?;
+        let mut places: Vec<(i16, u8)> = self.places.iter().collect();
+        for place in self.stars.places() {
+            if place.0 > 1 && !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        let random = RandomState::new().hash_one(self.tick);
+        let mut said = Said::default();
+        let game = WhereAmI::new(start, &roll, (home, places), (random, now), &mut said)?;
+        self.mode.start(Box::new(game))?;
+        let who = self.who(by);
+        self.events
+            .push(Event::Game(format!("{who} started \"Where am I?\".")));
         self.say(said);
         self.follow_mode();
         Ok(())
@@ -422,10 +503,7 @@ impl Session {
             .filter(|_| player.is_running(now))
             .map(|(_, state)| Whereabouts::of(&state));
         let is_there = at.is_some_and(|at| {
-            let [x, y, z] = star.position.get();
-            let [at_x, at_y, at_z] = at.position;
-            let in_reach = (at_x - x).hypot(at_z - z) <= race::STAR_REACH
-                && (at_y - y).abs() <= race::STAR_HEIGHT;
+            let in_reach = race::is_within_reach(star.position.get(), &at);
             (at.level, at.area) == (star.level, star.area)
                 && (news.sighting == Sighting::Seen || in_reach)
         });
@@ -435,27 +513,45 @@ impl Session {
             }
             return;
         };
-        self.stars.take(news.sighting, star);
         if news.sighting == Sighting::Seen {
+            self.stars.take(news.sighting, star);
             return;
         }
         let collected = Collected {
+            player: id,
             name: self.people.name_of(id),
             star,
             at,
+            recorded: self.stars.known(star).map(|known| known.position),
         };
         let mut said = Said::default();
         let judged = self.mode.star_collected(&collected, now, &mut said);
-        if judged == Judged::Refused
-            && let Some(player) = self.players.get_mut(index).and_then(Option::as_mut)
-            && player.star_refusals.allow(now)
-        {
-            self.events.push(Event::StarRefused(id));
+        // A collection the game refused, as away from where the star is, is not where the
+        // record keeps it from then on.
+        if judged == Judged::Refused {
+            if let Some(player) = self.players.get_mut(index).and_then(Option::as_mut)
+                && player.star_refusals.allow(now)
+            {
+                self.events.push(Event::StarRefused(id));
+            }
+        } else {
+            self.stars.take(news.sighting, star);
         }
         self.say(said);
         if judged == Judged::Won {
             self.follow_mode();
         }
+    }
+
+    /// Tells the game being played of a hit that landed, and follows what came of it.
+    fn tell_game_of_hit(&mut self, attacker: PlayerId, target: PlayerId, now: Instant) {
+        if !self.mode.is_playing() {
+            return;
+        }
+        let mut said = Said::default();
+        self.mode.hit_landed(attacker, target, now, &mut said);
+        self.say(said);
+        self.follow_mode();
     }
 
     /// Ends the game being played, as the host or, with no player `by`, the server's owner
@@ -483,12 +579,14 @@ impl Session {
         }
     }
 
-    /// One tick of the game being played, if one is, and what it asks of the session after.
+    /// One tick of the game being played, if one is, and what it asks of the session after;
+    /// and where each player stands is noted, for a game of "Where am I?" later.
     fn mode_turn(&mut self, now: Instant) {
+        let roll = self.roll();
+        self.places.note(&roll);
         if !self.mode.is_playing() {
             return;
         }
-        let roll = self.roll();
         let mut said = Said::default();
         let people = &self.people;
         let may_come_back = |token| people.has_seat_for(token);
@@ -857,6 +955,7 @@ impl Session {
                 self.progress = SessionProgress::default();
                 self.collected = CollectedCoins::default();
                 self.stars = StarRecord::default();
+                self.places = Places::default();
             }
             self.kept_for_game = Some(game);
         }
@@ -1177,6 +1276,8 @@ impl Session {
             ChatCommand::Ping => self.ping(actor, now)?,
             ChatCommand::Hide(start) => self.start_hide_and_seek(start, Some(actor), now)?,
             ChatCommand::Race(start) => self.start_race(start, Some(actor), now)?,
+            ChatCommand::Hunt(start) => self.start_hunt(start, Some(actor), now)?,
+            ChatCommand::WhereAmI(start) => self.start_where_am_i(start, Some(actor), now)?,
             ChatCommand::EndGame => self.end_game(Some(actor), now)?,
         }
         Ok(())
@@ -1768,6 +1869,7 @@ impl Session {
             target: hit.target,
             kind: hit.kind,
         });
+        self.tell_game_of_hit(attacker_id, hit.target, now);
     }
 
     /// Checks a hit against what the server knows: both players present and playing, in the same

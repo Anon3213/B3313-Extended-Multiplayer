@@ -62,8 +62,13 @@ pub(crate) const HOST_HELP: &[&str] = &[
     "<player>: a name, or a number in /list.",
     "/hide [player]: start hide-and-seek,",
     "45s to hide, 8m to seek if given.",
-    "/race [15m] [new]: race to a star,",
-    "new for one nobody has collected.",
+    "/race [15m] [new] [many]: star race,",
+    "new: for one nobody has collected,",
+    "many: one star after another.",
+    "/hunt [players] [2 runners] [3 stars]",
+    "[1 life] [20m]: runners and hunters.",
+    "/whereami [3 rounds] [15s] [4m]: find",
+    "your way to a place you were shown.",
     "/endgame ends the game early.",
     "/end ends the session for everyone.",
 ];
@@ -109,6 +114,10 @@ pub enum ChatCommand {
     Hide(crate::hide_and_seek::Start),
     /// Start a race to one star.
     Race(crate::race::Start),
+    /// Start a hunt.
+    Hunt(crate::hunt::Start),
+    /// Start a game of "Where am I?".
+    WhereAmI(crate::where_am_i::Start),
     /// End the game being played.
     EndGame,
 }

@@ -6,13 +6,16 @@
 //! players lost and come back; it says what the chat is to say, and whether it is over. While
 //! it runs it may hold rules off (`holds_off`), dress players (`dress`), keep a player's place
 //! from another (`shows`), refuse a ping, a color or a hit, and judge a star a player
-//! collected (`star_collected`); each has a default that changes nothing, so a game asks only
-//! for what it needs. A mode more is a type that is a `Game`, a command that starts it
-//! (`crate::commands`), and a variant of the protocol's `Mode`.
+//! collected (`star_collected`) or a hit that landed (`hit_landed`); each has a default that
+//! changes nothing, so a game asks only for what it needs. A mode more is a type that is a
+//! `Game`, a command that starts it (`crate::commands`), and a variant of the protocol's `Mode`.
+//!
+//! Who plays a game is kept by `Entrants`, which follows each player through joining again
+//! under another number, and tells their deaths from their states' `Vitals`.
 
 use crate::rules::Told;
 use b3313_protocol::secure::Token;
-use b3313_protocol::{Mode, Outfit, Packet, PlayerId, Rules, Star, Whereabouts};
+use b3313_protocol::{Mode, Outfit, Packet, PlayerId, Rules, Star, Vitals, Whereabouts};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -27,6 +30,8 @@ pub(crate) struct Present {
     /// Where their Mario is, by the server's own latest state of them; none while their game
     /// has none to show, at a menu or stopped.
     pub whereabouts: Option<Whereabouts>,
+    /// Their health and deaths, by the same state; none with it.
+    pub vitals: Option<Vitals>,
 }
 
 /// What a game has the session say in the chat: to everyone, and to one player.
@@ -58,10 +63,14 @@ pub(crate) enum Going {
 /// server's own latest state of them, which came within a second, has them.
 #[derive(Debug)]
 pub(crate) struct Collected<'a> {
+    pub player: PlayerId,
     /// The player's name, as the chat says it.
     pub name: String,
     pub star: &'a Star,
     pub at: Whereabouts,
+    /// Where the session knew this star to be before this report, if it knew it: seen as an
+    /// area placed it, or as someone collected it before.
+    pub recorded: Option<[f32; 3]>,
 }
 
 /// What a game made of a star collected.
@@ -69,6 +78,8 @@ pub(crate) struct Collected<'a> {
 pub(crate) enum Judged {
     /// Nothing: it is no star the game is about.
     Nothing,
+    /// It counted toward the game, which goes on.
+    Counted,
     /// It won the game, which is over and said how.
     Won,
     /// It is the game's star, but the server did not have the player where it was: it did
@@ -147,6 +158,19 @@ pub(crate) trait Game: fmt::Debug {
     fn allows_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
         let _ = (attacker, target);
         true
+    }
+
+    /// A hit of `attacker`'s landed on `target`, the server having taken it as it takes every
+    /// hit (`allows_hit` among its checks): once for each hit, never for one refused.
+    fn hit_landed(
+        &mut self,
+        attacker: PlayerId,
+        target: PlayerId,
+        now: Instant,
+        said: &mut Said,
+    ) -> Going {
+        let _ = (attacker, target, now, said);
+        Going::On
     }
 
     /// A player collected a star, and what the game makes of it; what it says goes into
@@ -236,12 +260,21 @@ impl SessionMode {
         let Some(game) = self.game.as_mut() else {
             return;
         };
-        if game.tick(roll, may_come_back, now, said) == Going::Over {
+        let going = game.tick(roll, may_come_back, now, said);
+        self.follow(going);
+    }
+
+    /// Follows what the game being played did: gone if it is over, and sent anew if what its
+    /// players are told of it changed.
+    fn follow(&mut self, going: Going) {
+        if going == Going::Over {
             self.game = None;
             self.version += 1;
             return;
         }
-        if game.version() != self.game_version {
+        if let Some(game) = self.game.as_ref()
+            && game.version() != self.game_version
+        {
             self.game_version = game.version();
             self.version += 1;
         }
@@ -310,6 +343,22 @@ impl SessionMode {
         game.is_none_or(|game| game.allows_hit(attacker, target))
     }
 
+    /// Tells the game being played, if one is, of a hit that landed; it is gone if that ended
+    /// it.
+    pub(crate) fn hit_landed(
+        &mut self,
+        attacker: PlayerId,
+        target: PlayerId,
+        now: Instant,
+        said: &mut Said,
+    ) {
+        let Some(game) = self.game.as_mut() else {
+            return;
+        };
+        let going = game.hit_landed(attacker, target, now, said);
+        self.follow(going);
+    }
+
     /// Tells the game being played, if one is, of a star collected; it is gone once the star
     /// wins it.
     pub(crate) fn star_collected(
@@ -322,12 +371,183 @@ impl SessionMode {
             return Judged::Nothing;
         };
         let judged = game.star_collected(collected, now, said);
-        if judged == Judged::Won {
-            self.game = None;
-            self.version += 1;
-        }
+        self.follow(if judged == Judged::Won {
+            Going::Over
+        } else {
+            Going::On
+        });
         judged
     }
+}
+
+/// The most tokens kept for one entrant: each joining again adds one, and their bridge shows
+/// the newest.
+const TOKENS_KEPT: usize = 4;
+
+/// Someone playing a game: the session's numbers change as players join again, so a player is
+/// known by the tokens their bridges were given.
+#[derive(Debug)]
+pub(crate) struct Entrant<T> {
+    tokens: Vec<Token>,
+    /// Their number now, or none while they are out of the session and may come back.
+    pub player: Option<PlayerId>,
+    /// Their name as last listed.
+    pub name: String,
+    /// Their vitals as last seen, which their next tell their deaths by.
+    vitals: Option<Vitals>,
+    /// What the game keeps of them.
+    pub part: T,
+}
+
+/// Everyone playing a game, in the order they entered it.
+#[derive(Debug)]
+pub(crate) struct Entrants<T> {
+    list: Vec<Entrant<T>>,
+}
+
+impl<T> Default for Entrants<T> {
+    fn default() -> Self {
+        Self { list: Vec::new() }
+    }
+}
+
+impl<T> Entrants<T> {
+    /// Enters the player `present` with `part`.
+    pub(crate) fn enter(&mut self, present: &Present, part: T) {
+        self.list.push(Entrant {
+            tokens: vec![present.token],
+            player: Some(present.player),
+            name: present.name.clone(),
+            vitals: present.vitals,
+            part,
+        });
+    }
+
+    pub(crate) fn of(&self, player: PlayerId) -> Option<&Entrant<T>> {
+        self.list
+            .iter()
+            .find(|entrant| entrant.player == Some(player))
+    }
+
+    pub(crate) fn of_mut(&mut self, player: PlayerId) -> Option<&mut Entrant<T>> {
+        let mut entrants = self.list.iter_mut();
+        entrants.find(|entrant| entrant.player == Some(player))
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Entrant<T>> {
+        self.list.iter()
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Entrant<T>> {
+        self.list.iter_mut()
+    }
+
+    /// How many entrants' parts are as `is` asks.
+    pub(crate) fn count(&self, is: impl Fn(&T) -> bool) -> usize {
+        self.list.iter().filter(|entrant| is(&entrant.part)).count()
+    }
+
+    /// The players now in the session whose parts are as `is` asks.
+    pub(crate) fn players(&self, is: impl Fn(&T) -> bool) -> b3313_protocol::PlayerSet {
+        (self.list.iter())
+            .filter(|entrant| is(&entrant.part))
+            .filter_map(|entrant| entrant.player)
+            .collect()
+    }
+
+    /// The entrant whose bridge was given `shown` is back as `player`, given `given`: whether
+    /// there was one.
+    pub(crate) fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) -> bool {
+        let mut entrants = self.list.iter_mut();
+        let Some(entrant) = entrants.find(|entrant| entrant.tokens.contains(&shown)) else {
+            return false;
+        };
+        entrant.player = Some(player);
+        if entrant.tokens.len() >= TOKENS_KEPT {
+            entrant.tokens.remove(0);
+        }
+        entrant.tokens.push(given);
+        true
+    }
+
+    /// `player` is out of the session, for now or for good: whether they were an entrant.
+    pub(crate) fn lost(&mut self, player: PlayerId) -> bool {
+        let Some(entrant) = self.of_mut(player) else {
+            return false;
+        };
+        entrant.player = None;
+        true
+    }
+
+    /// Follows the players on `roll`: their names, and their deaths, which are returned with
+    /// how many each died since the last tick.
+    pub(crate) fn follow(&mut self, roll: &[Present]) -> Vec<(PlayerId, u8)> {
+        let mut died = Vec::new();
+        for entrant in &mut self.list {
+            let Some(player) = entrant.player else {
+                continue;
+            };
+            let Some(present) = roll.iter().find(|present| present.player == player) else {
+                continue;
+            };
+            entrant.name.clone_from(&present.name);
+            // A game away keeps its count, and tells its deaths once back.
+            let Some(vitals) = present.vitals else {
+                continue;
+            };
+            let deaths = entrant
+                .vitals
+                .replace(vitals)
+                .map_or(0, |before| vitals.deaths_since(before));
+            if deaths > 0 {
+                died.push((player, deaths));
+            }
+        }
+        died
+    }
+
+    /// Takes out, and returns, those out of the session who may not come back to it.
+    pub(crate) fn drop_gone(&mut self, may_come_back: &dyn Fn(Token) -> bool) -> Vec<Entrant<T>> {
+        let is_gone = |entrant: &Entrant<T>| {
+            entrant.player.is_none() && !entrant.tokens.iter().any(|&token| may_come_back(token))
+        };
+        let (gone, kept) = std::mem::take(&mut self.list)
+            .into_iter()
+            .partition(|entrant| is_gone(entrant));
+        self.list = kept;
+        gone
+    }
+
+    /// Those on `roll` who are not entrants yet.
+    pub(crate) fn newcomers<'r>(&self, roll: &'r [Present]) -> Vec<&'r Present> {
+        let known = |present: &&Present| self.of(present.player).is_some();
+        roll.iter().filter(|present| !known(present)).collect()
+    }
+}
+
+/// `count` of the numbers below `of`, all different, chosen by `random`, in the order chosen;
+/// all of them if there are no more.
+pub(crate) fn choose(random: u64, of: usize, count: usize) -> Vec<usize> {
+    let mut left: Vec<usize> = (0..of).collect();
+    let mut state = random;
+    let mut chosen = Vec::new();
+    while chosen.len() < count && !left.is_empty() {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let length = u64::try_from(left.len()).unwrap_or(u64::MAX);
+        let index = usize::try_from(mixed(state) % length).unwrap_or(0);
+        // Below the length, as the remainder of a division by it.
+        chosen.push(left.swap_remove(index));
+    }
+    chosen
+}
+
+/// The `SplitMix64` generator's mixing of one number into another: enough to spread one random number into
+/// several choices, with no crate for it.
+const fn mixed(state: u64) -> u64 {
+    let mut z = state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// A span of a game as the chat says it, as `1:05`.
@@ -366,9 +586,21 @@ pub(crate) fn packed(lead: &str, items: &[String]) -> Vec<String> {
     lines
 }
 
+/// Names as the chat lists a few: `Mario`, `Mario and Luigi`, `Mario, Luigi and Peach`.
+pub(crate) fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod table;
+
 #[cfg(test)]
 mod tests {
-    use super::packed;
+    use super::{choose, listed, packed};
     use b3313_protocol::MAX_MESSAGE_LENGTH;
 
     #[test]
@@ -388,5 +620,38 @@ mod tests {
             assert!(joined.contains(item.as_str()), "{item}");
         }
         assert!(joined.ends_with("Player number 15."));
+    }
+
+    #[test]
+    fn a_few_names_are_listed_with_and_before_the_last() {
+        let names = |list: &[&str]| -> Vec<String> { list.iter().map(|&n| n.to_owned()).collect() };
+        assert_eq!(listed(&names(&[])), "");
+        assert_eq!(listed(&names(&["Mario"])), "Mario");
+        assert_eq!(listed(&names(&["Mario", "Luigi"])), "Mario and Luigi");
+        assert_eq!(
+            listed(&names(&["Mario", "Luigi", "Peach"])),
+            "Mario, Luigi and Peach"
+        );
+    }
+
+    /// Each number is chosen at most once, never one out of range, and every number is chosen
+    /// sometime: different random numbers choose differently.
+    #[test]
+    fn choosing_takes_different_numbers_in_range_and_each_sometime() {
+        let mut seen = [false; 5];
+        for random in 0..64_u64 {
+            let chosen = choose(random.wrapping_mul(0x1234_5678_9ABC), 5, 3);
+            assert_eq!(chosen.len(), 3);
+            for &number in &chosen {
+                assert!(number < 5);
+                assert_eq!(chosen.iter().filter(|&&n| n == number).count(), 1);
+                if let Some(slot) = seen.get_mut(number) {
+                    *slot = true;
+                }
+            }
+        }
+        assert_eq!(seen, [true; 5]);
+        assert_eq!(choose(7, 2, 5).len(), 2, "no more than there are");
+        assert_eq!(choose(7, 0, 1), Vec::<usize>::new());
     }
 }

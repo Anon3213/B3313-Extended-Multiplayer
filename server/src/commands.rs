@@ -9,7 +9,7 @@
 use crate::console::Command;
 use crate::hide_and_seek::Start;
 use crate::people::{ChatCommand, Target};
-use crate::race;
+use crate::{hunt, race, where_am_i};
 use b3313_protocol::{PlayerId, Role, rules};
 
 /// Who may give a command in the chat.
@@ -119,7 +119,7 @@ const fn of_a_rule(
 /// Who starts and ends a game, as who changes the rules: the host.
 const GAME_MASTER: Rule = only(May::Host, "Only the host can start or end a game.");
 
-static WORDS: [Word; 17] = [
+static WORDS: [Word; 19] = [
     Word {
         names: &["help"],
         rule: ANYONE,
@@ -193,6 +193,22 @@ static WORDS: [Word; 17] = [
         form: Form::Game {
             chat: |words| race::Start::parse(words).map(ChatCommand::Race),
             console: |words| race::Start::parse(words).map(Command::Race),
+        },
+    },
+    Word {
+        names: &["hunt"],
+        rule: GAME_MASTER,
+        form: Form::Game {
+            chat: |words| hunt::Start::parse(words).map(ChatCommand::Hunt),
+            console: |words| hunt::Start::parse(words).map(Command::Hunt),
+        },
+    },
+    Word {
+        names: &["whereami"],
+        rule: GAME_MASTER,
+        form: Form::Game {
+            chat: |words| where_am_i::Start::parse(words).map(ChatCommand::WhereAmI),
+            console: |words| where_am_i::Start::parse(words).map(Command::WhereAmI),
         },
     },
     Word {
@@ -350,6 +366,9 @@ mod tests {
             "/allow warps",
             "/forbid bots",
             "/hide",
+            "/race",
+            "/hunt",
+            "/whereami",
             "/endgame",
         ] {
             assert!(!may(line, Role::Moderator), "{line}");
@@ -422,7 +441,7 @@ mod tests {
             seeking: Duration::from_secs(minutes * 60),
         };
         let chat = |line: &str| read(line).map(|(command, _)| command);
-        assert_eq!(chat("/hide"), Ok(ChatCommand::Hide(start(None, 30, 5))));
+        assert_eq!(chat("/hide"), Ok(ChatCommand::Hide(start(None, 30, 3))));
         let luigi = Some(Target::Name("Big Luigi".to_owned()));
         assert_eq!(
             chat("/HIDE 45S Big Luigi 8m"),
@@ -434,7 +453,7 @@ mod tests {
         );
         assert_eq!(
             Command::parse("hide 3 20s"),
-            Ok(Command::Hide(start(Some(Target::Number(3)), 20, 5)))
+            Ok(Command::Hide(start(Some(Target::Number(3)), 20, 3)))
         );
         assert_eq!(Command::parse("endgame"), Ok(Command::EndGame));
         assert_eq!(chat("/endgame"), Ok(ChatCommand::EndGame));

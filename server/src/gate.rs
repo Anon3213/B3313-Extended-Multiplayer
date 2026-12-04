@@ -894,7 +894,7 @@ mod tests {
         let mut session = Session::new();
         let mut answer = |data: &[u8]| decode(gate.receive(&mut session, client(0), data, now));
         assert_eq!(answer(b"hello?"), None);
-        assert_eq!(answer(b"B3NP\x1D\x04\0"), None);
+        assert_eq!(answer(b"B3NP\x1E\x04\0"), None);
         // Told only by a packet at least as large as the answer, which would otherwise make
         // the server a way to send a forged address more than was sent to it.
         let refusal = Packet::Rejected(RejectReason::WrongVersion);

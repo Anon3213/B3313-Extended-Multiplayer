@@ -15,11 +15,40 @@ play together, and the next that does not will be 0.6.0.
 
 ## Not yet released
 
+It does not play with the versions before it: its servers and players' programs can tell each
+other of two new games, so each must be this version or newer.
+
+- **Hide-and-seek plays more like other mods' versions of it.** A game is 3 minutes unless
+  the host says otherwise (it was 5). More players seek from the start in a large session:
+  two when more than four players are in a level, three when more than ten, the player the
+  host names among them. A seeker's punch or kick that lands on a hider finds them, as a
+  touch does. A hider who dies seeks from then on, but their first death in a game is
+  forgiven, and they are told so.
+- **A race to one star after another.** `/race many` (the console's `race many`) draws a new
+  star each time one is collected, never one already won in that race, and counts each
+  player's stars. When time is up, or no star known is left, the most stars wins, and a tie
+  is shared. Each star is hinted at from when it was drawn: its level at once, its area two
+  minutes later, and how near the racers are every two minutes after that. `/race` without
+  `many` is as before.
+- **A hunt.** The host types `/hunt` (the console's `hunt`): a few players run and collect
+  stars together while everyone else, in orange, hunts them. Hunters wait out a ten-second head
+  start; each death of a runner's, and each hunter's punch or kick that lands, costs a life,
+  and a runner with none left is caught and hunts. The runners win with the stars asked for
+  (3 unless said), the hunters when every runner is caught or time is up (20 minutes unless
+  said). `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each
+  setting. Warps are off, but a hunter may `/goto` a runner, held still five seconds after.
+- **"Where am I?"** The host types `/whereami` (the console's `whereami`) while standing in a
+  level: each round takes everyone to a place someone has been to, for 15 seconds' look, then
+  back to where the host stood, and the first three to find their way there score 3, 2 and 1
+  points. The chat hints at the level at half time. `/whereami 5 rounds 20s 6m` changes the
+  rounds (3 unless said), the time to look and the time to seek (4 minutes unless said). Warps
+  are off but for the game's own trips.
+- **A star claimed away from where it is no longer moves it** in the list of stars the server
+  keeps, so a race or a hunt for that star still counts it where it really is.
 - **The others' health is shown after their names**, as "Luigi 6/8", eight being full: a
   long name is cut short to make room. `/health` in the chat hides and shows it, the panel's
   Preferences page has it as a switch, and `b3313-bridge play` takes `--no-health` or
-  `B3313_HEALTH=off`. A player's health is told only by a bridge of this version, so a player
-  on an older one is named alone.
+  `B3313_HEALTH=off`.
 - **The game can be played in a recompiled program in place of the emulator**, for whoever
   has one (it is not released with this program): **Recompiled game** on the Play page, or
   `b3313-bridge play --recomp <program>` (`B3313_RECOMP`). Its players and the emulator's

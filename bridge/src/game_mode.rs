@@ -14,8 +14,15 @@
 //!
 //! A race to one star asks nothing here: the rules hold warps off while it runs, and the hints
 //! toward its star come in the chat. Its own reports of stars are `stars`'.
+//!
+//! A hunt hides nothing. A hunter wears orange, is held still through the runners' head start,
+//! and may `/goto` a runner though warps are held off, after which `Assist` holds them still a
+//! moment (`may_stalk`), so the runner has a chance to see them come.
+//!
+//! "Where am I?" sends everyone on trips, to the round's place and back to the start: `Assist`
+//! takes each once by its number, as a `/warp` to its level and area, though warps are held off.
 
-use b3313_protocol::{Mode, Phase, PlayerId};
+use b3313_protocol::{HuntPhase, Mode, Phase, PlayerId};
 use std::time::{Duration, Instant};
 
 /// The game played, as the server last said, and when that came.
@@ -30,7 +37,7 @@ impl GameMode {
     pub(crate) fn take(&mut self, mode: Option<Mode>, now: Instant) -> bool {
         let sides = |mode: Option<Mode>| match mode {
             Some(Mode::HideAndSeek(game)) => Some(Some((game.seekers, game.hiders))),
-            Some(Mode::Race(_)) => Some(None),
+            Some(Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_)) => Some(None),
             None => None,
         };
         let before = sides(self.told.map(|(mode, _)| mode));
@@ -39,34 +46,82 @@ impl GameMode {
     }
 
     /// Whether a game that may have the player wear another outfit than their own is played:
-    /// hide-and-seek, whose seekers wear orange. A race dresses nobody.
+    /// hide-and-seek, whose seekers wear orange, or a hunt, whose hunters do. A race dresses
+    /// nobody.
     pub(crate) const fn dresses(&self) -> bool {
-        matches!(self.told, Some((Mode::HideAndSeek(_), _)))
+        matches!(self.told, Some((Mode::HideAndSeek(_) | Mode::Hunt(_), _)))
     }
 
     /// Whether `me` is to be shown nothing of `other` beyond what the game draws itself.
     pub(crate) fn hides(&self, me: PlayerId, other: PlayerId) -> bool {
         match self.told {
             Some((Mode::HideAndSeek(game), _)) => game.hides(me, other),
-            Some((Mode::Race(_), _)) | None => false,
+            Some((Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_), _)) | None => false,
         }
     }
 
-    /// Whether `me`'s controller is to be held still at `now`: a seeker's, while the hiders
-    /// hide, for as long as the server last said that would be.
+    /// Whether `me`'s controller is to be held still at `now`: a seeker's while the hiders
+    /// hide, and a hunter's through the runners' head start, for as long as the server last
+    /// said that would be.
     pub(crate) fn holds_still(&self, me: PlayerId, now: Instant) -> bool {
-        let Some((Mode::HideAndSeek(game), at)) = self.told else {
+        let Some((mode, at)) = self.told else {
             return false;
         };
-        let until = at + Duration::from_secs(u64::from(game.seconds_left));
-        game.phase == Phase::Hiding && game.is_seeker(me) && now < until
+        let (held, seconds_left) = match mode {
+            Mode::HideAndSeek(game) => (
+                game.phase == Phase::Hiding && game.is_seeker(me),
+                game.seconds_left,
+            ),
+            Mode::Hunt(hunt) => (
+                hunt.phase == HuntPhase::HeadStart && hunt.is_hunter(me),
+                hunt.seconds_left,
+            ),
+            Mode::Race(_) | Mode::WhereAmI(_) => (false, 0),
+        };
+        held && now < at + Duration::from_secs(u64::from(seconds_left))
+    }
+
+    /// What the player is told of what would move Mario while `holds_still` holds them.
+    pub(crate) const fn why_still(&self) -> &'static str {
+        match self.told {
+            Some((Mode::Hunt(_), _)) => {
+                "You hunt: your controller is held still for the runners' head start."
+            }
+            _ => "You seek: your controller is held still until the hiders have hidden.",
+        }
+    }
+
+    /// The trip the game asks to take the player on, if it asks one: its number, which is new
+    /// for each, and the level and area, which the player is taken to as `/warp` would.
+    pub(crate) const fn trip(&self) -> Option<(u8, (i16, u8))> {
+        match self.told {
+            Some((Mode::WhereAmI(game), _)) => match game.place {
+                Some(place) => Some((game.trip, place)),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether a game that sends the player on trips is played, whose trips' numbers count.
+    pub(crate) const fn takes_trips(&self) -> bool {
+        matches!(self.told, Some((Mode::WhereAmI(_), _)))
+    }
+
+    /// Whether `me` may go to `other` by `/goto` though warps are held off: a hunter to a
+    /// runner, once the head start is over.
+    pub(crate) fn may_stalk(&self, me: PlayerId, other: PlayerId) -> bool {
+        match self.told {
+            Some((Mode::Hunt(hunt), _)) => hunt.may_stalk(me, other),
+            _ => false,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::GameMode;
-    use b3313_protocol::{HideAndSeek, Mode, Phase, PlayerId, PlayerSet, Race};
+    use b3313_protocol::{HideAndSeek, Hunt, HuntPhase, Mode, Phase, PlayerId, PlayerSet, Race};
     use std::time::{Duration, Instant};
 
     fn id(number: u8) -> PlayerId {
@@ -113,5 +168,34 @@ mod tests {
         assert!(!mode.holds_still(id(0), now) && !mode.hides(id(0), id(1)));
         assert!(!mode.dresses());
         assert!(!mode.take(Some(Mode::Race(Race { seconds_left: 599 })), now));
+    }
+
+    /// A hunter is held through the head start and may go to a runner after it; a runner is
+    /// never held, nobody is hidden, and hunters are dressed.
+    #[test]
+    fn a_hunter_is_held_through_the_head_start_and_may_go_to_a_runner_after() {
+        let now = Instant::now();
+        let mut mode = GameMode::default();
+        let hunt = |phase| {
+            Mode::Hunt(Hunt {
+                phase,
+                seconds_left: 10,
+                runners: [id(1)].into_iter().collect(),
+                hunters: [id(0), id(2)].into_iter().collect(),
+            })
+        };
+        mode.take(Some(hunt(HuntPhase::HeadStart)), now);
+        assert!(mode.dresses() && !mode.hides(id(0), id(1)));
+        assert!(mode.holds_still(id(0), now + Duration::from_secs(9)));
+        assert!(!mode.holds_still(id(0), now + Duration::from_secs(10)));
+        assert!(!mode.holds_still(id(1), now), "a runner runs");
+        assert!(mode.why_still().contains("head start"));
+        assert!(!mode.may_stalk(id(0), id(1)), "not during the head start");
+        mode.take(Some(hunt(HuntPhase::Hunting)), now);
+        assert!(!mode.holds_still(id(0), now));
+        assert!(mode.may_stalk(id(0), id(1)) && !mode.may_stalk(id(0), id(2)));
+        assert!(!mode.may_stalk(id(1), id(0)));
+        mode.take(None, now);
+        assert!(!mode.may_stalk(id(0), id(1)) && !mode.dresses());
     }
 }

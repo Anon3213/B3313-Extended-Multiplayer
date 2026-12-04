@@ -301,8 +301,9 @@ within an area, and a player who breaks the agreement can be kicked or banned.
 
 A session can play a game of hide-and-seek, which the host starts with `/hide` and ends with
 `/endgame` (the [README](README.md#hide-and-seek) has its rules). You do the same at the
-console with `hide` and `endgame`: `hide Luigi 45s 8m` has Luigi seek first, with 45 seconds
-to hide and 8 minutes to seek; with no player named, one in a level is chosen at random. While
+console with `hide` and `endgame`: `hide Luigi 45s 8m` has Luigi among the first seekers, with 45 seconds
+to hide and 8 minutes to seek; the rest of them, or all with no player named, are chosen at
+random among the players in a level. While
 a game runs, warps are off in that session whatever you or the host chose, and are as last
 chosen once it ends; a `forbid` or `allow` meanwhile is kept for then. What the game says in the
 chat goes to the log too, marked `Game:`, among the **Gameplay** lines.
@@ -315,8 +316,8 @@ elsewhere.
 
 A session can also race to one star, which the host starts with `/race` (the
 [README](README.md#a-race-to-one-star) has its rules), and you with `race` at the console:
-`race 15m` lasts 15 minutes (2 to 30, 10 unless given), and `race new` is for a star seen and
-never collected. The race is for one of the stars in the list kept beside the save (see
+`race 15m` lasts 15 minutes (2 to 30, 10 unless given), `race new` is for a star seen and
+never collected, and `race many` races to one star after another, the most stars winning. The race is for one of the stars in the list kept beside the save (see
 [Shared progress](#shared-progress)); with none of the kind asked for, it says so. The chat,
 and so the log, tells only hints until the race is over, and then where the star was.
 
@@ -325,7 +326,22 @@ for the list, only if the server has that player's Mario in the star's area, run
 where the star is; one that does not is logged among the **Flags**. So a program changed to
 claim the star must still get its Mario there, which with warps it ignores is quick once it
 knows the area. It can also list stars that are not there, in the area it is in: a race for
-one would end with nobody winning, and `reset` empties the list.
+one would end with nobody winning, and `reset` empties the list. A collection a game refused,
+as away from where the star is, does not move the star in the list.
+
+A session can also play a hunt, which the host starts with `/hunt` (the
+[README](README.md#a-hunt) has its rules), and you with `hunt` at the console:
+`hunt Luigi, Peach 5 stars 0 lives 30m` has Luigi and Peach run until they have collected five
+stars between them, with no life to spare, for 30 minutes at most. The stars count by the same
+check as a race's, and a star the server was never told of counts where the runner's program
+says it was, beside their Mario.
+
+A session can also play "Where am I?", which the host starts with `/whereami` (the
+[README](README.md#where-am-i) has its rules), and you with `whereami` at the console, from
+where the first player listed stands: `whereami 5 rounds 20s 6m` plays five rounds, each
+showing a place for 20 seconds and leaving six minutes to find it. Its places are the levels
+and areas the server has seen players in since the session began, with those of the stars in its
+list.
 
 ### Commands for the server owner
 
@@ -343,7 +359,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
-| `hide [player] [30s] [5m]`, `race [10m] [new]`, `endgame` | Starts a game of hide-and-seek or a race to one star, or ends the one being played (see [Games](#games)) |
+| `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `hunt [players] [2 runners] [3 stars] [1 life] [20m]`, `whereami [3 rounds] [15s] [4m]`, `endgame` | Starts a game of hide-and-seek, a race to one star, a hunt or "Where am I?", or ends the one being played (see [Games](#games)) |
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `reset` | Empties the shared progress, kept or not, and the list of stars found, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
@@ -362,7 +378,7 @@ To mean one version's session, begin the command with that version's word: `a2ae
   session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A
-  player named by name is found in whichever session they are in. `hide`, `race` and
+  player named by name is found in whichever session they are in. `hide`, `race`, `hunt`, `whereami` and
   `endgame` need the word as a command naming a player by number does.
 - With a word, `end` ends that one session: its players are told, and the next to join that
   version begins it afresh. The server goes on running.

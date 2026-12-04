@@ -4,7 +4,9 @@
 //! of hide-and-seek, it shows its game no hider's name or mark, and holds its controller still
 //! while the hiders hide. So the server also keeps from a seeker what it cheaply can (see
 //! `server/src/hide_and_seek.rs`), and what it sends a seeker binds only an honest bridge. A
-//! race to one star asks nothing of a bridge but what the rules already say.
+//! race to one star asks nothing of a bridge but what the rules already say. A hunt has a
+//! hunter's bridge hold it still through the head start and after it goes to a runner; "Where
+//! am I?" has every bridge take its player where the game names.
 //!
 //! A mode more is a variant of `Mode`, with its own code on the wire and what follows it.
 
@@ -101,20 +103,100 @@ pub struct Race {
     pub seconds_left: u16,
 }
 
+/// How far a hunt has gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HuntPhase {
+    /// The runners get away, and every hunter's own bridge holds its controller still.
+    HeadStart,
+    /// The hunters hunt.
+    Hunting,
+}
+
+/// A hunt as a bridge is told it: runners collect stars while hunters try to stop them.
+/// Nothing is hidden; a bridge holds a hunter still through the head start, lets a hunter go
+/// to a runner by `/goto` though warps are held off, and holds them still a while after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hunt {
+    pub phase: HuntPhase,
+    /// Whole seconds left of the phase, rounded up: of the head start, then of the hunt.
+    pub seconds_left: u16,
+    pub runners: PlayerSet,
+    pub hunters: PlayerSet,
+}
+
+impl Hunt {
+    /// Whether `me` hunts now: named a hunter, or not named at all, as a player who joins
+    /// while a hunt is on joins it as a hunter.
+    #[must_use]
+    pub const fn is_hunter(&self, me: PlayerId) -> bool {
+        !self.runners.contains(me)
+    }
+
+    /// Whether `me` may go to `other` by `/goto` though warps are held off: a hunter to a
+    /// runner, once the head start is over.
+    #[must_use]
+    pub const fn may_stalk(&self, me: PlayerId, other: PlayerId) -> bool {
+        matches!(self.phase, HuntPhase::Hunting)
+            && self.is_hunter(me)
+            && self.runners.contains(other)
+    }
+}
+
+/// How far a round of "Where am I?" has gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoundPhase {
+    /// Everyone is shown the round's place: each bridge takes its player there.
+    Look,
+    /// Everyone is taken back to where the game began.
+    Back,
+    /// Everyone makes their way to the place they were shown, warps held off.
+    Seek,
+    /// A pause between rounds.
+    Rest,
+}
+
+/// A game of "Where am I?" as a bridge is told it. While everyone is to be taken somewhere,
+/// it names the place and a trip number new for that trip, which each bridge carries out
+/// once, as a `/warp` to that level and area would, though warps are held off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WhereAmI {
+    pub phase: RoundPhase,
+    /// Whole seconds left of the phase, rounded up.
+    pub seconds_left: u16,
+    /// Which trip `place` is for: a number that changes with every trip the game sends
+    /// everyone on, so that a bridge takes each once however often it is told of it.
+    pub trip: u8,
+    /// The level and area to be taken to: the round's place while everyone looks, where the
+    /// game began while everyone goes back, and none while they seek or rest.
+    pub place: Option<(i16, u8)>,
+}
+
 /// A game played within the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     HideAndSeek(HideAndSeek),
     Race(Race),
+    Hunt(Hunt),
+    WhereAmI(WhereAmI),
 }
 
 /// On the wire, each mode's code, and in place of one, that no game is being played.
 pub(crate) const NO_MODE: u8 = 0;
 pub(crate) const HIDE_AND_SEEK: u8 = 1;
 pub(crate) const RACE: u8 = 2;
+pub(crate) const HUNT: u8 = 3;
+pub(crate) const WHERE_AM_I: u8 = 4;
 
 const HIDING: u8 = 1;
 const SEEKING: u8 = 2;
+
+const HEAD_START: u8 = 1;
+const HUNTING: u8 = 2;
+
+const LOOK: u8 = 1;
+const BACK: u8 = 2;
+const SEEK: u8 = 3;
+const REST: u8 = 4;
 
 /// Writes what is being played, if anything, as `Reader::mode` reads it back: a mode's code,
 /// then what that mode has.
@@ -135,7 +217,77 @@ pub(crate) fn encode(out: &mut Vec<u8>, mode: Option<&Mode>) {
             out.push(RACE);
             out.extend_from_slice(&race.seconds_left.to_be_bytes());
         }
+        Some(Mode::Hunt(hunt)) => {
+            let phase = match hunt.phase {
+                HuntPhase::HeadStart => HEAD_START,
+                HuntPhase::Hunting => HUNTING,
+            };
+            out.extend_from_slice(&[HUNT, phase]);
+            out.extend_from_slice(&hunt.seconds_left.to_be_bytes());
+            out.extend_from_slice(&hunt.runners.bits().to_be_bytes());
+            out.extend_from_slice(&hunt.hunters.bits().to_be_bytes());
+        }
+        Some(Mode::WhereAmI(game)) => {
+            let phase = match game.phase {
+                RoundPhase::Look => LOOK,
+                RoundPhase::Back => BACK,
+                RoundPhase::Seek => SEEK,
+                RoundPhase::Rest => REST,
+            };
+            let (level, area) = game.place.unwrap_or((0, 0));
+            out.extend_from_slice(&[WHERE_AM_I, phase]);
+            out.extend_from_slice(&game.seconds_left.to_be_bytes());
+            out.push(game.trip);
+            out.extend_from_slice(&level.to_be_bytes());
+            out.push(area);
+        }
     }
+}
+
+/// The hunt the wire's fields after its code say, if they say one: a phase there is, no more
+/// seconds than a phase may have, and nobody on both sides.
+pub(crate) fn hunt(phase: u8, seconds_left: u16, runners: u16, hunters: u16) -> Option<Hunt> {
+    let phase = match phase {
+        HEAD_START => HuntPhase::HeadStart,
+        HUNTING => HuntPhase::Hunting,
+        _ => return None,
+    };
+    let fits = seconds_left <= MAX_PHASE_SECONDS && runners & hunters == 0;
+    fits.then_some(Hunt {
+        phase,
+        seconds_left,
+        runners: PlayerSet::from_bits(runners),
+        hunters: PlayerSet::from_bits(hunters),
+    })
+}
+
+/// The game of "Where am I?" the wire's fields after its code say, if they say one: a phase
+/// there is, no more seconds than a phase may have, and a place, a level past 0, exactly while
+/// everyone is taken somewhere; no place is level and area 0.
+pub(crate) fn where_am_i(
+    phase: u8,
+    seconds_left: u16,
+    trip: u8,
+    (level, area): (i16, u8),
+) -> Option<WhereAmI> {
+    let phase = match phase {
+        LOOK => RoundPhase::Look,
+        BACK => RoundPhase::Back,
+        SEEK => RoundPhase::Seek,
+        REST => RoundPhase::Rest,
+        _ => return None,
+    };
+    let place = match phase {
+        RoundPhase::Look | RoundPhase::Back if level > 0 => Some((level, area)),
+        RoundPhase::Seek | RoundPhase::Rest if (level, area) == (0, 0) => None,
+        _ => return None,
+    };
+    (seconds_left <= MAX_PHASE_SECONDS).then_some(WhereAmI {
+        phase,
+        seconds_left,
+        trip,
+        place,
+    })
 }
 
 /// The race the wire's field after its code says, if it says one: no more seconds than a phase
@@ -172,7 +324,7 @@ pub(crate) fn hide_and_seek(
 
 #[cfg(test)]
 mod tests {
-    use super::{HideAndSeek, Phase, PlayerSet};
+    use super::{HideAndSeek, Hunt, HuntPhase, Phase, PlayerSet};
     use crate::PlayerId;
 
     fn id(number: u8) -> PlayerId {
@@ -202,5 +354,24 @@ mod tests {
         assert!(game.hides(id(1), id(6)));
         assert!(!game.hides(id(4), id(4)), "nobody is hidden from themself");
         assert!(PlayerSet::EMPTY.is_empty() && !game.hiders.is_empty());
+    }
+
+    /// A hunter may go to a runner once the head start is over, and nobody else to anyone;
+    /// whoever the message does not name yet hunts, as a joiner does.
+    #[test]
+    fn only_a_hunter_stalks_and_only_a_runner_once_the_head_start_is_over() {
+        let mut hunt = Hunt {
+            phase: HuntPhase::HeadStart,
+            seconds_left: 10,
+            runners: [id(0)].into_iter().collect(),
+            hunters: [id(1), id(2)].into_iter().collect(),
+        };
+        assert!(!hunt.may_stalk(id(1), id(0)), "not during the head start");
+        hunt.phase = HuntPhase::Hunting;
+        assert!(hunt.may_stalk(id(1), id(0)));
+        assert!(!hunt.may_stalk(id(1), id(2)), "not to another hunter");
+        assert!(!hunt.may_stalk(id(0), id(1)), "a runner does not stalk");
+        assert!(hunt.is_hunter(id(5)) && hunt.may_stalk(id(5), id(0)));
+        assert!(!hunt.may_stalk(id(1), id(5)), "nor to whoever is not named");
     }
 }
