@@ -358,6 +358,115 @@ impl Whereabouts {
     }
 }
 
+/// A player's health and deaths, as their own bridge put them in the states it sends: two bytes
+/// of the game's `struct MpPlayerSlot` that the game never writes or reads, kept for bridges. A
+/// bridge of before leaves both 0, which tells no health and no death.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Vitals {
+    /// The wedges of the player's power meter, 0 to `MAX_WEDGES`, if told.
+    pub health: Option<u8>,
+    /// How many times the player's Mario died since their bridge began, wrapping.
+    pub deaths: u8,
+}
+
+impl Vitals {
+    /// Where `struct MpPlayerSlot` keeps `health` and `deaths`: the bridge checks these against
+    /// its header as it is compiled.
+    pub const HEALTH_AT: usize = 0x22;
+    pub const DEATHS_AT: usize = 0x23;
+    /// The wedges of a full power meter.
+    pub const MAX_WEDGES: u8 = 8;
+    /// The most deaths two states of a player a moment apart can tell of: more is a bridge that
+    /// began again and counts from 0 anew, not deaths.
+    const MOST_DEATHS_BETWEEN: u8 = 3;
+
+    /// Reads them from a player's state; a health byte past a full meter tells none.
+    #[must_use]
+    pub fn of(state: &PlayerState) -> Self {
+        let byte = |at: usize| state.get(at).copied().unwrap_or(0);
+        let health = byte(Self::HEALTH_AT).checked_sub(1);
+        Self {
+            health: health.filter(|&wedges| wedges <= Self::MAX_WEDGES),
+            deaths: byte(Self::DEATHS_AT),
+        }
+    }
+
+    /// Puts them into a player's state, as `of` reads them.
+    pub fn write(self, state: &mut PlayerState) {
+        let health = self
+            .health
+            .map_or(0, |wedges| wedges.min(Self::MAX_WEDGES) + 1);
+        for (at, value) in [(Self::HEALTH_AT, health), (Self::DEATHS_AT, self.deaths)] {
+            if let Some(byte) = state.get_mut(at) {
+                *byte = value;
+            }
+        }
+    }
+
+    /// The whole wedges of a power meter whose health is `health`, as the game keeps it, in
+    /// 256ths of a wedge: 0x880 is full, and below 0x100 Mario is dying.
+    #[must_use]
+    pub fn wedges(health: i16) -> u8 {
+        let wedges = u8::try_from(health.max(0) >> 8).unwrap_or(Self::MAX_WEDGES);
+        wedges.min(Self::MAX_WEDGES)
+    }
+
+    /// How many times the player died between `before` and these, a moment later: a count that
+    /// moved back, or on by more than a few, is a bridge counting anew, which tells none.
+    #[must_use]
+    pub const fn deaths_since(self, before: Self) -> u8 {
+        let died = self.deaths.wrapping_sub(before.deaths);
+        if died <= Self::MOST_DEATHS_BETWEEN {
+            died
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod vitals_tests {
+    use super::{PLAYER_STATE_SIZE, Vitals};
+
+    /// What a bridge writes reads back the same, and a state from a bridge of before, with both
+    /// bytes 0, tells no health and no death.
+    #[test]
+    fn vitals_read_back_as_written_and_a_bridge_of_before_tells_none() {
+        let mut state = [0; PLAYER_STATE_SIZE];
+        assert_eq!(Vitals::of(&state), Vitals::default());
+        for health in [Some(0), Some(5), Some(8), None] {
+            let vitals = Vitals {
+                health,
+                deaths: 251,
+            };
+            vitals.write(&mut state);
+            assert_eq!(Vitals::of(&state), vitals);
+        }
+        state[Vitals::HEALTH_AT] = 200;
+        let nonsense = Vitals::of(&state).health;
+        assert_eq!(nonsense, None, "past a full meter is nonsense");
+        assert_eq!(Vitals::wedges(0x880), 8);
+        assert_eq!(Vitals::wedges(0x7FF), 7);
+        assert_eq!(Vitals::wedges(0xFF), 0);
+        assert_eq!(Vitals::wedges(-5), 0);
+    }
+
+    /// Deaths are counted across the count's wrap; a count that went back or leapt is a bridge
+    /// that began again, which tells no death.
+    #[test]
+    fn deaths_are_counted_across_the_wrap_and_a_count_begun_anew_is_none() {
+        let at = |deaths| Vitals {
+            health: None,
+            deaths,
+        };
+        assert_eq!(at(7).deaths_since(at(6)), 1);
+        assert_eq!(at(7).deaths_since(at(7)), 0);
+        assert_eq!(at(1).deaths_since(at(254)), 3, "across the wrap");
+        assert_eq!(at(0).deaths_since(at(9)), 0, "begun anew");
+        assert_eq!(at(40).deaths_since(at(2)), 0, "a leap is no deaths");
+    }
+}
+
 /// Why the server removed a player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoveReason {

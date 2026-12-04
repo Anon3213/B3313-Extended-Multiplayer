@@ -105,7 +105,13 @@ struct MpPlayerSlot {
     // riding one is drawn on each game's own copy of it, not at `pos`, which may be in the air.
     /*0x1A*/ u16 platform;
     /*0x1C*/ Vec3s platformOffset;
-    /*0x22*/ u8 pad[2];
+    // Written by bridges, never by the game, which leaves them 0 in `local` and never reads
+    // them: a bridge puts them in each state it sends, and they travel in the protocol's
+    // `PlayerState` (`b3313_protocol::Vitals`). `health` is 0 when not told, else one more
+    // than the wedges of the player's power meter (1 to 9); `deaths` counts the times their
+    // Mario died since their bridge began, wrapping.
+    /*0x22*/ u8 health;
+    /*0x23*/ u8 deaths;
     // In `local` alone: see struct MpNameTags. Unused in `players`, whose writer leaves it 0.
     /*0x24*/ struct MpNameTags nameTags;
     /*0x7C*/ u32 sequence;

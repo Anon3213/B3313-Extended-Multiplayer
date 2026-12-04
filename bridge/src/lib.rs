@@ -50,5 +50,6 @@ pub mod text;
 mod tracking;
 pub mod travel;
 pub mod typing;
+mod vitals;
 #[cfg(target_os = "linux")]
 mod x11;

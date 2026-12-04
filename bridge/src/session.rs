@@ -20,6 +20,7 @@ use crate::progress::ProgressSync;
 use crate::ram::{N64Ram, ProcessMemory, Search, attach};
 use crate::stars::StarWatch;
 use crate::text::{self, ChatSize};
+use crate::vitals::OwnVitals;
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
 use b3313_protocol::{
@@ -912,6 +913,8 @@ struct Session {
     here: Option<PlayerState>,
     names_told: NamesTold,
     ping_told: PingTold,
+    /// The local Mario's health and the deaths counted of him, which each state sent carries.
+    vitals: OwnVitals,
 }
 
 /// The level and area `state` is in, if that is not where the player was last said to be,
@@ -939,6 +942,7 @@ impl Session {
             here: None,
             names_told: NamesTold::default(),
             ping_told: PingTold::default(),
+            vitals: OwnVitals::default(),
             shown: ShownPlayers::default(),
             interpolator: Interpolator::default(),
             has_session_world: false,
@@ -1141,6 +1145,7 @@ impl Session {
             self.frames_run = None;
             self.objects.game_started_again();
             self.stars = StarWatch::default();
+            self.vitals.game_started_again();
             people.game_started_again();
             // The session's world again, before the game makes its first level: the server
             // sends it only now and then, and a level made from the game's own world numbers
@@ -1175,10 +1180,12 @@ impl Session {
                 Some(state) if self.objects.state_may_go(mailbox)? => Some(state),
                 _ => None,
             };
-            if let Some(state) = state {
+            if let Some(mut state) = state {
                 if let Some((level, area)) = place_if_new(&mut self.place, &state) {
                     events(Event::Place { level, area });
                 }
+                let (lives, health) = crate::game::lives_and_health(mailbox.ram())?;
+                self.vitals.note(lives, health).write(&mut state);
                 connection.send_state(state)?;
             } else {
                 // The player stays in the session all the same. A game that is only paused

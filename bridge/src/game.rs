@@ -656,6 +656,16 @@ pub fn mario<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Mario> {
     })
 }
 
+/// The local Mario's lives and health, as the game keeps them now: one read, as each state the
+/// bridge sends carries them.
+///
+/// # Errors
+/// Fails if the game's memory cannot be read.
+pub fn lives_and_health<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<(i8, i16)> {
+    let [_, lives, high, low] = ram.read_u32(MARIO_KEYS_WORD)?.to_be_bytes();
+    Ok((i8::from_be_bytes([lives]), i16::from_be_bytes([high, low])))
+}
+
 /// Fills the local Mario's power meter, and gives him `lives` lives if a number is given. One
 /// already dying goes on dying: the game has left his health behind by then.
 ///

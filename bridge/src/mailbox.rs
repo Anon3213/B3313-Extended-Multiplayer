@@ -260,6 +260,11 @@ const _: () = assert!(
         && Whereabouts::LEVEL_AT == len::PLAYER_SLOT_LEVEL_NUM_OFFSET
         && Whereabouts::POSITION_AT == len::PLAYER_SLOT_POS_OFFSET
 );
+const _: () = assert!(
+    b3313_protocol::Vitals::HEALTH_AT == len::PLAYER_SLOT_HEALTH_OFFSET
+        && b3313_protocol::Vitals::DEATHS_AT == len::PLAYER_SLOT_DEATHS_OFFSET
+        && len::PLAYER_SLOT_DEATHS_OFFSET < PLAYER_STATE_SIZE
+);
 /// A torn read retries this many times before giving up until the next update.
 const READ_ATTEMPTS: usize = 4;
 

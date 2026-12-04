@@ -75,6 +75,8 @@ pub const PLAYER_SLOT_ANIM_ID_OFFSET: u32 = 0x16;
 pub const PLAYER_SLOT_ANIM_FRAME_OFFSET: u32 = 0x18;
 pub const PLAYER_SLOT_PLATFORM_OFFSET: u32 = 0x1A;
 pub const PLAYER_SLOT_PLATFORM_OFFSET_OFFSET: u32 = 0x1C;
+pub const PLAYER_SLOT_HEALTH_OFFSET: u32 = 0x22;
+pub const PLAYER_SLOT_DEATHS_OFFSET: u32 = 0x23;
 pub const PLAYER_SLOT_NAME_TAGS_OFFSET: u32 = 0x24;
 pub const PLAYER_SLOT_SEQUENCE_OFFSET: u32 = 0x7C;
 pub const HIT_SLOT_OFFSET: u32 = 0;
@@ -297,6 +299,8 @@ pub mod len {
     pub const PLAYER_SLOT_ANIM_FRAME_OFFSET: usize = 0x18;
     pub const PLAYER_SLOT_PLATFORM_OFFSET: usize = 0x1A;
     pub const PLAYER_SLOT_PLATFORM_OFFSET_OFFSET: usize = 0x1C;
+    pub const PLAYER_SLOT_HEALTH_OFFSET: usize = 0x22;
+    pub const PLAYER_SLOT_DEATHS_OFFSET: usize = 0x23;
     pub const PLAYER_SLOT_NAME_TAGS_OFFSET: usize = 0x24;
     pub const PLAYER_SLOT_SEQUENCE_OFFSET: usize = 0x7C;
     pub const HIT_SLOT_OFFSET: usize = 0;
@@ -504,6 +508,8 @@ pub mod byte {
     pub const PLAYER_SLOT_ANIM_FRAME_OFFSET: u8 = 0x18;
     pub const PLAYER_SLOT_PLATFORM_OFFSET: u8 = 0x1A;
     pub const PLAYER_SLOT_PLATFORM_OFFSET_OFFSET: u8 = 0x1C;
+    pub const PLAYER_SLOT_HEALTH_OFFSET: u8 = 0x22;
+    pub const PLAYER_SLOT_DEATHS_OFFSET: u8 = 0x23;
     pub const PLAYER_SLOT_NAME_TAGS_OFFSET: u8 = 0x24;
     pub const PLAYER_SLOT_SEQUENCE_OFFSET: u8 = 0x7C;
     pub const HIT_SLOT_OFFSET: u8 = 0;
