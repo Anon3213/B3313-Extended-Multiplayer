@@ -161,7 +161,8 @@ pub fn command(line: &str) -> Option<Result<Order, String>> {
 /// (`crate::tracking`), which the server's own `/help` does not know of.
 pub const COMMANDS_HELP: &str = "In your own game: /warp <level> [area], /goto <player>, \
                                  /follow <player>, /stop, /map (shows or hides the minimap), \
-                                 /track <player> (marks them out on it).";
+                                 /track <player> (marks them out on it), /health (shows or \
+                                 hides the others' health after their names).";
 
 fn warp_command(words: &[&str]) -> Result<Order, String> {
     const USAGE: &str = "Usage: /warp <level> [area], as /warp 9 or /warp 9 2.";

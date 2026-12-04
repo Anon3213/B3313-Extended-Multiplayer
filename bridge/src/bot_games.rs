@@ -206,6 +206,7 @@ fn request(joined: &Request, number: u8, port: u16) -> Request {
         minimap: true,
         // Nobody types in a bot game, and a bot's chat goes to the server, so its map shows.
         map_key: None,
+        health: true,
         bot_port: Some(port),
         hosting: joined.hosting.as_ref().map(|hosting| Hosting {
             host_password: String::new(),
@@ -259,6 +260,7 @@ mod tests {
             chat_size: crate::text::ChatSize::Large,
             minimap: true,
             map_key: Some('m'),
+            health: true,
             bot_port: Some(40000),
             hosting: Some(Hosting {
                 address: ([127, 0, 0, 1], 41313).into(),

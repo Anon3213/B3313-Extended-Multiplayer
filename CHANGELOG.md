@@ -13,6 +13,14 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.5.x versions
 play together, and the next that does not will be 0.6.0.
 
+## Not yet released
+
+- **The others' health is shown after their names**, as "Luigi 6/8", eight being full: a
+  long name is cut short to make room. `/health` in the chat hides and shows it, the panel's
+  Preferences page has it as a switch, and `b3313-bridge play` takes `--no-health` or
+  `B3313_HEALTH=off`. A player's health is told only by a bridge of this version, so a player
+  on an older one is named alone.
+
 ## 0.5.2
 
 It plays with 0.5.1. The `/ping` change is the server's alone: a 0.5.1 player sees it on a

@@ -128,6 +128,7 @@ fn attach(rom: PathBuf, pid: u32, server: String, flags: Flags) -> Result<(), Bo
         chat_size: request.chat_size,
         minimap: request.minimap,
         map_key: request.map_key,
+        health: request.health,
         bot_port: request.bot_port,
         // A game someone else started, with the player's own save, which is all this way of
         // joining knows: `play` starts the game itself, with a server's save where it must.

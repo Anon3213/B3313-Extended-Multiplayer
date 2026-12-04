@@ -4,7 +4,7 @@
 
 use crate::assist::{Assist, BotNotice};
 use crate::client::{
-    Connection, JOIN_TIMEOUT, NamesTold, PingTold, Playing, ShownPlayers, apply_snapshot,
+    Connection, JOIN_TIMEOUT, NamesTold, PingTold, Playing, Received, ShownPlayers, apply_snapshot,
     clear_all, name_order, player_for, resolve_within, slot_for,
 };
 use crate::interpolation::Interpolator;
@@ -25,7 +25,7 @@ use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
 use b3313_protocol::{
     Claim, HitKind, Hurt, Outfit, PlayerId, PlayerState, RemoveReason, RosterEntry, Rules, Terms,
-    Whereabouts, WorldInputs,
+    Vitals, Whereabouts, WorldInputs,
 };
 use std::io;
 use std::net::SocketAddr;
@@ -127,6 +127,9 @@ pub struct Options {
     /// The key that shows or hides the minimap while the game's window is in front and the
     /// chat is closed, as `/map` does; none leaves that to `/map`.
     pub map_key: Option<char>,
+    /// Whether the game shows the others' health after their names when the session begins;
+    /// `/health` turns it on and off.
+    pub health: bool,
     /// The port on 127.0.0.1 a bot may connect to, to play this game (`crate::bots`); none
     /// opens none.
     pub bot_port: Option<u16>,
@@ -974,6 +977,18 @@ impl Session {
         self.objects.draw(mailbox, &self.interpolator, now)
     }
 
+    /// Takes the players' states that arrived: to draw them from, and their health for the
+    /// names over them.
+    fn take_snapshots(&mut self, received: &mut Received, people: &mut People) {
+        for snapshot in received.snapshots.drain(..) {
+            for update in &snapshot.players {
+                people.note_vitals(update.player, Vitals::of(&update.state));
+            }
+            self.interpolator
+                .receive(snapshot.arrived, snapshot.present, &snapshot.players);
+        }
+    }
+
     /// Begins anew with a server joined again, which may know nothing of what went before:
     /// all is as at first, but for who is drawn in the game, the world the session had,
     /// whether the game is in play, whether the player was told it is the wrong game, and
@@ -1223,10 +1238,7 @@ impl Session {
         }
         // Waiting in `poll` paces the loop, and times pongs as they arrive.
         let mut received = connection.poll(self.sends.next().min(self.frames.next()))?;
-        for snapshot in received.snapshots.drain(..) {
-            self.interpolator
-                .receive(snapshot.arrived, snapshot.present, &snapshot.players);
-        }
+        self.take_snapshots(&mut received, people);
         if ready && let Some(world) = received.world.take() {
             self.take_world(mailbox, world)?;
         }
@@ -1326,6 +1338,7 @@ pub(crate) mod testing {
             chat_size: crate::text::ChatSize::Normal,
             minimap: true,
             map_key: Some(crate::typing::DEFAULT_MAP_KEY),
+            health: true,
             bot_port: None,
             save: None,
         }

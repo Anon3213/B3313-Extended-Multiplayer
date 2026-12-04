@@ -191,6 +191,8 @@ pub struct Preferences {
     pub minimap: bool,
     /// The key that shows or hides the minimap in the game; none leaves that to `/map`.
     pub map_key: Option<char>,
+    /// Whether the game shows the others' health after their names as a session begins.
+    pub health: bool,
     /// The port a bot on this PC may play the player's game through, while they are in a
     /// session; none for no bot.
     pub bot_port: Option<u16>,
@@ -258,6 +260,7 @@ impl Default for Preferences {
             chat_size: ChatSize::Normal,
             minimap: true,
             map_key: Some(DEFAULT_MAP_KEY),
+            health: true,
             bot_port: None,
             servers: Vec::new(),
             reopen_settings: true,
@@ -521,6 +524,7 @@ impl Preferences {
             "chat_size" => self.chat_size = ChatSize::named(value).unwrap_or_default(),
             "minimap" => set_flag(&mut self.minimap, value),
             "map_key" => self.map_key = chat_key(value),
+            "health" => set_flag(&mut self.health, value),
             // A port; anything else, as the "off" this writes, is none.
             "bot_port" => self.bot_port = value.parse().ok().filter(|&port| port != 0),
             // Kept past `RECENT_SERVERS` until `parse` cuts the list, so the password lines
@@ -570,6 +574,7 @@ impl Preferences {
         let _ = writeln!(text, "chat_size = {}", self.chat_size.name());
         let _ = writeln!(text, "minimap = {}", self.minimap);
         let _ = writeln!(text, "map_key = {}", key(self.map_key));
+        let _ = writeln!(text, "health = {}", self.health);
     }
 
     /// What `parse` reads back.
@@ -889,6 +894,7 @@ mod tests {
             chat_size: ChatSize::Large,
             minimap: false,
             map_key: None,
+            health: false,
             bot_port: Some(33200),
             servers: vec![saved("here:1", "in"), saved("there:2", "other")],
             ..Preferences::default()
@@ -906,6 +912,7 @@ mod tests {
             chat_size: ChatSize::Large,
             minimap: false,
             map_key: None,
+            health: false,
             bot_port: Some(33200),
             last_server: Some(LastServer {
                 address: "here:1".to_owned(),
@@ -966,9 +973,14 @@ mod tests {
     fn the_minimap_is_shown_unless_turned_off_and_its_key_is_m_unless_named() {
         let usual = Preferences::parse("");
         assert_eq!((usual.minimap, usual.map_key), (true, Some('m')));
+        assert!(
+            usual.health,
+            "the others' health is shown unless turned off"
+        );
         let off = Preferences {
             minimap: false,
             map_key: None,
+            health: false,
             ..Preferences::default()
         };
         assert_eq!(Preferences::parse(&off.format()), off);

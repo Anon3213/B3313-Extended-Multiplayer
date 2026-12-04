@@ -312,6 +312,8 @@ pub struct Request {
     pub minimap: bool,
     /// The key that shows or hides the minimap in the game, if any.
     pub map_key: Option<char>,
+    /// Whether the game shows the others' health after their names as the session begins.
+    pub health: bool,
     /// The port a bot on this PC may play the game through, if the player lets one.
     pub bot_port: Option<u16>,
     /// The server this panel is hosting, if it is: where it listens, its key, and its host
@@ -599,6 +601,7 @@ impl Request {
             chat_size: self.chat_size,
             minimap: self.minimap,
             map_key: self.map_key,
+            health: self.health,
             bot_port: self.bot_port,
             save: terms.save,
         };

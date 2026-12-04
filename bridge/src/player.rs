@@ -52,6 +52,7 @@ pub struct PlayerSettings {
     pub chat_size: ChatSize,
     pub minimap: bool,
     pub map_key: Option<char>,
+    pub health: bool,
     pub bot_port: Option<u16>,
     pub last_server: Option<LastServer>,
 }
@@ -70,6 +71,7 @@ impl Default for PlayerSettings {
             chat_size: ChatSize::default(),
             minimap: true,
             map_key: Some(DEFAULT_MAP_KEY),
+            health: true,
             bot_port: None,
             last_server: None,
         }
@@ -110,6 +112,7 @@ impl PlayerSettings {
                 "chat_size" => settings.chat_size = ChatSize::named(value).unwrap_or_default(),
                 "minimap" => settings.minimap = flag(value, settings.minimap),
                 "map_key" => settings.map_key = chat_key(value),
+                "health" => settings.health = flag(value, settings.health),
                 "bot_port" => settings.bot_port = value.parse().ok().filter(|&port| port != 0),
                 // The first is the last joined; the passwords are of the server before them.
                 "server" if !value.is_empty() && settings.last_server.is_none() => {
