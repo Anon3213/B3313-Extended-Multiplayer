@@ -455,16 +455,18 @@ impl Session {
     ) -> Result<(), String> {
         self.mode.may_start()?;
         let roll = self.roll();
-        let starter = match by {
-            Some(by) => roll.iter().find(|present| present.player == by),
-            None => roll.iter().find(|present| present.whereabouts.is_some()),
+        let in_level = |present: &InGame| {
+            (present.whereabouts)
+                .map(|at| (at.level, at.area))
+                .filter(|&(level, _)| level > 1)
         };
-        let home = (starter.and_then(|present| present.whereabouts))
-            .map(|at| (at.level, at.area))
-            .filter(|&(level, _)| level > 1)
-            .ok_or_else(|| {
-                "\"Where am I?\" starts where the host stands: in a level first.".to_owned()
-            })?;
+        let home = match by {
+            Some(by) => (roll.iter().find(|present| present.player == by))
+                .and_then(in_level)
+                .ok_or("\"Where am I?\" starts where the host stands: in a level first.")?,
+            None => (roll.iter().find_map(in_level))
+                .ok_or("\"Where am I?\" starts where a player stands: nobody is in a level.")?,
+        };
         let mut places: Vec<(i16, u8)> = self.places.iter().collect();
         for place in self.stars.places() {
             if place.0 > 1 && !places.contains(&place) {
@@ -582,11 +584,14 @@ impl Session {
     /// One tick of the game being played, if one is, and what it asks of the session after;
     /// and where each player stands is noted, for a game of "Where am I?" later.
     fn mode_turn(&mut self, now: Instant) {
-        let roll = self.roll();
-        self.places.note(&roll);
+        // From the states themselves, as every tick does this with no game played.
+        let players = self.players.iter().flatten();
+        let latest = players.filter_map(|player| player.latest);
+        (self.places).note(latest.map(|(_, state)| Whereabouts::of(&state)));
         if !self.mode.is_playing() {
             return;
         }
+        let roll = self.roll();
         let mut said = Said::default();
         let people = &self.people;
         let may_come_back = |token| people.has_seat_for(token);

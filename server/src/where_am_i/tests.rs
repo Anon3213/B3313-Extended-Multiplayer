@@ -76,9 +76,9 @@ fn a_game_needs_a_place_known_that_nobody_stands_in() {
     assert_eq!(told(&table, 0), None);
 }
 
-/// A round shows everyone the place with a trip there, takes them home with another, and
-/// has them seek with none; the first there scores 3 and the second 2, and once everyone is
-/// there the last round ends the game with the totals.
+/// A round shows everyone the place with a trip there, takes them home with another, which
+/// stays asked while they seek; the first there scores 3 and the second 2, and once everyone
+/// is there the last round ends the game with the totals.
 #[test]
 fn a_round_shows_a_place_takes_everyone_back_and_scores_who_finds_it_first() {
     let mut table = table_with_a_place(&["Mario", "Luigi"]);
@@ -110,7 +110,12 @@ fn a_round_shows_a_place_takes_everyone_back_and_scores_who_finds_it_first() {
     table.put(1, Some(home(1)));
     table.pass(BACK_TIME);
     let seek = told(&table, 1);
-    assert!(seek.is_some_and(|game| game.phase == RoundPhase::Seek && game.place.is_none()));
+    assert!(seek.is_some_and(|game| game.phase == RoundPhase::Seek));
+    assert_eq!(
+        seek.map(|game| (game.place, game.trip)),
+        back.map(|game| (Some(HOME), game.trip)),
+        "the same trip home"
+    );
     assert!(contains(&table.heard(0), "Find it! 1 min."));
 
     table.put(1, Some(at(ELSEWHERE, [0.0, 0.0, 0.0])));
@@ -135,9 +140,10 @@ fn a_round_shows_a_place_takes_everyone_back_and_scores_who_finds_it_first() {
     assert_eq!(table.rules.get(&1), Some(&Rules::ALLOWED), "warps back");
 }
 
-/// A player who never left the place, as one whose bridge could not take them back, scores
-/// nothing for standing there; once they leave and come back, they do. At half time the chat
-/// hints at the level, and when time is up it names the place; the next round follows a rest.
+/// A player who was not taken back, as one paused while the others went, scores nothing for
+/// standing at the place, nor for stepping out of it and in again; once back at the start and
+/// there again, they do. At half time the chat hints at the level, and when time is up it
+/// names the place; the next round follows a rest.
 #[test]
 fn only_an_arrival_after_leaving_counts_and_time_up_names_the_place() {
     let mut table = table_with_a_place(&["Mario", "Luigi", "Peach"]);
@@ -157,6 +163,19 @@ fn only_an_arrival_after_leaving_counts_and_time_up_names_the_place() {
     assert!(told(&table, 0).is_some_and(|game| game.phase == RoundPhase::Seek));
     table.pass(Duration::from_secs(5));
     assert!(!contains(&table.heard(0), "found the place"), "never left");
+    let beside = if target == ELSEWHERE {
+        (HOME.0, 3)
+    } else {
+        ELSEWHERE
+    };
+    table.put(1, Some(at(beside, [0.0, 0.0, 0.0])));
+    table.settle();
+    table.put(1, Some(at(target, [0.0, 0.0, 0.0])));
+    table.settle();
+    assert!(
+        !contains(&table.heard(0), "found the place"),
+        "stepped out and in"
+    );
     table.put(1, Some(home(1)));
     table.settle();
     table.put(1, Some(at(target, [0.0, 0.0, 0.0])));

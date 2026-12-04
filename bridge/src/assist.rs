@@ -405,6 +405,7 @@ impl Assist {
     /// Carries out the commands the player sent for their own game, and says in the chat how
     /// each went; but first stops what Mario was doing if it warps him and `rules` have warps
     /// turned off, as they refuse any command that would, but a hunter's `/goto` to a runner.
+    /// While the controller is held still they refuse all but `/stop`.
     fn obey_orders(
         &mut self,
         orders: Vec<Result<Order, String>>,
@@ -425,6 +426,13 @@ impl Assist {
                 _ => false,
             };
             let said = match order {
+                // Held still, Mario is sent nowhere, as a bot's request would not send him.
+                Ok(order)
+                    if order != Order::Stop
+                        && let Some(why) = self.held_still =>
+                {
+                    why.to_owned()
+                }
                 Ok(order) if stalks => {
                     let (result, reports) = self.travel.order(order, Origin::Stalk, seen, moves)?;
                     self.report(people, &reports);
@@ -1230,6 +1238,8 @@ mod tests {
         assist.hold_still(&mailbox, &mut people, me, Instant::now())?;
         assert_eq!(assist.held_still, Some(super::STALLED));
         assert!(mailbox.pad_frames_left()? > 0);
+        obey(&mut assist, &mut people, "Luigi")?;
+        assert_eq!(assist.travel.doing(), None, "not again while held");
         let later = Instant::now() + super::STALL_AFTER_STALKING;
         assist.hold_still(&mailbox, &mut people, me, later)?;
         assert_eq!(assist.held_still, None);

@@ -167,7 +167,8 @@ pub struct WhereAmI {
     /// everyone on, so that a bridge takes each once however often it is told of it.
     pub trip: u8,
     /// The level and area to be taken to: the round's place while everyone looks, where the
-    /// game began while everyone goes back, and none while they seek or rest.
+    /// game began while everyone goes back and seeks (a game that could not go back at once
+    /// goes late, under the same trip), and none while they rest.
     pub place: Option<(i16, u8)>,
 }
 
@@ -262,8 +263,8 @@ pub(crate) fn hunt(phase: u8, seconds_left: u16, runners: u16, hunters: u16) -> 
 }
 
 /// The game of "Where am I?" the wire's fields after its code say, if they say one: a phase
-/// there is, no more seconds than a phase may have, and a place, a level past 0, exactly while
-/// everyone is taken somewhere; no place is level and area 0.
+/// there is, no more seconds than a phase may have, and a place, a level past 0, in every phase
+/// but the rest; no place is level and area 0.
 pub(crate) fn where_am_i(
     phase: u8,
     seconds_left: u16,
@@ -278,8 +279,8 @@ pub(crate) fn where_am_i(
         _ => return None,
     };
     let place = match phase {
-        RoundPhase::Look | RoundPhase::Back if level > 0 => Some((level, area)),
-        RoundPhase::Seek | RoundPhase::Rest if (level, area) == (0, 0) => None,
+        RoundPhase::Look | RoundPhase::Back | RoundPhase::Seek if level > 0 => Some((level, area)),
+        RoundPhase::Rest if (level, area) == (0, 0) => None,
         _ => return None,
     };
     (seconds_left <= MAX_PHASE_SECONDS).then_some(WhereAmI {

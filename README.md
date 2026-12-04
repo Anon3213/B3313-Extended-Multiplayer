@@ -402,16 +402,18 @@ Mario stands.
 ### Where am I?
 
 The host starts it with `/whereami` while standing in a level (the server owner with `whereami`
-at the server's console, from where the first player listed stands). Each round goes:
+at the server's console, from where the first player listed in a level stands). Each round
+goes:
 
 - **Look.** Everyone's game takes them to a place: a level and area some player has stood in
   this session, or where a star is known, that nobody stands in now. They have 15 seconds to
   look around (`20s` for 20).
 - **Back.** Everyone's game takes them back to where the game began.
 - **Seek.** Everyone finds their way to the place, with warps off. The first there scores 3
-  points, the second 2 and the third 1; coming back to it counts only after leaving it. At half
-  time the chat says the level. The round ends when everyone is there, or after 4 minutes
-  (`6m` for 6), and says where the place was.
+  points, the second 2 and the third 1. An arrival counts only once you have been back at the
+  start: if your game was paused while the others were taken back, it takes you back as you go
+  on. At half time the chat says the level. The round ends when everyone in a level is there,
+  or after 4 minutes (`6m` for 6), and says where the place was.
 
 After the last round (3 unless the host says, as `5 rounds`), the most points wins, and `/endgame`
 ends it early with the points as they stand. A player who joins plays at once. The start and the
@@ -420,7 +422,7 @@ to an area of a level that stops the game, the chat tells them so and they stay 
 
 Nothing is hidden: a program changed to read where the place is, which the server tells every
 game for its trip, could go straight there, or stay where it was taken; staying scores nothing,
-as only an arrival counts.
+as only an arrival after being back at the start counts.
 
 ## Bots
 

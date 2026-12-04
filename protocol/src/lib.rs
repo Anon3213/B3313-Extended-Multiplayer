@@ -1895,7 +1895,7 @@ mod tests {
             hunt(HuntPhase::Hunting, MAX_PHASE_SECONDS, 0x8001, 0x7FFE),
             where_am_i(RoundPhase::Look, 15, 0, Some((i16::MAX, u8::MAX))),
             where_am_i(RoundPhase::Back, 5, u8::MAX, Some((1, 0))),
-            where_am_i(RoundPhase::Seek, MAX_PHASE_SECONDS, 7, None),
+            where_am_i(RoundPhase::Seek, MAX_PHASE_SECONDS, 7, Some((9, 1))),
             where_am_i(RoundPhase::Rest, 0, 8, None),
             Packet::Stars(Vec::new()),
             Packet::Stars(vec![
@@ -2080,11 +2080,14 @@ mod tests {
         // No level, or one below the first, while everyone is to be taken there.
         assert_eq!(changed(&good, level_at, &[0, 0]), bad);
         assert_eq!(changed(&good, level_at, &[0xFF, 0xFF]), bad);
-        // A place while everyone seeks, which must have none.
-        assert_eq!(changed(&good, phase_at, &[3]), bad);
-        let seeking = where_am_i(RoundPhase::Seek, 60, 3, None).encode();
-        assert_eq!(changed(&seeking, area_at, &[1]), bad);
-        for good in [good, seeking] {
+        // A place while everyone rests, which must have none, and none while they seek, who
+        // are still to be taken back if they were not.
+        assert_eq!(changed(&good, phase_at, &[4]), bad);
+        let resting = where_am_i(RoundPhase::Rest, 5, 3, None).encode();
+        assert_eq!(changed(&resting, area_at, &[1]), bad);
+        let seeking = where_am_i(RoundPhase::Seek, 60, 3, Some((9, 1))).encode();
+        assert_eq!(changed(&seeking, level_at, &[0, 0]), bad);
+        for good in [good, resting, seeking] {
             for length in 5..good.len() {
                 let cut = good.get(..length).unwrap_or_default();
                 assert!(Packet::decode(cut).is_err(), "length {length}");

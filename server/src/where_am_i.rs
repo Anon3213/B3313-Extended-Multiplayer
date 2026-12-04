@@ -5,10 +5,12 @@
 //! A round has four phases. While everyone looks, each player's own bridge takes them to the
 //! round's place, as a `/warp` to its level and area would; then each is taken back to the
 //! game's start; then they seek, warps held off, and the first three whose own state the server
-//! has in the place's level and area score 3, 2 and 1. Someone must have left the place since
-//! looking for an arrival to count, so a bridge that could not take its player back scores
-//! nothing for standing still. A round ends when everyone has arrived or its time is up, with
-//! a hint at half time, and the game rests a few seconds before the next.
+//! has in the place's level and area score 3, 2 and 1. Someone must have been seen back at the
+//! start since looking for an arrival to count, so a player who was not taken back, as one
+//! paused then or who stopped the trip, scores nothing for standing still or for stepping out
+//! of the place and in again. The trip back stays asked through the seeking, for a game that
+//! could not take it at once. A round ends when everyone in a level has arrived or its time is
+//! up, with a hint at half time, and the game rests a few seconds before the next.
 //!
 //! The places are those the session has seen players stand in (`Places`) and the areas of the
 //! stars it knows: so a place is always one a player reached. A round's place is never the
@@ -19,8 +21,8 @@
 //!
 //! What a changed bridge could do. Nothing is hidden: the place is named to every bridge for the
 //! trip there. A bridge changed to warp during the seeking, or to stay at the place instead of
-//! going back, would arrive first; the server counts no arrival from one that never left, but
-//! cannot tell a warp from a walk.
+//! going back, would arrive first; the server counts no arrival from one never seen back at
+//! the start, but cannot tell a warp from a walk.
 
 use crate::mode::{
     Entrants, Game, Going, Present, Said, choose, clock, listed, packed, seconds_up,
@@ -132,9 +134,9 @@ pub(crate) struct Places {
 }
 
 impl Places {
-    /// Notes where each player on `roll` stands.
-    pub(crate) fn note(&mut self, roll: &[Present]) {
-        for at in roll.iter().filter_map(|present| present.whereabouts) {
+    /// Notes where players stand, by each one's latest state.
+    pub(crate) fn note(&mut self, seen: impl IntoIterator<Item = Whereabouts>) {
+        for at in seen {
             let place = (at.level, at.area);
             if at.level > 1 && !self.seen.contains(&place) && self.seen.len() < MOST_PLACES {
                 self.seen.push(place);
@@ -151,8 +153,10 @@ impl Places {
 #[derive(Debug, Default)]
 struct Standing {
     points: u32,
-    /// Whether they have been seen away from the round's place since looking at it.
-    left: bool,
+    /// Whether they have been seen back at the game's start since looking at the round's place.
+    /// Only that counts as having left it: a player who stepped out of the place and in again,
+    /// as one paused while the others were taken back, has found nothing.
+    been_back: bool,
     /// Whether they arrived at the round's place this round.
     arrived: bool,
 }
@@ -271,7 +275,7 @@ impl WhereAmI {
         self.arrived = 0;
         self.hinted = false;
         for entrant in self.entrants.iter_mut() {
-            entrant.part.left = false;
+            entrant.part.been_back = false;
             entrant.part.arrived = false;
         }
         self.enter(RoundPhase::Look, now);
@@ -317,20 +321,23 @@ impl WhereAmI {
         }
     }
 
-    /// Scores whoever arrived at the round's place having left it since looking.
+    /// Scores whoever arrived at the round's place having been back at the start since looking.
     fn note_arrivals(&mut self, roll: &[Present], now: Instant, said: &mut Said) {
-        let target = self.target;
+        let (target, home) = (self.target, self.home);
         let took = clock(now.saturating_duration_since(self.seek_began));
         for entrant in self.entrants.iter_mut() {
             let Some(at) = place_of(roll, entrant.player) else {
                 continue;
             };
-            let there = (at.level, at.area) == target;
-            if !there {
-                entrant.part.left = true;
-                continue;
+            let place = (at.level, at.area);
+            if place == home {
+                entrant.part.been_back = true;
             }
-            if self.phase != RoundPhase::Seek || !entrant.part.left || entrant.part.arrived {
+            if place != target
+                || self.phase != RoundPhase::Seek
+                || !entrant.part.been_back
+                || entrant.part.arrived
+            {
                 continue;
             }
             entrant.part.arrived = true;
@@ -346,19 +353,21 @@ impl WhereAmI {
         }
     }
 
-    /// Whether everyone in the session has arrived this round.
-    fn all_arrived(&self) -> bool {
-        let present: Vec<&Standing> = (self.entrants.iter())
-            .filter(|entrant| entrant.player.is_some())
+    /// Whether everyone on `roll` with a Mario in a level has arrived this round: one at a
+    /// menu, or whose game stopped, is not waited for.
+    fn all_arrived(&self, roll: &[Present]) -> bool {
+        let playing: Vec<&Standing> = (self.entrants.iter())
+            .filter(|entrant| place_of(roll, entrant.player).is_some())
             .map(|entrant| &entrant.part)
             .collect();
-        !present.is_empty() && present.iter().all(|part| part.arrived)
+        !playing.is_empty() && playing.iter().all(|part| part.arrived)
     }
 
-    /// Ends the round's seeking, and says how it stood: whether the game goes on to another.
-    fn end_round(&mut self, now: Instant, said: &mut Said) -> Going {
+    /// Ends the round's seeking, and says how it stood, `everyone` having arrived or not:
+    /// whether the game goes on to another.
+    fn end_round(&mut self, everyone: bool, now: Instant, said: &mut Said) -> Going {
         let (level, area) = self.target;
-        said.all(if self.all_arrived() {
+        said.all(if everyone {
             format!("Everyone found {level}-{area}.")
         } else {
             format!("Time is up: the place was {level}-{area}.")
@@ -425,10 +434,10 @@ impl Game for WhereAmI {
         match self.phase {
             RoundPhase::Look if now >= self.phase_ends => {
                 said.all("Back to the start: then find your way to the place.");
-                // Only leaving from here on counts: a player still on their way there, or
-                // whose trip there failed, was away before seeing it.
+                // Only being back from here on counts: a player still on their way there, or
+                // whose trip there failed, was at the start before seeing it.
                 for entrant in self.entrants.iter_mut() {
-                    entrant.part.left = false;
+                    entrant.part.been_back = false;
                 }
                 self.enter(RoundPhase::Back, now);
             }
@@ -441,8 +450,9 @@ impl Game for WhereAmI {
                     self.start.seek.as_secs() / 60
                 ));
             }
-            RoundPhase::Seek if now >= self.phase_ends || self.all_arrived() => {
-                return self.end_round(now, said);
+            RoundPhase::Seek if now >= self.phase_ends || self.all_arrived(roll) => {
+                let everyone = self.all_arrived(roll);
+                return self.end_round(everyone, now, said);
             }
             RoundPhase::Seek => {
                 let half = self.seek_began + self.start.seek / 2;
@@ -480,10 +490,13 @@ impl Game for WhereAmI {
     fn told(&self, now: Instant) -> Mode {
         let left = self.phase_ends.saturating_duration_since(now);
         let seconds = u16::try_from(seconds_up(left)).unwrap_or(MAX_PHASE_SECONDS);
+        // The trip home stays asked through the seeking, under the same number: a bridge that
+        // took it does not take it again, and one whose game was paused or between areas
+        // while the others went back takes it late, as the player scores only once back.
         let place = match self.phase {
             RoundPhase::Look => Some(self.target),
-            RoundPhase::Back => Some(self.home),
-            RoundPhase::Seek | RoundPhase::Rest => None,
+            RoundPhase::Back | RoundPhase::Seek => Some(self.home),
+            RoundPhase::Rest => None,
         };
         Mode::WhereAmI(Told {
             phase: self.phase,

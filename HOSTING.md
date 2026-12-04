@@ -338,7 +338,7 @@ says it was, beside their Mario.
 
 A session can also play "Where am I?", which the host starts with `/whereami` (the
 [README](README.md#where-am-i) has its rules), and you with `whereami` at the console, from
-where the first player listed stands: `whereami 5 rounds 20s 6m` plays five rounds, each
+where the first player listed in a level stands: `whereami 5 rounds 20s 6m` plays five rounds, each
 showing a place for 20 seconds and leaving six minutes to find it. Its places are the levels
 and areas the server has seen players in since the session began, with those of the stars in its
 list.
