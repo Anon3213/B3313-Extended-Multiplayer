@@ -112,6 +112,11 @@ impl StarRecord {
         self.stars.iter().find(|known| known.is(star))
     }
 
+    /// The level and area of each star known.
+    pub fn places(&self) -> impl Iterator<Item = (i16, u8)> + '_ {
+        self.stars.iter().map(|star| (star.level, star.area))
+    }
+
     /// The stars a race may be for, of `pool`.
     #[must_use]
     pub fn pool(&self, pool: Pool) -> Vec<KnownStar> {

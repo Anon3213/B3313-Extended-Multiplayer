@@ -247,6 +247,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/hide [player] [30s] [3m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, with as many more chosen at random as the number of players asks; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 3 unless given) |
 | `/race [10m] [new] [many]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected; with `many`, to one star after another, the most stars winning |
 | `/hunt [players] [2 runners] [3 stars] [1 life] [20m]` | Host | Starts a [hunt](#a-hunt): the players named, with commas between, and as many more as asked run and collect the stars asked for, with the lives given to spare, while everyone else hunts them for the minutes given (5 to 60, 20 unless given) |
+| `/whereami [3 rounds] [15s] [4m]` | Host | Starts ["Where am I?"](#where-am-i), from where the host stands: the rounds given (1 to 10, 3 unless given), each showing a place for the seconds given (5 to 60, 15 unless given) and leaving the minutes given to find it (1 to 15, 4 unless given) |
 | `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
@@ -266,7 +267,8 @@ These six are carried out by your own game, and only change your own game:
 Level and area numbers are the ones the player list shows, as "9-2". A number that is no level
 to play in, as 1, the title screen, or one that stops the game, is refused. Any player can use these in their own game, unless
 the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops, but for a
-hunter's `/goto` to a runner in a [hunt](#a-hunt). `/stop`, `/map` and `/track` always work.
+hunter's `/goto` to a runner in a [hunt](#a-hunt), and the trips of ["Where am I?"](#where-am-i).
+`/stop`, `/map` and `/track` always work.
 
 The server owner chooses whether a session allows warps and bots from the start (the settings
 `allow_warps` and `allow_bots`, on the panel's **Settings** page), and the host can change it
@@ -382,6 +384,29 @@ Nothing is hidden in a hunt. A program changed not to hold its hunter still gain
 seconds; one changed to claim stars still needs its Mario where the server knows each star is,
 though a star the server never saw, such as one a box gives, it could claim from anywhere its
 Mario stands.
+
+### Where am I?
+
+The host starts it with `/whereami` while standing in a level (the server owner with `whereami`
+at the server's console, from where the first player listed stands). Each round goes:
+
+- **Look.** Everyone's game takes them to a place: a level and area some player has stood in
+  this session, or where a star is known, that nobody stands in now. They have 15 seconds to
+  look around (`20s` for 20).
+- **Back.** Everyone's game takes them back to where the game began.
+- **Seek.** Everyone finds their way to the place, with warps off. The first there scores 3
+  points, the second 2 and the third 1; coming back to it counts only after leaving it. At half
+  time the chat says the level. The round ends when everyone is there, or after 4 minutes
+  (`6m` for 6), and says where the place was.
+
+After the last round (3 unless the host says, as `5 rounds`), the most points wins, and `/endgame`
+ends it early with the points as they stand. A player who joins plays at once. The start and the
+place are a level and area, not a spot in it. If a player's game cannot warp to the place, as
+to an area of a level that stops the game, the chat tells them so and they stay where they are.
+
+Nothing is hidden: a program changed to read where the place is, which the server tells every
+game for its trip, could go straight there, or stay where it was taken; staying scores nothing,
+as only an arrival counts.
 
 ## Bots
 

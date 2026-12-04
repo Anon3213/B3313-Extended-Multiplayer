@@ -1,0 +1,193 @@
+//! "Where am I?" through a session's own interface, at the games' test table
+//! (`crate::mode::table`): packets in, ticks, and what goes out and is said.
+
+use super::{BACK_TIME, REST_TIME, Start};
+use crate::mode::table::{HOME, Table, at, contains, home};
+use b3313_protocol::{Mode, RoundPhase, Rule, Rules, WhereAmI as Told};
+use std::time::Duration;
+
+/// The game the player at `port` was last sent, if one.
+fn told(table: &Table, port: u16) -> Option<Told> {
+    match table.mode(port)? {
+        Mode::WhereAmI(game) => Some(game),
+        Mode::HideAndSeek(_) | Mode::Race(_) | Mode::Hunt(_) => None,
+    }
+}
+
+/// Another area of the level the tests play in, which a player visited before the game.
+const ELSEWHERE: (i16, u8) = (HOME.0, 2);
+
+/// A table whose second player stood in `ELSEWHERE` a moment, and is home again.
+fn table_with_a_place(names: &[&str]) -> Table {
+    let mut table = Table::new(names);
+    table.put(1, Some(at(ELSEWHERE, [0.0, 0.0, 0.0])));
+    table.settle();
+    table.put(1, Some(home(1)));
+    table.settle();
+    table.heard_by_all();
+    table
+}
+
+#[test]
+fn whereami_takes_its_settings_in_any_order_and_refuses_what_is_out_of_range() {
+    assert_eq!(
+        Start::parse(""),
+        Ok(Start {
+            rounds: 3,
+            look: Duration::from_secs(15),
+            seek: Duration::from_mins(4),
+        })
+    );
+    assert_eq!(
+        Start::parse("2m 1 ROUND 30s"),
+        Ok(Start {
+            rounds: 1,
+            look: Duration::from_secs(30),
+            seek: Duration::from_mins(2),
+        })
+    );
+    for (words, why) in [
+        ("0 rounds", "1 to 10 rounds"),
+        ("11 rounds", "1 to 10 rounds"),
+        ("4s", "5 to 60 seconds"),
+        ("61s", "5 to 60 seconds"),
+        ("16m", "1 to 15 minutes"),
+        ("0m", "1 to 15 minutes"),
+        ("5s 6s", "one time to look"),
+        ("3", "Usage: /whereami"),
+        ("Luigi", "Usage: /whereami"),
+    ] {
+        let said = Start::parse(words).err().unwrap_or_default();
+        assert!(said.contains(why), "{words}: {said}");
+    }
+}
+
+/// With no place known but where everyone stands, there is nowhere to take anyone.
+#[test]
+fn a_game_needs_a_place_known_that_nobody_stands_in() {
+    let mut table = Table::new(&["Mario", "Luigi"]);
+    table.say(1, "/whereami");
+    assert!(contains(
+        &table.heard(1),
+        "Only the host can start or end a game"
+    ));
+    table.say(0, "/whereami");
+    assert!(contains(&table.heard(0), "explore a little first"));
+    assert_eq!(told(&table, 0), None);
+}
+
+/// A round shows everyone the place with a trip there, takes them home with another, and
+/// has them seek with none; the first there scores 3 and the second 2, and once everyone is
+/// there the last round ends the game with the totals.
+#[test]
+fn a_round_shows_a_place_takes_everyone_back_and_scores_who_finds_it_first() {
+    let mut table = table_with_a_place(&["Mario", "Luigi"]);
+    table.say(0, "/whereami 1 round 5s 1m");
+    let said = table.heard(1);
+    assert!(contains(&said, "Where am I? 1 rounds"), "{said:?}");
+    assert!(contains(&said, "Round 1 of 1: look around!"), "{said:?}");
+    let look = told(&table, 1);
+    assert!(look.is_some_and(|game| game.phase == RoundPhase::Look));
+    assert_eq!(look.and_then(|game| game.place), Some(ELSEWHERE));
+    assert_eq!(
+        table.rules.get(&1),
+        Some(&Rules::ALLOWED.with(Rule::Warps, false))
+    );
+    // Each bridge takes its player there, as the game asks. The line took two seconds to
+    // say, so the phases end two seconds before the steps after each.
+    table.put(0, Some(at(ELSEWHERE, [0.0, 0.0, 0.0])));
+    table.put(1, Some(at(ELSEWHERE, [100.0, 0.0, 0.0])));
+    table.pass(Duration::from_secs(5));
+    let back = told(&table, 1);
+    assert!(back.is_some_and(|game| game.phase == RoundPhase::Back));
+    assert_eq!(back.and_then(|game| game.place), Some(HOME));
+    let trips = (look.map(|game| game.trip), back.map(|game| game.trip));
+    assert!(
+        matches!(trips, (Some(one), Some(two)) if one != two),
+        "{trips:?}"
+    );
+    table.put(0, Some(home(0)));
+    table.put(1, Some(home(1)));
+    table.pass(BACK_TIME);
+    let seek = told(&table, 1);
+    assert!(seek.is_some_and(|game| game.phase == RoundPhase::Seek && game.place.is_none()));
+    assert!(contains(&table.heard(0), "Find it! 1 min."));
+
+    table.put(1, Some(at(ELSEWHERE, [0.0, 0.0, 0.0])));
+    table.settle();
+    let said = table.heard(0);
+    assert!(
+        contains(&said, "Luigi found the place in 0:02: 3 points!"),
+        "{said:?}"
+    );
+    table.put(0, Some(at(ELSEWHERE, [100.0, 0.0, 0.0])));
+    table.settle();
+    let said = table.heard(1);
+    assert!(
+        contains(&said, "Mario found the place in 0:02: 2 points!"),
+        "{said:?}"
+    );
+    assert!(contains(&said, "Everyone found 9-2."), "{said:?}");
+    assert!(contains(&said, "That was the last round!"), "{said:?}");
+    assert!(contains(&said, "Points: Luigi 3, Mario 2."), "{said:?}");
+    assert!(contains(&said, "Luigi wins with 3 points!"), "{said:?}");
+    assert_eq!(told(&table, 0), None);
+    assert_eq!(table.rules.get(&1), Some(&Rules::ALLOWED), "warps back");
+}
+
+/// A player who never left the place, as one whose bridge could not take them back, scores
+/// nothing for standing there; once they leave and come back, they do. At half time the chat
+/// hints at the level, and when time is up it names the place; the next round follows a rest.
+#[test]
+fn only_an_arrival_after_leaving_counts_and_time_up_names_the_place() {
+    let mut table = table_with_a_place(&["Mario", "Luigi", "Peach"]);
+    // Peach stood in a third place before, for a second round to be at.
+    table.put(2, Some(at((HOME.0, 3), [0.0, 0.0, 0.0])));
+    table.settle();
+    table.put(2, Some(home(2)));
+    table.settle();
+    table.heard_by_all();
+    table.say(0, "/whereami 2 rounds 5s 2m");
+    let target = told(&table, 0).and_then(|game| game.place);
+    let Some(target) = target else {
+        unreachable!("a place to look at");
+    };
+    table.put(1, Some(at(target, [0.0, 0.0, 0.0])));
+    table.pass(Duration::from_secs(5) + BACK_TIME);
+    assert!(told(&table, 0).is_some_and(|game| game.phase == RoundPhase::Seek));
+    table.pass(Duration::from_secs(5));
+    assert!(!contains(&table.heard(0), "found the place"), "never left");
+    table.put(1, Some(home(1)));
+    table.settle();
+    table.put(1, Some(at(target, [0.0, 0.0, 0.0])));
+    table.settle();
+    assert!(contains(&table.heard(0), "Luigi found the place"));
+    table.put(1, Some(home(1)));
+
+    table.pass(Duration::from_secs(55));
+    let (level, area) = target;
+    assert!(contains(
+        &table.heard(2),
+        &format!("Hint: the place is in level {level}.")
+    ));
+    table.pass(Duration::from_mins(1));
+    let said = table.heard(2);
+    assert!(
+        contains(&said, &format!("Time is up: the place was {level}-{area}.")),
+        "{said:?}"
+    );
+    assert!(contains(&said, "Points: Luigi 3"), "{said:?}");
+    assert!(told(&table, 0).is_some_and(|game| game.phase == RoundPhase::Rest));
+    table.pass(REST_TIME);
+    let next = told(&table, 0);
+    assert!(next.is_some_and(|game| game.phase == RoundPhase::Look));
+    let other = next.and_then(|game| game.place);
+    assert!(
+        other.is_some_and(|place| place != target && place != HOME),
+        "{other:?}"
+    );
+    table.say(0, "/endgame");
+    let said = table.heard(2);
+    assert!(contains(&said, "Mario ended \"Where am I?\"."), "{said:?}");
+    assert!(contains(&said, "Luigi wins with 3 points!"), "{said:?}");
+}

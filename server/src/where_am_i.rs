@@ -1,0 +1,506 @@
+//! "Where am I?", a game a session plays (`crate::mode`), as the host starts it with
+//! `/whereami`: in each round everyone is shown a place, taken back to where the game began,
+//! and then finds their own way to the place they were shown.
+//!
+//! A round has four phases. While everyone looks, each player's own bridge takes them to the
+//! round's place, as a `/warp` to its level and area would; then each is taken back to the
+//! game's start; then they seek, warps held off, and the first three whose own state the server
+//! has in the place's level and area score 3, 2 and 1. Someone must have left the place since
+//! looking for an arrival to count, so a bridge that could not take its player back scores
+//! nothing for standing still. A round ends when everyone has arrived or its time is up, with
+//! a hint at half time, and the game rests a few seconds before the next.
+//!
+//! The places are those the session has seen players stand in (`Places`) and the areas of the
+//! stars it knows: so a place is always one a player reached. A round's place is never the
+//! start, nor an area anyone is in as it begins. The server names only a level and an area; the
+//! bridge picks the warp node and refuses a place it knows stops its game (`bridge/src/travel.rs`,
+//! `check_place`), which the server cannot tell: such a player is told so, and seeks from where
+//! they are.
+//!
+//! What a changed bridge could do. Nothing is hidden: the place is named to every bridge for the
+//! trip there. A bridge changed to warp during the seeking, or to stay at the place instead of
+//! going back, would arrive first; the server counts no arrival from one that never left, but
+//! cannot tell a warp from a walk.
+
+use crate::mode::{
+    Entrants, Game, Going, Present, Said, choose, clock, listed, packed, seconds_up,
+};
+use b3313_protocol::secure::Token;
+use b3313_protocol::{
+    MAX_PHASE_SECONDS, Mode, PlayerId, RoundPhase, Rule, Rules, WhereAmI as Told, Whereabouts,
+};
+use std::time::{Duration, Instant};
+
+/// How many rounds unless the host says, and the most a host may ask.
+const DEFAULT_ROUNDS: u8 = 3;
+const MOST_ROUNDS: u8 = 10;
+/// How long everyone looks at the place unless the host says, and the least and most.
+const DEFAULT_LOOK: Duration = Duration::from_secs(15);
+const LOOK_TIMES: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(60));
+/// How long a round's seeking lasts unless the host says, and the least and most.
+const DEFAULT_SEEK: Duration = Duration::from_mins(4);
+const SEEK_TIMES: (Duration, Duration) = (Duration::from_mins(1), Duration::from_mins(15));
+/// How long the trip back to the start is given before the seeking begins: a warp takes a
+/// second or two, and one from a menu a few more.
+const BACK_TIME: Duration = Duration::from_secs(5);
+/// How long the game rests between rounds.
+const REST_TIME: Duration = Duration::from_secs(5);
+/// The points of the first, second and third to arrive.
+const POINTS: [u32; 3] = [3, 2, 1];
+
+/// A `/whereami`: how many rounds, how long everyone looks, and how long each round's seeking
+/// lasts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub rounds: u8,
+    pub look: Duration,
+    pub seek: Duration,
+}
+
+impl Start {
+    /// Reads what follows `/whereami`: a number of rounds as `5 rounds`, the time to look in
+    /// seconds as `20s`, and the time to seek in minutes as `3m`, in any order.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever typed it, on a setting out of its range, given twice, or
+    /// anything else.
+    pub fn parse(words: &str) -> Result<Self, String> {
+        let (mut rounds, mut look, mut seek) = (None, None, None);
+        let mut words = words.split_whitespace().peekable();
+        while let Some(word) = words.next() {
+            let lower = word.to_ascii_lowercase();
+            let unit = |unit: char| lower.strip_suffix(unit).and_then(number_of);
+            let (slot, what, value) = if let Some(number) = number_of(&lower) {
+                let next = words.next().map(str::to_ascii_lowercase);
+                if !matches!(next.as_deref(), Some("round" | "rounds")) {
+                    return Err(USAGE.to_owned());
+                }
+                (&mut rounds, "number of rounds", number)
+            } else if let Some(seconds) = unit('s') {
+                (&mut look, "time to look", seconds)
+            } else if let Some(minutes) = unit('m') {
+                (&mut seek, "time to seek", minutes.saturating_mul(60))
+            } else {
+                return Err(USAGE.to_owned());
+            };
+            if slot.replace(value).is_some() {
+                return Err(format!("/whereami takes one {what}."));
+            }
+        }
+        let rounds = rounds.map_or(Some(DEFAULT_ROUNDS), |rounds| {
+            u8::try_from(rounds)
+                .ok()
+                .filter(|r| (1..=MOST_ROUNDS).contains(r))
+        });
+        let rounds = rounds.ok_or_else(|| format!("A game has 1 to {MOST_ROUNDS} rounds."))?;
+        let look = look.map_or(DEFAULT_LOOK, Duration::from_secs);
+        if !(LOOK_TIMES.0..=LOOK_TIMES.1).contains(&look) {
+            return Err(format!(
+                "The time to look is {} to {} seconds, as 15s.",
+                LOOK_TIMES.0.as_secs(),
+                LOOK_TIMES.1.as_secs()
+            ));
+        }
+        let seek = seek.map_or(DEFAULT_SEEK, Duration::from_secs);
+        if !(SEEK_TIMES.0..=SEEK_TIMES.1).contains(&seek) {
+            return Err(format!(
+                "The time to seek is {} to {} minutes, as 4m.",
+                SEEK_TIMES.0.as_secs() / 60,
+                SEEK_TIMES.1.as_secs() / 60
+            ));
+        }
+        Ok(Self { rounds, look, seek })
+    }
+}
+
+const USAGE: &str = "Usage: /whereami [3 rounds] [15s] [4m].";
+
+/// The number `word` is, if it is digits alone; one too large to hold is the most there is.
+fn number_of(word: &str) -> Option<u64> {
+    let is_number = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+    is_number.then(|| word.parse().unwrap_or(u64::MAX))
+}
+
+/// The most places a session keeps of where its players stood.
+const MOST_PLACES: usize = 300;
+
+/// The places a session has seen its players stand in: each level and area, past the menus,
+/// in which a player's own latest state had them.
+#[derive(Debug, Default)]
+pub(crate) struct Places {
+    seen: Vec<(i16, u8)>,
+}
+
+impl Places {
+    /// Notes where each player on `roll` stands.
+    pub(crate) fn note(&mut self, roll: &[Present]) {
+        for at in roll.iter().filter_map(|present| present.whereabouts) {
+            let place = (at.level, at.area);
+            if at.level > 1 && !self.seen.contains(&place) && self.seen.len() < MOST_PLACES {
+                self.seen.push(place);
+            }
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (i16, u8)> + '_ {
+        self.seen.iter().copied()
+    }
+}
+
+/// What the game keeps of each entrant.
+#[derive(Debug, Default)]
+struct Standing {
+    points: u32,
+    /// Whether they have been seen away from the round's place since looking at it.
+    left: bool,
+    /// Whether they arrived at the round's place this round.
+    arrived: bool,
+}
+
+/// Where a game of "Where am I?" stands.
+#[derive(Debug)]
+pub(crate) struct WhereAmI {
+    entrants: Entrants<Standing>,
+    start: Start,
+    /// Where the game began, which everyone is taken back to.
+    home: (i16, u8),
+    /// The places a round may be at, and those rounds were at.
+    places: Vec<(i16, u8)>,
+    used: Vec<(i16, u8)>,
+    random: u64,
+    round: u8,
+    phase: RoundPhase,
+    /// The round's place.
+    target: (i16, u8),
+    trip: u8,
+    phase_ends: Instant,
+    seek_began: Instant,
+    hinted: bool,
+    /// How many arrived this round.
+    arrived: usize,
+    version: u64,
+}
+
+fn place_of(roll: &[Present], player: Option<PlayerId>) -> Option<Whereabouts> {
+    let present = roll.iter().find(|present| Some(present.player) == player)?;
+    present.whereabouts
+}
+
+impl WhereAmI {
+    /// A game begun at `now` as `start` asks, by the players on `roll`, from `home`, with its
+    /// rounds at places drawn by `random` from `places`. What everyone is told goes into
+    /// `said`.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, if no player has a Mario in a level, or if no
+    /// place is known that nobody stands in.
+    pub(crate) fn new(
+        start: &Start,
+        roll: &[Present],
+        (home, places): ((i16, u8), Vec<(i16, u8)>),
+        (random, now): (u64, Instant),
+        said: &mut Said,
+    ) -> Result<Self, String> {
+        if roll.iter().all(|present| present.whereabouts.is_none()) {
+            return Err("\"Where am I?\" needs a player in a level.".to_owned());
+        }
+        let mut entrants = Entrants::default();
+        for present in roll {
+            entrants.enter(present, Standing::default());
+        }
+        let places: Vec<(i16, u8)> = places.into_iter().filter(|&place| place != home).collect();
+        let mut game = Self {
+            entrants,
+            start: start.clone(),
+            home,
+            places,
+            used: Vec::new(),
+            random,
+            round: 0,
+            phase: RoundPhase::Rest,
+            target: home,
+            trip: u8::try_from(random % 256).unwrap_or(0),
+            phase_ends: now,
+            seek_began: now,
+            hinted: false,
+            arrived: 0,
+            version: 0,
+        };
+        if !game.next_round(roll, now, said) {
+            return Err(
+                "No place is known that nobody stands in: explore a little first, and \
+                        collect a star or two."
+                    .to_owned(),
+            );
+        }
+        said.everyone.insert(
+            0,
+            format!(
+                "Where am I? {} rounds: look at a place, go back, then find your way there. \
+                 Warps are off.",
+                start.rounds
+            ),
+        );
+        Ok(game)
+    }
+
+    /// Begins the next round, at a place drawn among those nobody on `roll` stands in, those
+    /// not yet used first: whether there was one.
+    fn next_round(&mut self, roll: &[Present], now: Instant, said: &mut Said) -> bool {
+        let taken: Vec<(i16, u8)> = (roll.iter())
+            .filter_map(|present| present.whereabouts)
+            .map(|at| (at.level, at.area))
+            .collect();
+        let free: Vec<(i16, u8)> = (self.places.iter().copied())
+            .filter(|place| !taken.contains(place))
+            .collect();
+        let fresh: Vec<(i16, u8)> = (free.iter().copied())
+            .filter(|place| !self.used.contains(place))
+            .collect();
+        let pool = if fresh.is_empty() { free } else { fresh };
+        self.random = self.random.wrapping_add(1);
+        let Some(&target) = choose(self.random, pool.len(), 1)
+            .first()
+            .and_then(|&index| pool.get(index))
+        else {
+            return false;
+        };
+        self.round += 1;
+        self.target = target;
+        self.used.push(target);
+        self.arrived = 0;
+        self.hinted = false;
+        for entrant in self.entrants.iter_mut() {
+            entrant.part.left = false;
+            entrant.part.arrived = false;
+        }
+        self.enter(RoundPhase::Look, now);
+        said.all(format!(
+            "Round {} of {}: look around! You go back in {} s.",
+            self.round,
+            self.start.rounds,
+            self.start.look.as_secs()
+        ));
+        true
+    }
+
+    /// Enters `phase` at `now`, a new trip with it where everyone is taken somewhere.
+    fn enter(&mut self, phase: RoundPhase, now: Instant) {
+        self.phase = phase;
+        self.phase_ends = now
+            + match phase {
+                RoundPhase::Look => self.start.look,
+                RoundPhase::Back => BACK_TIME,
+                RoundPhase::Seek => self.start.seek,
+                RoundPhase::Rest => REST_TIME,
+            };
+        if matches!(phase, RoundPhase::Look | RoundPhase::Back) {
+            self.trip = self.trip.wrapping_add(1);
+        }
+        self.version += 1;
+    }
+
+    /// Follows the players on `roll`: their names, who is gone for good, and who joined.
+    fn follow_roll(
+        &mut self,
+        roll: &[Present],
+        may_come_back: &dyn Fn(Token) -> bool,
+        said: &mut Said,
+    ) {
+        self.entrants.follow(roll);
+        for gone in self.entrants.drop_gone(may_come_back) {
+            said.all(format!("{} is out of the game: they left.", gone.name));
+        }
+        for present in self.entrants.newcomers(roll) {
+            self.entrants.enter(present, Standing::default());
+            said.all(format!("{} joins \"Where am I?\".", present.name));
+        }
+    }
+
+    /// Scores whoever arrived at the round's place having left it since looking.
+    fn note_arrivals(&mut self, roll: &[Present], now: Instant, said: &mut Said) {
+        let target = self.target;
+        let took = clock(now.saturating_duration_since(self.seek_began));
+        for entrant in self.entrants.iter_mut() {
+            let Some(at) = place_of(roll, entrant.player) else {
+                continue;
+            };
+            let there = (at.level, at.area) == target;
+            if !there {
+                entrant.part.left = true;
+                continue;
+            }
+            if self.phase != RoundPhase::Seek || !entrant.part.left || entrant.part.arrived {
+                continue;
+            }
+            entrant.part.arrived = true;
+            let points = POINTS.get(self.arrived).copied().unwrap_or(0);
+            self.arrived += 1;
+            entrant.part.points += points;
+            let name = &entrant.name;
+            said.all(match points {
+                0 => format!("{name} found the place too, in {took}."),
+                1 => format!("{name} found the place in {took}: 1 point!"),
+                points => format!("{name} found the place in {took}: {points} points!"),
+            });
+        }
+    }
+
+    /// Whether everyone in the session has arrived this round.
+    fn all_arrived(&self) -> bool {
+        let present: Vec<&Standing> = (self.entrants.iter())
+            .filter(|entrant| entrant.player.is_some())
+            .map(|entrant| &entrant.part)
+            .collect();
+        !present.is_empty() && present.iter().all(|part| part.arrived)
+    }
+
+    /// Ends the round's seeking, and says how it stood: whether the game goes on to another.
+    fn end_round(&mut self, now: Instant, said: &mut Said) -> Going {
+        let (level, area) = self.target;
+        said.all(if self.all_arrived() {
+            format!("Everyone found {level}-{area}.")
+        } else {
+            format!("Time is up: the place was {level}-{area}.")
+        });
+        if self.round >= self.start.rounds {
+            self.finish("That was the last round!", said);
+            return Going::Over;
+        }
+        said.everyone.extend(packed("Points:", &self.scores()));
+        self.enter(RoundPhase::Rest, now);
+        Going::On
+    }
+
+    /// Each entrant's points, most first.
+    fn scores(&self) -> Vec<String> {
+        let mut scores: Vec<(&str, u32)> = (self.entrants.iter())
+            .map(|entrant| (entrant.name.as_str(), entrant.part.points))
+            .collect();
+        scores.sort_by_key(|&(_, points)| std::cmp::Reverse(points));
+        (scores.iter())
+            .map(|(name, points)| format!("{name} {points}"))
+            .collect()
+    }
+
+    /// Says how the game ended: the totals, and who won.
+    fn finish(&self, headline: &str, said: &mut Said) {
+        said.all(headline);
+        said.everyone.extend(packed("Points:", &self.scores()));
+        let most = self
+            .entrants
+            .iter()
+            .map(|e| e.part.points)
+            .max()
+            .unwrap_or(0);
+        if most == 0 {
+            said.all("Nobody scored.");
+            return;
+        }
+        let winners: Vec<String> = (self.entrants.iter())
+            .filter(|entrant| entrant.part.points == most)
+            .map(|entrant| entrant.name.clone())
+            .collect();
+        said.all(match winners.as_slice() {
+            [one] => format!("{one} wins with {most} points!"),
+            many => format!("{} share the win with {most} points each!", listed(many)),
+        });
+    }
+}
+
+impl Game for WhereAmI {
+    fn tick(
+        &mut self,
+        roll: &[Present],
+        may_come_back: &dyn Fn(Token) -> bool,
+        now: Instant,
+        said: &mut Said,
+    ) -> Going {
+        self.follow_roll(roll, may_come_back, said);
+        if self.entrants.iter().all(|entrant| entrant.player.is_none()) {
+            self.finish("Nobody is left: the game is over.", said);
+            return Going::Over;
+        }
+        self.note_arrivals(roll, now, said);
+        match self.phase {
+            RoundPhase::Look if now >= self.phase_ends => {
+                said.all("Back to the start: then find your way to the place.");
+                // Only leaving from here on counts: a player still on their way there, or
+                // whose trip there failed, was away before seeing it.
+                for entrant in self.entrants.iter_mut() {
+                    entrant.part.left = false;
+                }
+                self.enter(RoundPhase::Back, now);
+            }
+            RoundPhase::Back if now >= self.phase_ends => {
+                self.seek_began = now;
+                self.enter(RoundPhase::Seek, now);
+                said.all(format!(
+                    "Find it! {} min. 3 points for the first there, 2 for the second, 1 for \
+                     the third.",
+                    self.start.seek.as_secs() / 60
+                ));
+            }
+            RoundPhase::Seek if now >= self.phase_ends || self.all_arrived() => {
+                return self.end_round(now, said);
+            }
+            RoundPhase::Seek => {
+                let half = self.seek_began + self.start.seek / 2;
+                if !self.hinted && now >= half {
+                    self.hinted = true;
+                    said.all(format!("Hint: the place is in level {}.", self.target.0));
+                }
+            }
+            RoundPhase::Rest if now >= self.phase_ends => {
+                if !self.next_round(roll, now, said) {
+                    self.finish(
+                        "No place is left that nobody stands in: the game is over.",
+                        said,
+                    );
+                    return Going::Over;
+                }
+            }
+            RoundPhase::Look | RoundPhase::Back | RoundPhase::Rest => {}
+        }
+        Going::On
+    }
+
+    fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) {
+        self.entrants.came_back(player, shown, given);
+    }
+
+    fn lost(&mut self, player: PlayerId) {
+        self.entrants.lost(player);
+    }
+
+    fn stop(&mut self, by: &str, _now: Instant, said: &mut Said) {
+        self.finish(&format!("{by} ended \"Where am I?\"."), said);
+    }
+
+    fn told(&self, now: Instant) -> Mode {
+        let left = self.phase_ends.saturating_duration_since(now);
+        let seconds = u16::try_from(seconds_up(left)).unwrap_or(MAX_PHASE_SECONDS);
+        let place = match self.phase {
+            RoundPhase::Look => Some(self.target),
+            RoundPhase::Back => Some(self.home),
+            RoundPhase::Seek | RoundPhase::Rest => None,
+        };
+        Mode::WhereAmI(Told {
+            phase: self.phase,
+            seconds_left: seconds.min(MAX_PHASE_SECONDS),
+            trip: self.trip,
+            place,
+        })
+    }
+
+    fn version(&self) -> u64 {
+        self.version
+    }
+
+    fn holds_off(&self) -> Rules {
+        Rules::ALLOWED.with(Rule::Warps, false)
+    }
+}
+
+#[cfg(test)]
+mod tests;

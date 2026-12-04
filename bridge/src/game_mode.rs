@@ -18,6 +18,9 @@
 //! A hunt hides nothing. A hunter wears orange, is held still through the runners' head start,
 //! and may `/goto` a runner though warps are held off, after which `Assist` holds them still a
 //! moment (`may_stalk`), so the runner has a chance to see them come.
+//!
+//! "Where am I?" sends everyone on trips, to the round's place and back to the start: `Assist`
+//! takes each once by its number, as a `/warp` to its level and area, though warps are held off.
 
 use b3313_protocol::{HuntPhase, Mode, Phase, PlayerId};
 use std::time::{Duration, Instant};
@@ -86,6 +89,23 @@ impl GameMode {
             }
             _ => "You seek: your controller is held still until the hiders have hidden.",
         }
+    }
+
+    /// The trip the game asks to take the player on, if it asks one: its number, which is new
+    /// for each, and the level and area, which the player is taken to as `/warp` would.
+    pub(crate) const fn trip(&self) -> Option<(u8, (i16, u8))> {
+        match self.told {
+            Some((Mode::WhereAmI(game), _)) => match game.place {
+                Some(place) => Some((game.trip, place)),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether a game that sends the player on trips is played, whose trips' numbers count.
+    pub(crate) const fn takes_trips(&self) -> bool {
+        matches!(self.told, Some((Mode::WhereAmI(_), _)))
     }
 
     /// Whether `me` may go to `other` by `/goto` though warps are held off: a hunter to a

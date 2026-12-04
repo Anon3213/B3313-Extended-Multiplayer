@@ -209,6 +209,18 @@ pub enum Origin {
     /// The player, with a hunter's `/goto` to a runner, which a hunt lets through though warps
     /// are held off (`b3313_protocol::Hunt::may_stalk`).
     Stalk,
+    /// The game the session plays, which sends the player somewhere though warps are held off
+    /// (`b3313_protocol::WhereAmI`).
+    Game,
+}
+
+impl Origin {
+    /// Whether an order of this sender's goes on though the session has warps turned off: a
+    /// hunter's to a runner, and the game's own.
+    #[must_use]
+    pub const fn passes_warps_off(self) -> bool {
+        matches!(self, Self::Stalk | Self::Game)
+    }
 }
 
 /// How an order went, once it has.

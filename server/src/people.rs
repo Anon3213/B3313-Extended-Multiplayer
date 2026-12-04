@@ -67,6 +67,8 @@ pub(crate) const HOST_HELP: &[&str] = &[
     "many: one star after another.",
     "/hunt [players] [2 runners] [3 stars]",
     "[1 life] [20m]: runners and hunters.",
+    "/whereami [3 rounds] [15s] [4m]: find",
+    "your way to a place you were shown.",
     "/endgame ends the game early.",
     "/end ends the session for everyone.",
 ];
@@ -114,6 +116,8 @@ pub enum ChatCommand {
     Race(crate::race::Start),
     /// Start a hunt.
     Hunt(crate::hunt::Start),
+    /// Start a game of "Where am I?".
+    WhereAmI(crate::where_am_i::Start),
     /// End the game being played.
     EndGame,
 }

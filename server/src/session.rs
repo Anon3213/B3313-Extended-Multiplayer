@@ -14,6 +14,7 @@ use crate::progress::{Allowance, Outcome, SessionProgress};
 use crate::race::{self, Race};
 use crate::rules::{self, SessionRules, Told};
 use crate::stars::StarRecord;
+use crate::where_am_i::{self, Places, WhereAmI};
 use crate::{Command, Config, Event, HitRejection, Listed, Status, TickReport};
 
 use b3313_protocol::metrics::{LinkMeter, LinkReport, REPORT_INTERVAL};
@@ -230,6 +231,8 @@ pub struct Session {
     mode: SessionMode,
     /// The stars of its game the server knows of, which a race may be for.
     stars: StarRecord,
+    /// The places its players stood in, which "Where am I?" takes its rounds to.
+    places: Places,
 }
 
 impl Session {
@@ -437,6 +440,49 @@ impl Session {
         Ok(())
     }
 
+    /// Starts a game of "Where am I?" as `start` asks, by the host or, with no player `by`, the
+    /// server's owner, from where the host stands, or the first player listed in a level for
+    /// the server's owner; everyone is told, and every bridge sent the game.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, while a game is played, while whoever it would
+    /// start from is in no level, or if no place is known that nobody stands in.
+    pub fn start_where_am_i(
+        &mut self,
+        start: &where_am_i::Start,
+        by: Option<PlayerId>,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.mode.may_start()?;
+        let roll = self.roll();
+        let starter = match by {
+            Some(by) => roll.iter().find(|present| present.player == by),
+            None => roll.iter().find(|present| present.whereabouts.is_some()),
+        };
+        let home = (starter.and_then(|present| present.whereabouts))
+            .map(|at| (at.level, at.area))
+            .filter(|&(level, _)| level > 1)
+            .ok_or_else(|| {
+                "\"Where am I?\" starts where the host stands: in a level first.".to_owned()
+            })?;
+        let mut places: Vec<(i16, u8)> = self.places.iter().collect();
+        for place in self.stars.places() {
+            if place.0 > 1 && !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        let random = RandomState::new().hash_one(self.tick);
+        let mut said = Said::default();
+        let game = WhereAmI::new(start, &roll, (home, places), (random, now), &mut said)?;
+        self.mode.start(Box::new(game))?;
+        let who = self.who(by);
+        self.events
+            .push(Event::Game(format!("{who} started \"Where am I?\".")));
+        self.say(said);
+        self.follow_mode();
+        Ok(())
+    }
+
     /// Takes a star the bridge of the player at `index` reported, unless it repeats one
     /// already taken: into what the session knows, and, one their Mario collected, to the game
     /// being played. Taken only from a player whose game runs and whom the server's own latest
@@ -533,12 +579,14 @@ impl Session {
         }
     }
 
-    /// One tick of the game being played, if one is, and what it asks of the session after.
+    /// One tick of the game being played, if one is, and what it asks of the session after;
+    /// and where each player stands is noted, for a game of "Where am I?" later.
     fn mode_turn(&mut self, now: Instant) {
+        let roll = self.roll();
+        self.places.note(&roll);
         if !self.mode.is_playing() {
             return;
         }
-        let roll = self.roll();
         let mut said = Said::default();
         let people = &self.people;
         let may_come_back = |token| people.has_seat_for(token);
@@ -907,6 +955,7 @@ impl Session {
                 self.progress = SessionProgress::default();
                 self.collected = CollectedCoins::default();
                 self.stars = StarRecord::default();
+                self.places = Places::default();
             }
             self.kept_for_game = Some(game);
         }
@@ -1228,6 +1277,7 @@ impl Session {
             ChatCommand::Hide(start) => self.start_hide_and_seek(start, Some(actor), now)?,
             ChatCommand::Race(start) => self.start_race(start, Some(actor), now)?,
             ChatCommand::Hunt(start) => self.start_hunt(start, Some(actor), now)?,
+            ChatCommand::WhereAmI(start) => self.start_where_am_i(start, Some(actor), now)?,
             ChatCommand::EndGame => self.end_game(Some(actor), now)?,
         }
         Ok(())

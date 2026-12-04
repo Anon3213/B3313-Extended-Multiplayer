@@ -336,6 +336,13 @@ stars between them, with no life to spare, for 30 minutes at most. The stars cou
 check as a race's, and a star the server was never told of counts where the runner's program
 says it was, beside their Mario.
 
+A session can also play "Where am I?", which the host starts with `/whereami` (the
+[README](README.md#where-am-i) has its rules), and you with `whereami` at the console, from
+where the first player listed stands: `whereami 5 rounds 20s 6m` plays five rounds, each
+showing a place for 20 seconds and leaving six minutes to find it. Its places are the levels
+and areas the server has seen players in since the session began, with those of the stars in its
+list.
+
 ### Commands for the server owner
 
 Type these into `b3313-server`'s console, or after a `/` in the panel's **Server chat** (on
@@ -352,7 +359,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
-| `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `hunt [players] [2 runners] [3 stars] [1 life] [20m]`, `endgame` | Starts a game of hide-and-seek, a race to one star or a hunt, or ends the one being played (see [Games](#games)) |
+| `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `hunt [players] [2 runners] [3 stars] [1 life] [20m]`, `whereami [3 rounds] [15s] [4m]`, `endgame` | Starts a game of hide-and-seek, a race to one star, a hunt or "Where am I?", or ends the one being played (see [Games](#games)) |
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `reset` | Empties the shared progress, kept or not, and the list of stars found, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
@@ -371,7 +378,7 @@ To mean one version's session, begin the command with that version's word: `a2ae
   session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A
-  player named by name is found in whichever session they are in. `hide`, `race` and
+  player named by name is found in whichever session they are in. `hide`, `race`, `hunt`, `whereami` and
   `endgame` need the word as a command naming a player by number does.
 - With a word, `end` ends that one session: its players are told, and the next to join that
   version begins it afresh. The server goes on running.

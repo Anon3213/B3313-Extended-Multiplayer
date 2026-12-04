@@ -37,6 +37,12 @@ other of two new games, so each must be this version or newer.
   (3 unless said), the hunters when every runner is caught or time is up (20 minutes unless
   said). `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each
   setting. Warps are off, but a hunter may `/goto` a runner, held still five seconds after.
+- **"Where am I?"** The host types `/whereami` (the console's `whereami`) while standing in a
+  level: each round takes everyone to a place someone has been to, for 15 seconds' look, then
+  back to where the host stood, and the first three to find their way there score 3, 2 and 1
+  points. The chat hints at the level at half time. `/whereami 5 rounds 20s 6m` changes the
+  rounds (3 unless said), the time to look and the time to seek (4 minutes unless said). Warps
+  are off but for the game's own trips.
 - **A star claimed away from where it is no longer moves it** in the list of stars the server
   keeps, so a race or a hunt for that star still counts it where it really is.
 

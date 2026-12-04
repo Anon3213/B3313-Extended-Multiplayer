@@ -34,6 +34,7 @@ mod session;
 mod sessions;
 pub mod stars;
 mod upnp;
+pub mod where_am_i;
 
 pub use config::Config;
 pub use console::{Command, Order};

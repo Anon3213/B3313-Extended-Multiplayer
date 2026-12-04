@@ -126,6 +126,8 @@ pub(crate) struct Assist {
     held_still: Option<&'static str>,
     /// Until when a hunter who went to a runner is held still after arriving.
     stalled_until: Option<Instant>,
+    /// The number of the game's last trip taken or refused for good, which is not taken again.
+    trip_taken: Option<u8>,
 }
 
 /// How long a hunter who went to a runner by `/goto` is held still once there: long enough for
@@ -236,8 +238,16 @@ impl Assist {
         let (asked, left_before) = (held.asked, held.bot_left);
         let watching = self.bots.as_ref().is_some_and(Bots::has_bot);
         let asked_nothing = !people.has_orders() && asked.is_empty() && !bot_left && !left_before;
-        let is_busy =
-            self.travel.doing().is_some() || self.pressing.is_some() || self.shooting.is_some();
+        if !people.game().takes_trips() {
+            // Numbers begin anew with each game: one of the next is no trip taken.
+            self.trip_taken = None;
+        }
+        let trip_due =
+            (people.game().trip()).is_some_and(|(trip, _)| self.trip_taken != Some(trip));
+        let is_busy = self.travel.doing().is_some()
+            || self.pressing.is_some()
+            || self.shooting.is_some()
+            || trip_due;
         let is_idle = asked_nothing && !is_busy;
         // A bot that only watches is told of moves soon enough at a tenth of a second.
         let is_look_due = watching
@@ -299,6 +309,7 @@ impl Assist {
         };
         let mut moves = GameMoves { mailbox };
         self.obey_orders(orders, (&seen, &mut moves), (people, me), rules)?;
+        self.take_trip(&seen, &mut moves, people)?;
         // Before what the next bot asked, so that its controller and its order are not taken
         // for the gone one's.
         if left_before {
@@ -387,8 +398,8 @@ impl Assist {
         rules: Rules,
     ) -> io::Result<()> {
         let warps_allowed = rules.allows(Rule::Warps);
-        let stalking = self.travel.origin() == Some(Origin::Stalk);
-        if !warps_allowed && self.travel.may_warp() && !stalking {
+        let passes = self.travel.origin().is_some_and(Origin::passes_warps_off);
+        if !warps_allowed && self.travel.may_warp() && !passes {
             let reports = self.travel.halt(travel::STOPPED_FOR_WARPS, moves)?;
             self.report(people, &reports);
         }
@@ -413,6 +424,40 @@ impl Assist {
                 Err(why) => why,
             };
             people.say_here(&said);
+        }
+        Ok(())
+    }
+
+    /// Takes the player on the trip the game being played asks, once: to its level and area,
+    /// as `/warp` would, though warps are held off. While Mario is not running, as paused or
+    /// between areas, the trip waits; one the bridge refuses, as to a place that stops this
+    /// version of the game, is not tried again, and the player is told why.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be written.
+    fn take_trip(
+        &mut self,
+        seen: &Seen<'_>,
+        moves: &mut impl Moves,
+        people: &mut People,
+    ) -> io::Result<()> {
+        let Some((trip, (level, area))) = people.game().trip() else {
+            return Ok(());
+        };
+        if self.trip_taken == Some(trip) || !seen.playing || seen.paused {
+            return Ok(());
+        }
+        self.trip_taken = Some(trip);
+        let order = Order::Warp {
+            level,
+            area: Some(area),
+        };
+        let (result, reports) = self.travel.order(order, Origin::Game, seen, moves)?;
+        self.report(people, &reports);
+        if let Err(why) = result {
+            people.say_here(&format!(
+                "The game could not take you to {level}-{area}: {why}"
+            ));
         }
         Ok(())
     }
@@ -752,7 +797,7 @@ impl Assist {
             match (report.origin, &mut self.bots) {
                 (Origin::Bot(ticket), Some(bots)) => bots.report(ticket, report),
                 (Origin::Bot(_), None) => {}
-                (Origin::Chat, _) => people.say_here(&report.words),
+                (Origin::Chat | Origin::Game, _) => people.say_here(&report.words),
                 (Origin::Stalk, _) => {
                     people.say_here(&report.words);
                     if report.done {
@@ -822,7 +867,7 @@ fn take_controller(
         for report in &reports {
             match report.origin {
                 Origin::Bot(ticket) => bots.report(ticket, report),
-                Origin::Chat | Origin::Stalk => people.say_here(&report.words),
+                Origin::Chat | Origin::Stalk | Origin::Game => people.say_here(&report.words),
             }
         }
     }
@@ -957,7 +1002,8 @@ mod tests {
     use crate::session::testing::options;
     use crate::travel::{Order, Origin, Other, Report, Seen};
     use b3313_protocol::{
-        ChatLine, HideAndSeek, Hunt, HuntPhase, Message, Mode, Phase, PlayerId, Rule, Rules,
+        ChatLine, HideAndSeek, Hunt, HuntPhase, Message, Mode, Phase, PlayerId, RoundPhase, Rule,
+        Rules, WhereAmI,
     };
     use b3313_server::{Config, StopOnDrop, serve};
     use std::io::{self, BufRead as _, BufReader, Write as _};
@@ -1070,41 +1116,29 @@ mod tests {
         Ok(())
     }
 
-    /// A hunter may `/goto` a runner with warps held off, and only a runner; the trip goes on
-    /// though warps are off, and once there the hunter is held still a moment.
-    #[test]
-    fn a_hunter_goes_to_a_runner_with_warps_off_and_is_held_still_after() -> io::Result<()> {
-        let process = game();
-        make_ready(&process)?;
-        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
-        let id = |n| PlayerId::new(n).unwrap_or_else(|| unreachable!("a number"));
-        let (me, no_warps) = (id(0), Rules::ALLOWED.with(Rule::Warps, false));
+    fn id(number: u8) -> PlayerId {
+        PlayerId::new(number).unwrap_or_else(|| unreachable!("a number"))
+    }
+
+    /// People that were told `mode` is played, with warps turned off.
+    fn told_with_warps_off(me: PlayerId, mode: Mode) -> People {
         let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
-        let mode = Mode::Hunt(Hunt {
-            phase: HuntPhase::Hunting,
-            seconds_left: 600,
-            runners: [id(1)].into_iter().collect(),
-            hunters: [id(0), id(2)].into_iter().collect(),
-        });
         let mut received = Received {
             mode: Some(Some(mode)),
-            rules: Some(no_warps),
+            rules: Some(Rules::ALLOWED.with(Rule::Warps, false)),
             ..Received::default()
         };
         people.receive(me, &mut received, &mut |_| {});
-        let other = |number, name: &str| Other {
-            player: id(number),
-            name: name.to_owned(),
-            place: (9, 1),
-            position: [500.0, 0.0, 0.0],
-            yaw: 0,
-        };
-        let others = [other(1, "Luigi"), other(2, "Peach")];
-        let seen = Seen {
+        people
+    }
+
+    /// A game seen running in 9-1, or paused there, with `others` drawn in it.
+    fn seen_with(others: &[Other], paused: bool) -> Seen<'_> {
+        Seen {
             now: Instant::now(),
             playing: true,
             in_level: true,
-            paused: false,
+            paused,
             place: (9, 1),
             area_loads: 1,
             mario: Mario {
@@ -1120,9 +1154,35 @@ mod tests {
                 camera_yaw: Some(0),
                 floor: None,
             },
-            others: &others,
+            others,
             game: 1,
+        }
+    }
+
+    /// A hunter may `/goto` a runner with warps held off, and only a runner; the trip goes on
+    /// though warps are off, and once there the hunter is held still a moment.
+    #[test]
+    fn a_hunter_goes_to_a_runner_with_warps_off_and_is_held_still_after() -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let (me, no_warps) = (id(0), Rules::ALLOWED.with(Rule::Warps, false));
+        let mode = Mode::Hunt(Hunt {
+            phase: HuntPhase::Hunting,
+            seconds_left: 600,
+            runners: [id(1)].into_iter().collect(),
+            hunters: [id(0), id(2)].into_iter().collect(),
+        });
+        let mut people = told_with_warps_off(me, mode);
+        let other = |number, name: &str| Other {
+            player: id(number),
+            name: name.to_owned(),
+            place: (9, 1),
+            position: [500.0, 0.0, 0.0],
+            yaw: 0,
         };
+        let others = [other(1, "Luigi"), other(2, "Peach")];
+        let seen = seen_with(&others, false);
         let mut moves = GameMoves { mailbox: &mailbox };
         let mut assist = Assist::default();
         let mut obey = |assist: &mut Assist, people: &mut People, line: &str| {
@@ -1158,6 +1218,52 @@ mod tests {
         assist.hold_still(&mailbox, &mut people, me, later)?;
         assert_eq!(assist.held_still, None);
         assert_eq!(mailbox.pad_frames_left()?, 0, "let go");
+        Ok(())
+    }
+
+    /// The game's trip is taken once by its number, though warps are off, and waits while the
+    /// game is paused; one to a place no warp may go is refused once, for good.
+    #[test]
+    fn a_trip_of_the_games_is_taken_once_and_waits_out_a_pause() -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut moves = GameMoves { mailbox: &mailbox };
+        let trip = |trip, place| {
+            Mode::WhereAmI(WhereAmI {
+                phase: RoundPhase::Look,
+                seconds_left: 15,
+                trip,
+                place: Some(place),
+            })
+        };
+        let me = id(0);
+        let mut people = told_with_warps_off(me, trip(7, (9, 2)));
+        let mut assist = Assist::default();
+        let no_warps = Rules::ALLOWED.with(Rule::Warps, false);
+        assist.take_trip(&seen_with(&[], true), &mut moves, &mut people)?;
+        assert_eq!(assist.travel.doing(), None, "paused: it waits");
+        assist.take_trip(&seen_with(&[], false), &mut moves, &mut people)?;
+        assert_eq!(assist.travel.origin(), Some(Origin::Game));
+        assert_eq!(assist.trip_taken, Some(7));
+        let seen = seen_with(&[], false);
+        assist.obey_orders(Vec::new(), (&seen, &mut moves), (&mut people, me), no_warps)?;
+        assert_eq!(
+            assist.travel.origin(),
+            Some(Origin::Game),
+            "goes on with warps off"
+        );
+        // Taken once: stopped, it is not taken again.
+        let stop = vec![Ok(Order::Stop)];
+        assist.obey_orders(stop, (&seen, &mut moves), (&mut people, me), no_warps)?;
+        assist.take_trip(&seen, &mut moves, &mut people)?;
+        assert_eq!(assist.travel.doing(), None);
+
+        // Level 1 is the title screen.
+        let mut people = told_with_warps_off(me, trip(8, (1, 0)));
+        assist.take_trip(&seen, &mut moves, &mut people)?;
+        assert_eq!(assist.travel.doing(), None);
+        assert_eq!(assist.trip_taken, Some(8), "refused for good");
         Ok(())
     }
 
