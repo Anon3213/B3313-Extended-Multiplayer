@@ -11,14 +11,15 @@ use std::net::IpAddr;
 pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
                         | unban <IP address> | bans | mod <player> | unmod <player> | \
                         host <player> | allow <rule> | forbid <rule> | say <message> | reset | \
-                        hide [player] [30s] [3m] | race [10m] [new] | endgame | invite | \
+                        hide [player] [30s] [3m] | race [10m] [new] [many] | endgame | invite | \
                         restart | end. A player \
                         is their number from list, or their name; a rule is warps or bots, \
                         which status shows; hide starts hide-and-seek, the player named or one \
                         chosen at random seeking first, with seconds to hide and minutes to \
                         seek; race starts a race to one star the players collected, or with \
-                        new one seen that nobody has, for the minutes given; endgame ends \
-                        either. The server has a \
+                        new one seen that nobody has, for the minutes given, and with many \
+                        to one star after another; endgame ends \
+                        any game. The server has a \
                         session for each version of the game: begin a command with a \
                         version's word (a2ae, v102h3, v102h3ua, or other for a version this \
                         server does not know) to mean that session alone, as `a2ae kick 3` \

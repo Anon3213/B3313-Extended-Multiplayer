@@ -5,7 +5,9 @@ use super::{NO_STAR_COLLECTED, NO_STAR_UNCOLLECTED, STAR_HEIGHT, STAR_REACH, Sta
 use crate::Event;
 use crate::mode::table::{Table, at, contains, home, star};
 use crate::stars::Pool;
-use b3313_protocol::{Mode, Packet, PlayerState, Race as Told, Rule, Rules, Sighting, Stream};
+use b3313_protocol::{
+    Mode, Packet, PlayerState, Race as Told, Rule, Rules, Sighting, Star, Stream,
+};
 use std::time::Duration;
 
 /// The star the probe of a running A2AE game found, and one beside it in another area.
@@ -57,10 +59,16 @@ fn race_takes_a_length_and_new_in_any_order_and_refuses_what_it_does_not_know() 
     let start = |minutes: u64, pool| Start {
         length: Duration::from_secs(minutes * 60),
         pool,
+        series: false,
     };
     assert_eq!(Start::parse(""), Ok(start(10, Pool::Collected)));
     assert_eq!(Start::parse("NEW 15M"), Ok(start(15, Pool::Uncollected)));
     assert_eq!(Start::parse("3m new"), Ok(start(3, Pool::Uncollected)));
+    let many = Start {
+        series: true,
+        ..start(5, Pool::Uncollected)
+    };
+    assert_eq!(Start::parse("many 5m NEW"), Ok(many));
     let console = crate::Command::parse("race 20m");
     assert_eq!(
         console,
@@ -356,4 +364,161 @@ fn the_servers_owner_starts_and_ends_a_race() {
         "The server's owner ended the race."
     ));
     assert_eq!(race(&table, 0), None);
+}
+
+/// Three stars of three areas, each with where a Mario stands to take it.
+fn three_stars() -> [(Star, PlayerState); 3] {
+    [
+        (star(TEN_ONE, PARAMETERS, STAR_AT), on_the_star()),
+        (
+            star(TEN_TWO, 9, [0.0, 0.0, 0.0]),
+            at(TEN_TWO, [40.0, -100.0, 0.0]),
+        ),
+        (
+            star((11, 1), 5, [100.0, 0.0, 100.0]),
+            at((11, 1), [100.0, 0.0, 100.0]),
+        ),
+    ]
+}
+
+/// A table whose players collected the first `count` of `three_stars` before, and are all
+/// back home.
+fn table_knowing_stars(names: &[&str], count: usize) -> Table {
+    let mut table = Table::new(names);
+    for (star, standing) in three_stars().into_iter().take(count) {
+        table.collect(1, standing, star);
+    }
+    table.put(1, Some(home(1)));
+    table.settle();
+    table.heard_by_all();
+    table
+}
+
+/// The player at `port` goes to each star in turn and takes it, until one counts for them in
+/// a series; then goes home. Whether one did.
+fn win_one(table: &mut Table, port: u16) -> bool {
+    table.heard_by_all();
+    for (star, standing) in three_stars() {
+        table.collect(port, standing, star);
+        if contains(&table.heard(port), "so far!") {
+            table.put(port, Some(home(port)));
+            table.settle();
+            return true;
+        }
+    }
+    false
+}
+
+/// With `many`, a star won scores for its taker and draws another, never one won already in
+/// the race; once none is left the race is over, and the most stars wins.
+#[test]
+fn a_series_draws_a_star_after_each_won_and_never_one_won_already() {
+    let mut table = table_knowing_stars(&["Mario", "Luigi"], 2);
+    table.say(0, "/race many 10m");
+    assert!(contains(&table.heard(1), "Collect the most stars"));
+    let [(first, at_first), (second, at_second), _] = three_stars();
+    // Luigi takes either star, the other first if it is not the race's, then the first
+    // again, which is never drawn twice; the second of the two to count ends it.
+    let mut counted = 0;
+    for (star, standing) in [(first, at_first), (second, at_second), (first, at_first)] {
+        table.collect(1, standing, star);
+        let said = table.heard(0);
+        if !contains(&said, "so far!") {
+            continue;
+        }
+        counted += 1;
+        assert!(
+            contains(&said, "Luigi collected the star in 0:"),
+            "{said:?}"
+        );
+        if counted == 1 {
+            assert!(contains(&said, "1 star so far!"), "{said:?}");
+            assert!(contains(&said, "Next star! Hint:"), "{said:?}");
+            assert!(race(&table, 0).is_some(), "the race goes on");
+        } else {
+            assert!(contains(&said, "2 stars so far!"), "{said:?}");
+        }
+    }
+    assert_eq!(counted, 2);
+    let said = table.heard(1);
+    assert!(
+        contains(&said, "Every star known has been raced to"),
+        "{said:?}"
+    );
+    assert!(contains(&said, "Stars: Luigi 2."), "{said:?}");
+    assert!(
+        contains(&said, "Luigi wins the race with 2 stars!"),
+        "{said:?}"
+    );
+    assert_eq!(race(&table, 0), None);
+    assert_eq!(table.rules.get(&0), Some(&Rules::ALLOWED), "warps back");
+}
+
+/// When a series' time is up, the most stars wins, shared on a tie; with none taken, nobody
+/// wins.
+#[test]
+fn a_series_ends_with_the_most_stars_and_a_tie_is_shared() {
+    let mut table = table_knowing_stars(&["Mario", "Luigi", "Peach"], 3);
+    table.say(0, "/race many 2m");
+    assert!(win_one(&mut table, 0) && win_one(&mut table, 1));
+    table.heard_by_all();
+    table.pass(Duration::from_mins(2));
+    let said = table.heard(2);
+    assert!(contains(&said, "Time is up!"), "{said:?}");
+    assert!(contains(&said, "Stars: Mario 1, Luigi 1."), "{said:?}");
+    assert!(
+        contains(&said, "Mario and Luigi share the win with 1 star each!"),
+        "{said:?}"
+    );
+    assert_eq!(race(&table, 0), None);
+
+    table.say(0, "/race many 2m");
+    table.pass(Duration::from_mins(2));
+    let said = table.heard(2);
+    assert!(contains(&said, "Nobody collected a star."), "{said:?}");
+    assert!(!contains(&said, "wins the race"), "{said:?}");
+}
+
+/// A star of a series is hinted at on a clock of its own: its level at once, its area two
+/// minutes after it was drawn, how near the racers are every two minutes after that; each
+/// star drawn begins its hints anew.
+#[test]
+fn each_star_of_a_series_has_its_own_hints_from_when_it_was_drawn() {
+    let mut table = table_knowing_stars(&["Mario", "Luigi"], 3);
+    table.say(0, "/race many 20m");
+    assert!(contains(
+        &table.heard(1),
+        "Hint: the star waits somewhere in level"
+    ));
+    table.pass(Duration::from_secs(115));
+    assert_eq!(table.heard(1), Vec::<String>::new());
+    table.pass(Duration::from_secs(5));
+    assert!(contains(&table.heard(1), "Hint: it is in area"));
+    table.pass(Duration::from_mins(2));
+    assert!(contains(&table.heard(1), "nobody is in its area yet"));
+    table.pass(Duration::from_mins(2));
+    assert!(contains(&table.heard(1), "nobody is in its area yet"));
+
+    assert!(win_one(&mut table, 0));
+    table.heard_by_all();
+    table.pass(Duration::from_secs(110));
+    assert_eq!(table.heard(1), Vec::<String>::new(), "begun anew");
+    table.pass(Duration::from_secs(10));
+    assert!(contains(&table.heard(1), "Hint: it is in area"));
+    // A joiner is told the race, and the hints of the star raced to now.
+    table.join(2, "Peach");
+    table.settle();
+    let told = table.heard(2);
+    assert!(
+        contains(&told, "collect the most stars, one after another"),
+        "{told:?}"
+    );
+    assert!(contains(&told, "Hint: it is in area"), "{told:?}");
+    table.say(0, "/endgame");
+    let said = table.heard(1);
+    assert!(contains(&said, "Mario ended the race."), "{said:?}");
+    assert!(
+        contains(&said, "Mario wins the race with 1 star!"),
+        "{said:?}"
+    );
 }

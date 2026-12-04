@@ -62,8 +62,9 @@ pub(crate) const HOST_HELP: &[&str] = &[
     "<player>: a name, or a number in /list.",
     "/hide [player]: start hide-and-seek,",
     "45s to hide, 8m to seek if given.",
-    "/race [15m] [new]: race to a star,",
-    "new for one nobody has collected.",
+    "/race [15m] [new] [many]: star race,",
+    "new: for one nobody has collected,",
+    "many: one star after another.",
     "/endgame ends the game early.",
     "/end ends the session for everyone.",
 ];

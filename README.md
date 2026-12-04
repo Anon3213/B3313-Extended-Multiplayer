@@ -245,7 +245,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/forbid warps`, `/allow warps` | Host | Turns off, or allows again, `/warp`, `/goto`, `/follow` and a bot's warps, for everyone in the session |
 | `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
 | `/hide [player] [30s] [3m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, with as many more chosen at random as the number of players asks; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 3 unless given) |
-| `/race [10m] [new]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected |
+| `/race [10m] [new] [many]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected; with `many`, to one star after another, the most stars winning |
 | `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
@@ -340,6 +340,11 @@ where the star was. Anyone who joins meanwhile races too, and is told the hints 
   server has their Mario in that star's area, beside where it is: so nobody wins by saying so
   from elsewhere, and a player at a menu or out of a level cannot win until they are back in
   one.
+- **One star after another.** `/race many` draws a new star each time one is collected, never
+  one already won in that race, and counts each player's stars. When time is up, or no star
+  the server knows is left, the most stars wins, and players tied for the most share the win.
+  Each star is hinted at from when it was drawn: its level at once, its area two minutes
+  later, and how near the racers are every two minutes after that.
 - Warps are off for everyone while it runs, as `/warp` or `/goto` would decide it, and are as
   the host last chose them once it ends. `/track` and `/ping` work as ever.
 

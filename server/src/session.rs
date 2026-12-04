@@ -396,8 +396,13 @@ impl Session {
         let game = Race::new(start, &pool, &self.roll(), (random, now), &mut said)?;
         self.mode.start(Box::new(game))?;
         let who = self.who(by);
+        let race = if start.series {
+            "a race to one star after another"
+        } else {
+            "a race to one star"
+        };
         self.events
-            .push(Event::Game(format!("{who} started a race to one star.")));
+            .push(Event::Game(format!("{who} started {race}.")));
         self.say(said);
         self.follow_mode();
         Ok(())
@@ -423,10 +428,7 @@ impl Session {
             .filter(|_| player.is_running(now))
             .map(|(_, state)| Whereabouts::of(&state));
         let is_there = at.is_some_and(|at| {
-            let [x, y, z] = star.position.get();
-            let [at_x, at_y, at_z] = at.position;
-            let in_reach = (at_x - x).hypot(at_z - z) <= race::STAR_REACH
-                && (at_y - y).abs() <= race::STAR_HEIGHT;
+            let in_reach = race::is_within_reach(star.position.get(), &at);
             (at.level, at.area) == (star.level, star.area)
                 && (news.sighting == Sighting::Seen || in_reach)
         });

@@ -21,6 +21,12 @@ play together, and the next that does not will be 0.6.0.
   host names among them. A seeker's punch or kick that lands on a hider finds them, as a
   touch does. A hider who dies seeks from then on, but their first death in a game is
   forgiven, and they are told so.
+- **A race to one star after another.** `/race many` (the console's `race many`) draws a new
+  star each time one is collected, never one already won in that race, and counts each
+  player's stars. When time is up, or no star known is left, the most stars wins, and a tie
+  is shared. Each star is hinted at from when it was drawn: its level at once, its area two
+  minutes later, and how near the racers are every two minutes after that. `/race` without
+  `many` is as before.
 
 ## 0.5.2
 

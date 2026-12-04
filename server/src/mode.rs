@@ -74,6 +74,8 @@ pub(crate) struct Collected<'a> {
 pub(crate) enum Judged {
     /// Nothing: it is no star the game is about.
     Nothing,
+    /// It counted toward the game, which goes on.
+    Counted,
     /// It won the game, which is over and said how.
     Won,
     /// It is the game's star, but the server did not have the player where it was: it did

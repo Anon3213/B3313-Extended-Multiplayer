@@ -301,8 +301,9 @@ within an area, and a player who breaks the agreement can be kicked or banned.
 
 A session can play a game of hide-and-seek, which the host starts with `/hide` and ends with
 `/endgame` (the [README](README.md#hide-and-seek) has its rules). You do the same at the
-console with `hide` and `endgame`: `hide Luigi 45s 8m` has Luigi seek first, with 45 seconds
-to hide and 8 minutes to seek; with no player named, one in a level is chosen at random. While
+console with `hide` and `endgame`: `hide Luigi 45s 8m` has Luigi among the first seekers, with 45 seconds
+to hide and 8 minutes to seek; the rest of them, or all with no player named, are chosen at
+random among the players in a level. While
 a game runs, warps are off in that session whatever you or the host chose, and are as last
 chosen once it ends; a `forbid` or `allow` meanwhile is kept for then. What the game says in the
 chat goes to the log too, marked `Game:`, among the **Gameplay** lines.
@@ -315,8 +316,8 @@ elsewhere.
 
 A session can also race to one star, which the host starts with `/race` (the
 [README](README.md#a-race-to-one-star) has its rules), and you with `race` at the console:
-`race 15m` lasts 15 minutes (2 to 30, 10 unless given), and `race new` is for a star seen and
-never collected. The race is for one of the stars in the list kept beside the save (see
+`race 15m` lasts 15 minutes (2 to 30, 10 unless given), `race new` is for a star seen and
+never collected, and `race many` races to one star after another, the most stars winning. The race is for one of the stars in the list kept beside the save (see
 [Shared progress](#shared-progress)); with none of the kind asked for, it says so. The chat,
 and so the log, tells only hints until the race is over, and then where the star was.
 
@@ -343,7 +344,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
-| `hide [player] [30s] [5m]`, `race [10m] [new]`, `endgame` | Starts a game of hide-and-seek or a race to one star, or ends the one being played (see [Games](#games)) |
+| `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `endgame` | Starts a game of hide-and-seek or a race to one star, or ends the one being played (see [Games](#games)) |
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `reset` | Empties the shared progress, kept or not, and the list of stars found, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
