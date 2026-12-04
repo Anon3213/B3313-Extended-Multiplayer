@@ -429,7 +429,8 @@ window size, and comes in a few hundredths of a second. It is there to be read o
 emulator keeps the picture in the game's memory. Parallel Launcher's ParallelN64 does with
 its GLideN64 graphics plugin as Parallel Launcher sets it up, which is what this was tried
 with; where the picture is not kept, as with GLideN64's framebuffer emulation turned off,
-`picture` is refused and says so. A picture of
+`picture` is refused and says so. The recompiled game never keeps it there, so `picture` is
+always refused for a game played in it. A picture of
 640 by 480 is some 30 to 100 KB as a file, a third more in base64: the busier the picture, the
 larger. Fewer `bits` of each color make a busy one much smaller, four about two thirds of the
 size and three under half, and still plain to see. A JPEG keeps every color and makes a busy

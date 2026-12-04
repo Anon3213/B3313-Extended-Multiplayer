@@ -20,6 +20,13 @@ play together, and the next that does not will be 0.6.0.
   Preferences page has it as a switch, and `b3313-bridge play` takes `--no-health` or
   `B3313_HEALTH=off`. A player's health is told only by a bridge of this version, so a player
   on an older one is named alone.
+- **The game can be played in a recompiled program in place of the emulator**, for whoever
+  has one (it is not released with this program): **Recompiled game** on the Play page, or
+  `b3313-bridge play --recomp <program>` (`B3313_RECOMP`). Its players and the emulator's
+  play together. A bot can't take its picture, and it can't join a server that keeps the save
+  its players play. A program that refuses the ROM is reported in its own words.
+- The command line's bridge says "Started the game" when it starts one, no longer naming
+  RetroArch, which it may not be.
 
 ## 0.5.2
 

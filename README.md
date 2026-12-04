@@ -86,6 +86,15 @@ won't see them. (A server run by an older version of this program has one sessio
 that session plays another version you won't be let in, and the panel tells you which
 version it plays.)
 
+#### In the recompiled game, if you have it
+
+The game can also be played as a native program, recompiled from the multiplayer ROM of
+Unabandoned A2 Anniversary Edition, in place of the emulator. It is not released with this
+program. If you have it, choose it under **Recompiled game** on **Play**, and Join starts it
+with your multiplayer ROM, which must be the one it was made from; **Use the emulator** goes
+back. Its players and the emulator's play together. A bot can't take its picture, and it
+can't join a server that keeps the save its players play.
+
 ### 3. Or host your own
 
 1. If you want a password, set one on the **Server settings** page.
