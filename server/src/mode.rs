@@ -63,10 +63,14 @@ pub(crate) enum Going {
 /// server's own latest state of them, which came within a second, has them.
 #[derive(Debug)]
 pub(crate) struct Collected<'a> {
+    pub player: PlayerId,
     /// The player's name, as the chat says it.
     pub name: String,
     pub star: &'a Star,
     pub at: Whereabouts,
+    /// Where the session knew this star to be before this report, if it knew it: seen as an
+    /// area placed it, or as someone collected it before.
+    pub recorded: Option<[f32; 3]>,
 }
 
 /// What a game made of a star collected.

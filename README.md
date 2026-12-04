@@ -246,6 +246,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
 | `/hide [player] [30s] [3m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, with as many more chosen at random as the number of players asks; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 3 unless given) |
 | `/race [10m] [new] [many]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected; with `many`, to one star after another, the most stars winning |
+| `/hunt [players] [2 runners] [3 stars] [1 life] [20m]` | Host | Starts a [hunt](#a-hunt): the players named, with commas between, and as many more as asked run and collect the stars asked for, with the lives given to spare, while everyone else hunts them for the minutes given (5 to 60, 20 unless given) |
 | `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
@@ -264,8 +265,8 @@ These six are carried out by your own game, and only change your own game:
 
 Level and area numbers are the ones the player list shows, as "9-2". A number that is no level
 to play in, as 1, the title screen, or one that stops the game, is refused. Any player can use these in their own game, unless
-the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops. `/stop`, `/map`
-and `/track` always work.
+the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops, but for a
+hunter's `/goto` to a runner in a [hunt](#a-hunt). `/stop`, `/map` and `/track` always work.
 
 The server owner chooses whether a session allows warps and bots from the start (the settings
 `allow_warps` and `allow_bots`, on the panel's **Settings** page), and the host can change it
@@ -350,6 +351,37 @@ where the star was. Anyone who joins meanwhile races too, and is told the hints 
 
 A program changed to say its player took the star could win from beside the star without
 taking it; it would still have to find the star from the hints and get there.
+
+### A hunt
+
+The host starts a hunt with `/hunt` (the server owner with `hunt` at the server's console),
+which needs two players with a Mario in a level. A few players run, and collect stars
+together, while everyone else hunts them: one runner among up to four players in a level, a
+quarter of them among more, unless the host says `2 runners`. Players the host names run, with
+commas between their names, as `/hunt Luigi, Peach`; the rest are chosen at random. Someone in
+a level always hunts.
+
+- **The head start.** For ten seconds each hunter's Mario is held still.
+- **Lives.** Each death of a runner's, and each punch or kick of a hunter's that lands on one,
+  costs the runner a life; for three seconds after, nothing costs another. A runner who loses a
+  life with none left is caught, and hunts from then on. Runners have one life to spare unless
+  the host says, as `0 lives` or `3 lives`.
+- **Stars.** The runners win once they have collected, between them, as many stars as the host
+  asked for (3 unless said, as `5 stars`): any star, had before or not, each counted once. As
+  in a race, a star counts only if the server has the runner's Mario beside it.
+- **The end.** The hunters win when every runner is caught, or when time is up (20 minutes
+  unless said, 5 to 60, as `30m`). The chat says who collected which stars and who was caught
+  by whom.
+
+While a hunt runs, hunters wear orange and nobody else may, warps are off for everyone, and no
+punch lands between two hunters or two runners, nor any during the head start. A hunter may
+still `/goto` a runner, and is held still for five seconds on arriving, so the runner sees them
+come. A player who joins hunts.
+
+Nothing is hidden in a hunt. A program changed not to hold its hunter still gains those
+seconds; one changed to claim stars still needs its Mario where the server knows each star is,
+though a star the server never saw, such as one a box gives, it could claim from anywhere its
+Mario stands.
 
 ## Bots
 

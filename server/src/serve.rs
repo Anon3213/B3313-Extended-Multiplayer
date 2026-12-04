@@ -193,6 +193,7 @@ impl Server<'_> {
         let outcome = match command {
             Command::Hide(start) => session.start_hide_and_seek(start, None, now),
             Command::Race(start) => session.start_race(start, None, now),
+            Command::Hunt(start) => session.start_hunt(start, None, now),
             _ => session.end_game(None, now),
         };
         outcome.err().map(failed)
@@ -269,7 +270,7 @@ impl Server<'_> {
                 self.sessions.set_rule(game, rule, allowed);
                 (Vec::new(), None)
             }
-            Command::Hide(_) | Command::Race(_) | Command::EndGame => {
+            Command::Hide(_) | Command::Race(_) | Command::Hunt(_) | Command::EndGame => {
                 one(self.obey_game(game, &command))
             }
             Command::End => self.obey_end(game, asker),

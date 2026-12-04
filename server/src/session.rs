@@ -4,6 +4,7 @@
 use crate::coins::{CoinAllowance, CollectedCoins};
 use crate::commands;
 use crate::hide_and_seek::{HideAndSeek, Start};
+use crate::hunt::{self, Hunt};
 use crate::limits::LogLimit;
 use crate::mode::{Collected, Judged, Present as InGame, Said, SessionMode};
 use crate::movement::{Movement, Verdict};
@@ -408,6 +409,34 @@ impl Session {
         Ok(())
     }
 
+    /// Starts a hunt as `start` asks, by the host or, with no player `by`, the server's owner;
+    /// everyone is told, and every bridge sent the game.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, while a game is played, if a runner named is not
+    /// here, while fewer than two players have a Mario in a level, or if nobody would hunt.
+    pub fn start_hunt(
+        &mut self,
+        start: &hunt::Start,
+        by: Option<PlayerId>,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.mode.may_start()?;
+        let named = (start.runners.iter())
+            .map(|target| self.people.find(target))
+            .collect::<Result<Vec<_>, _>>()?;
+        let random = RandomState::new().hash_one(self.tick);
+        let mut said = Said::default();
+        let game = Hunt::new(start, &self.roll(), &named, (random, now), &mut said)?;
+        self.mode.start(Box::new(game))?;
+        let who = self.who(by);
+        self.events
+            .push(Event::Game(format!("{who} started a hunt.")));
+        self.say(said);
+        self.follow_mode();
+        Ok(())
+    }
+
     /// Takes a star the bridge of the player at `index` reported, unless it repeats one
     /// already taken: into what the session knows, and, one their Mario collected, to the game
     /// being played. Taken only from a player whose game runs and whom the server's own latest
@@ -438,22 +467,29 @@ impl Session {
             }
             return;
         };
-        self.stars.take(news.sighting, star);
         if news.sighting == Sighting::Seen {
+            self.stars.take(news.sighting, star);
             return;
         }
         let collected = Collected {
+            player: id,
             name: self.people.name_of(id),
             star,
             at,
+            recorded: self.stars.known(star).map(|known| known.position),
         };
         let mut said = Said::default();
         let judged = self.mode.star_collected(&collected, now, &mut said);
-        if judged == Judged::Refused
-            && let Some(player) = self.players.get_mut(index).and_then(Option::as_mut)
-            && player.star_refusals.allow(now)
-        {
-            self.events.push(Event::StarRefused(id));
+        // A collection the game refused, as away from where the star is, is not where the
+        // record keeps it from then on.
+        if judged == Judged::Refused {
+            if let Some(player) = self.players.get_mut(index).and_then(Option::as_mut)
+                && player.star_refusals.allow(now)
+            {
+                self.events.push(Event::StarRefused(id));
+            }
+        } else {
+            self.stars.take(news.sighting, star);
         }
         self.say(said);
         if judged == Judged::Won {
@@ -1191,6 +1227,7 @@ impl Session {
             ChatCommand::Ping => self.ping(actor, now)?,
             ChatCommand::Hide(start) => self.start_hide_and_seek(start, Some(actor), now)?,
             ChatCommand::Race(start) => self.start_race(start, Some(actor), now)?,
+            ChatCommand::Hunt(start) => self.start_hunt(start, Some(actor), now)?,
             ChatCommand::EndGame => self.end_game(Some(actor), now)?,
         }
         Ok(())

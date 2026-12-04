@@ -121,14 +121,17 @@ pub(crate) struct Assist {
     shooting: Option<Shooting>,
     /// When the others in the session were last told that a bot plays this game.
     announced: Option<Instant>,
-    /// Whether the game being played holds the controller still, as a seeker's while the
-    /// hiders hide.
-    held_still: bool,
+    /// Why the controller is held still, if the game being played holds it: as a seeker's
+    /// while the hiders hide, what the player or a bot is told of what would move Mario.
+    held_still: Option<&'static str>,
+    /// Until when a hunter who went to a runner is held still after arriving.
+    stalled_until: Option<Instant>,
 }
 
-/// What the player or a bot is told of what would move Mario while the game being played holds
-/// the controller still.
-const HELD_STILL: &str = "You seek: your controller is held still until the hiders have hidden.";
+/// How long a hunter who went to a runner by `/goto` is held still once there: long enough for
+/// the runner to see them come and set off, as a hunter who walked there would be seen.
+const STALL_AFTER_STALKING: Duration = Duration::from_secs(5);
+const STALLED: &str = "You went to a runner: your controller is held still for a moment.";
 /// How many of the game's frames each hold of the controller still lasts, and how few may be
 /// left of it before it is given again: two seconds at the game's thirty a second, so that one
 /// a bridge stopped giving lets go soon, given again long before it runs out.
@@ -295,7 +298,7 @@ impl Assist {
             game: mailbox.game()?,
         };
         let mut moves = GameMoves { mailbox };
-        self.obey_orders(orders, (&seen, &mut moves), people, rules)?;
+        self.obey_orders(orders, (&seen, &mut moves), (people, me), rules)?;
         // Before what the next bot asked, so that its controller and its order are not taken
         // for the gone one's.
         if left_before {
@@ -334,18 +337,27 @@ impl Assist {
         me: PlayerId,
         now: Instant,
     ) -> io::Result<()> {
-        let still = people.game().holds_still(me, now);
-        if !(still || self.held_still) || !mailbox.is_ready()? {
+        let game = people.game();
+        let why = if game.holds_still(me, now) {
+            Some(game.why_still())
+        } else {
+            let stalled = self.stalled_until.is_some_and(|until| now < until);
+            stalled.then_some(STALLED)
+        };
+        if why.is_none() && self.stalled_until.is_some_and(|until| now >= until) {
+            self.stalled_until = None;
+        }
+        if (why.is_none() && self.held_still.is_none()) || !mailbox.is_ready()? {
             return Ok(());
         }
-        if !still {
-            self.held_still = false;
+        let Some(why) = why else {
+            self.held_still = None;
             return mailbox.hold_pad(&HeldPad::default());
-        }
-        if !std::mem::replace(&mut self.held_still, true) {
+        };
+        if self.held_still.replace(why).is_none() {
             let mut moves = GameMoves { mailbox };
             if self.travel.doing().is_some() {
-                let reports = self.travel.halt(HELD_STILL, &mut moves)?;
+                let reports = self.travel.halt(why, &mut moves)?;
                 self.report(people, &reports);
             }
             match &mut self.bots {
@@ -366,21 +378,32 @@ impl Assist {
 
     /// Carries out the commands the player sent for their own game, and says in the chat how
     /// each went; but first stops what Mario was doing if it warps him and `rules` have warps
-    /// turned off, as they refuse any command that would.
+    /// turned off, as they refuse any command that would, but a hunter's `/goto` to a runner.
     fn obey_orders(
         &mut self,
         orders: Vec<Result<Order, String>>,
         (seen, moves): (&Seen<'_>, &mut impl Moves),
-        people: &mut People,
+        (people, me): (&mut People, PlayerId),
         rules: Rules,
     ) -> io::Result<()> {
         let warps_allowed = rules.allows(Rule::Warps);
-        if !warps_allowed && self.travel.may_warp() {
+        let stalking = self.travel.origin() == Some(Origin::Stalk);
+        if !warps_allowed && self.travel.may_warp() && !stalking {
             let reports = self.travel.halt(travel::STOPPED_FOR_WARPS, moves)?;
             self.report(people, &reports);
         }
         for order in orders {
+            let stalks = match &order {
+                Ok(Order::Goto(name)) => travel::find(seen.others, name)
+                    .is_ok_and(|other| people.game().may_stalk(me, other.player)),
+                _ => false,
+            };
             let said = match order {
+                Ok(order) if stalks => {
+                    let (result, reports) = self.travel.order(order, Origin::Stalk, seen, moves)?;
+                    self.report(people, &reports);
+                    result.unwrap_or_else(|why| why)
+                }
                 Ok(order) if order.warps() && !warps_allowed => travel::WARPS_TURNED_OFF.to_owned(),
                 Ok(order) => {
                     let (result, reports) = self.travel.order(order, Origin::Chat, seen, moves)?;
@@ -583,11 +606,14 @@ impl Assist {
         let warps_allowed = people.rules().allows(Rule::Warps);
         let held = self.held_still;
         match request {
-            Request::Travel(order) if held && order != Order::Stop => {
-                bots.refuse(ticket, HELD_STILL);
+            Request::Travel(order)
+                if order != Order::Stop
+                    && let Some(why) = held =>
+            {
+                bots.refuse(ticket, why);
             }
-            Request::Pad(_) | Request::Press(_) | Request::Teleport(_) if held => {
-                bots.refuse(ticket, HELD_STILL);
+            Request::Pad(_) | Request::Press(_) | Request::Teleport(_) if let Some(why) = held => {
+                bots.refuse(ticket, why);
             }
             Request::Travel(order) if order.warps() && !warps_allowed => {
                 bots.refuse(ticket, travel::WARPS_TURNED_OFF);
@@ -720,12 +746,19 @@ impl Assist {
     }
 
     /// Tells whoever sent each order how it went: the player in the chat, a bot by its ticket.
+    /// A hunter who went to a runner is held still a moment from arriving.
     fn report(&mut self, people: &mut People, reports: &[Report]) {
         for report in reports {
             match (report.origin, &mut self.bots) {
                 (Origin::Bot(ticket), Some(bots)) => bots.report(ticket, report),
                 (Origin::Bot(_), None) => {}
                 (Origin::Chat, _) => people.say_here(&report.words),
+                (Origin::Stalk, _) => {
+                    people.say_here(&report.words);
+                    if report.done {
+                        self.stalled_until = Some(Instant::now() + STALL_AFTER_STALKING);
+                    }
+                }
             }
         }
     }
@@ -789,7 +822,7 @@ fn take_controller(
         for report in &reports {
             match report.origin {
                 Origin::Bot(ticket) => bots.report(ticket, report),
-                Origin::Chat => people.say_here(&report.words),
+                Origin::Chat | Origin::Stalk => people.say_here(&report.words),
             }
         }
     }
@@ -909,8 +942,9 @@ pub(crate) fn named(
 
 #[cfg(test)]
 mod tests {
-    use super::{Assist, BotNotice, Bots};
+    use super::{Assist, BotNotice, Bots, GameMoves};
     use crate::client::{Connection, Received};
+    use crate::game::Mario;
     use crate::interpolation::Interpolator;
     use crate::json::{self, Value};
     use crate::layout::len;
@@ -921,8 +955,10 @@ mod tests {
     use crate::ram::testing::FakeProcess;
     use crate::session::Input;
     use crate::session::testing::options;
-    use crate::travel::Origin;
-    use b3313_protocol::{ChatLine, HideAndSeek, Message, Mode, Phase, PlayerId, Rule, Rules};
+    use crate::travel::{Order, Origin, Other, Report, Seen};
+    use b3313_protocol::{
+        ChatLine, HideAndSeek, Hunt, HuntPhase, Message, Mode, Phase, PlayerId, Rule, Rules,
+    };
     use b3313_server::{Config, StopOnDrop, serve};
     use std::io::{self, BufRead as _, BufReader, Write as _};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
@@ -1031,6 +1067,97 @@ mod tests {
             }
             mailbox.hold_pad(&HeldPad::default())?;
         }
+        Ok(())
+    }
+
+    /// A hunter may `/goto` a runner with warps held off, and only a runner; the trip goes on
+    /// though warps are off, and once there the hunter is held still a moment.
+    #[test]
+    fn a_hunter_goes_to_a_runner_with_warps_off_and_is_held_still_after() -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let id = |n| PlayerId::new(n).unwrap_or_else(|| unreachable!("a number"));
+        let (me, no_warps) = (id(0), Rules::ALLOWED.with(Rule::Warps, false));
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let mode = Mode::Hunt(Hunt {
+            phase: HuntPhase::Hunting,
+            seconds_left: 600,
+            runners: [id(1)].into_iter().collect(),
+            hunters: [id(0), id(2)].into_iter().collect(),
+        });
+        let mut received = Received {
+            mode: Some(Some(mode)),
+            rules: Some(no_warps),
+            ..Received::default()
+        };
+        people.receive(me, &mut received, &mut |_| {});
+        let other = |number, name: &str| Other {
+            player: id(number),
+            name: name.to_owned(),
+            place: (9, 1),
+            position: [500.0, 0.0, 0.0],
+            yaw: 0,
+        };
+        let others = [other(1, "Luigi"), other(2, "Peach")];
+        let seen = Seen {
+            now: Instant::now(),
+            playing: true,
+            in_level: true,
+            paused: false,
+            place: (9, 1),
+            area_loads: 1,
+            mario: Mario {
+                position: [0.0; 3],
+                velocity: [0.0; 3],
+                forward_speed: 0.0,
+                yaw: 0,
+                action: 0,
+                health: 0x880,
+                coins: 0,
+                stars: 0,
+                lives: 4,
+                camera_yaw: Some(0),
+                floor: None,
+            },
+            others: &others,
+            game: 1,
+        };
+        let mut moves = GameMoves { mailbox: &mailbox };
+        let mut assist = Assist::default();
+        let mut obey = |assist: &mut Assist, people: &mut People, line: &str| {
+            let order = Ok(Order::Goto(line.to_owned()));
+            let orders = if line.is_empty() {
+                Vec::new()
+            } else {
+                vec![order]
+            };
+            assist.obey_orders(orders, (&seen, &mut moves), (people, me), no_warps)
+        };
+        obey(&mut assist, &mut people, "Peach")?;
+        assert_eq!(assist.travel.doing(), None, "not to another hunter");
+        obey(&mut assist, &mut people, "Luigi")?;
+        assert_eq!(assist.travel.origin(), Some(Origin::Stalk));
+        obey(&mut assist, &mut people, "")?;
+        assert_eq!(
+            assist.travel.origin(),
+            Some(Origin::Stalk),
+            "goes on with warps off"
+        );
+
+        let arrived = Report {
+            origin: Origin::Stalk,
+            done: true,
+            words: "There.".to_owned(),
+        };
+        assist.report(&mut people, &[arrived]);
+        assist.hold_still(&mailbox, &mut people, me, Instant::now())?;
+        assert_eq!(assist.held_still, Some(super::STALLED));
+        assert!(mailbox.pad_frames_left()? > 0);
+        let later = Instant::now() + super::STALL_AFTER_STALKING;
+        assist.hold_still(&mailbox, &mut people, me, later)?;
+        assert_eq!(assist.held_still, None);
+        assert_eq!(mailbox.pad_frames_left()?, 0, "let go");
         Ok(())
     }
 

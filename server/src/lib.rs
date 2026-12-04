@@ -16,6 +16,7 @@ mod event;
 mod gate;
 pub mod health;
 pub mod hide_and_seek;
+pub mod hunt;
 pub mod key_file;
 mod kind;
 mod limits;

@@ -65,6 +65,8 @@ pub(crate) const HOST_HELP: &[&str] = &[
     "/race [15m] [new] [many]: star race,",
     "new: for one nobody has collected,",
     "many: one star after another.",
+    "/hunt [players] [2 runners] [3 stars]",
+    "[1 life] [20m]: runners and hunters.",
     "/endgame ends the game early.",
     "/end ends the session for everyone.",
 ];
@@ -110,6 +112,8 @@ pub enum ChatCommand {
     Hide(crate::hide_and_seek::Start),
     /// Start a race to one star.
     Race(crate::race::Start),
+    /// Start a hunt.
+    Hunt(crate::hunt::Start),
     /// End the game being played.
     EndGame,
 }

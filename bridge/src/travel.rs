@@ -206,6 +206,9 @@ pub enum Origin {
     Chat,
     /// A bot, by the ticket its request was given.
     Bot(u32),
+    /// The player, with a hunter's `/goto` to a runner, which a hunt lets through though warps
+    /// are held off (`b3313_protocol::Hunt::may_stalk`).
+    Stalk,
 }
 
 /// How an order went, once it has.
@@ -644,7 +647,7 @@ fn find_again<'a>(others: &'a [Other], player: &mut PlayerId, name: &str) -> Opt
 
 /// The player named `name` of those in a level: the one whose name it is, whatever the case,
 /// or the only one whose name begins with it.
-fn find<'a>(others: &'a [Other], name: &str) -> Result<&'a Other, String> {
+pub(crate) fn find<'a>(others: &'a [Other], name: &str) -> Result<&'a Other, String> {
     let wanted = name.trim().to_ascii_lowercase();
     if let Some(exact) = others
         .iter()

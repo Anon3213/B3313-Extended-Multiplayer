@@ -30,6 +30,15 @@ other of two new games, so each must be this version or newer.
   is shared. Each star is hinted at from when it was drawn: its level at once, its area two
   minutes later, and how near the racers are every two minutes after that. `/race` without
   `many` is as before.
+- **A hunt.** The host types `/hunt` (the console's `hunt`): a few players run and collect
+  stars together while everyone else, in orange, hunts them. Hunters wait out a ten-second head
+  start; each death of a runner's, and each hunter's punch or kick that lands, costs a life,
+  and a runner with none left is caught and hunts. The runners win with the stars asked for
+  (3 unless said), the hunters when every runner is caught or time is up (20 minutes unless
+  said). `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each
+  setting. Warps are off, but a hunter may `/goto` a runner, held still five seconds after.
+- **A star claimed away from where it is no longer moves it** in the list of stars the server
+  keeps, so a race or a hunt for that star still counts it where it really is.
 
 ## 0.5.2
 

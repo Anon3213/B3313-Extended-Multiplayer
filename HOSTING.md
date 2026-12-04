@@ -326,7 +326,15 @@ for the list, only if the server has that player's Mario in the star's area, run
 where the star is; one that does not is logged among the **Flags**. So a program changed to
 claim the star must still get its Mario there, which with warps it ignores is quick once it
 knows the area. It can also list stars that are not there, in the area it is in: a race for
-one would end with nobody winning, and `reset` empties the list.
+one would end with nobody winning, and `reset` empties the list. A collection a game refused,
+as away from where the star is, does not move the star in the list.
+
+A session can also play a hunt, which the host starts with `/hunt` (the
+[README](README.md#a-hunt) has its rules), and you with `hunt` at the console:
+`hunt Luigi, Peach 5 stars 0 lives 30m` has Luigi and Peach run until they have collected five
+stars between them, with no life to spare, for 30 minutes at most. The stars count by the same
+check as a race's, and a star the server was never told of counts where the runner's program
+says it was, beside their Mario.
 
 ### Commands for the server owner
 
@@ -344,7 +352,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
-| `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `endgame` | Starts a game of hide-and-seek or a race to one star, or ends the one being played (see [Games](#games)) |
+| `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `hunt [players] [2 runners] [3 stars] [1 life] [20m]`, `endgame` | Starts a game of hide-and-seek, a race to one star or a hunt, or ends the one being played (see [Games](#games)) |
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `reset` | Empties the shared progress, kept or not, and the list of stars found, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
