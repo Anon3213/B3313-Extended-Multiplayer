@@ -25,7 +25,10 @@ pub use chat::{
     Message, Name, Outfit, Role, RosterEntry,
 };
 pub use joining::{Claim, Standing, Terms};
-pub use mode::{HideAndSeek, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet, Race};
+pub use mode::{
+    HideAndSeek, Hunt, HuntPhase, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet, Race, RoundPhase,
+    WhereAmI,
+};
 pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
 pub use rules::{Rule, Rules};
@@ -47,7 +50,7 @@ pub const REJOIN_WINDOW: Duration = Duration::from_secs(120);
 /// `Hello` of any other version is answered with a rejection in this version's packets, which
 /// is how a program learns that the other is newer or older. Raised by one for every change to
 /// what goes over the wire.
-pub const PROTOCOL_VERSION: u8 = 29;
+pub const PROTOCOL_VERSION: u8 = 30;
 const MAGIC: [u8; 4] = *b"B3NP";
 const HEADER_SIZE: usize = MAGIC.len() + 2;
 
@@ -1351,6 +1354,22 @@ impl Reader<'_> {
                 let race = mode::race(u16::from_be_bytes(self.array()?));
                 Ok(Some(Mode::Race(race.ok_or(DecodeError::Malformed)?)))
             }
+            mode::HUNT => {
+                let phase = self.byte()?;
+                let seconds_left = u16::from_be_bytes(self.array()?);
+                let runners = u16::from_be_bytes(self.array()?);
+                let hunters = u16::from_be_bytes(self.array()?);
+                let hunt = mode::hunt(phase, seconds_left, runners, hunters);
+                Ok(Some(Mode::Hunt(hunt.ok_or(DecodeError::Malformed)?)))
+            }
+            mode::WHERE_AM_I => {
+                let phase = self.byte()?;
+                let seconds_left = u16::from_be_bytes(self.array()?);
+                let trip = self.byte()?;
+                let place = (i16::from_be_bytes(self.array()?), self.byte()?);
+                let game = mode::where_am_i(phase, seconds_left, trip, place);
+                Ok(Some(Mode::WhereAmI(game.ok_or(DecodeError::Malformed)?)))
+            }
             _ => Err(DecodeError::Malformed),
         }
     }
@@ -1591,13 +1610,13 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Ack, ChatLine, Coin, DecodeError, HideAndSeek, Hit, HitKind, Hurt, Interaction,
-        MAX_COIN_VALUE, MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, MAX_PHASE_SECONDS, Message, Mode,
-        Name, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE,
-        PROGRESS_SIZE, Packet, Phase, Ping, PlayerId, PlayerSet, PlayerState, PlayerUpdate,
-        Position, Progress, Race, RejectReason, RemoveReason, Role, RosterEntry, Rule, Rules,
-        Sighting, Star, StarNews, Stream, Terms, WORLD_INPUTS_SIZE, Whereabouts, WorldInputs,
-        is_newer_id,
+        Ack, ChatLine, Coin, DecodeError, HideAndSeek, Hit, HitKind, Hunt, HuntPhase, Hurt,
+        Interaction, MAX_COIN_VALUE, MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, MAX_PHASE_SECONDS,
+        Message, Mode, Name, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, Outfit,
+        PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping, PlayerId, PlayerSet, PlayerState,
+        PlayerUpdate, Position, Progress, Race, RejectReason, RemoveReason, Role, RosterEntry,
+        RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream, Terms, WORLD_INPUTS_SIZE,
+        WhereAmI, Whereabouts, WorldInputs, is_newer_id,
     };
 
     fn message(text: &str) -> Message {
@@ -1872,6 +1891,12 @@ mod tests {
             Packet::Mode(Some(Mode::Race(Race {
                 seconds_left: MAX_PHASE_SECONDS,
             }))),
+            hunt(HuntPhase::HeadStart, 10, 0b1, 0b1110),
+            hunt(HuntPhase::Hunting, MAX_PHASE_SECONDS, 0x8001, 0x7FFE),
+            where_am_i(RoundPhase::Look, 15, 0, Some((i16::MAX, u8::MAX))),
+            where_am_i(RoundPhase::Back, 5, u8::MAX, Some((1, 0))),
+            where_am_i(RoundPhase::Seek, MAX_PHASE_SECONDS, 7, None),
+            where_am_i(RoundPhase::Rest, 0, 8, None),
             Packet::Stars(Vec::new()),
             Packet::Stars(vec![
                 star_news(0, Sighting::Collected),
@@ -1972,7 +1997,7 @@ mod tests {
         // The mode's code, the phase, the seconds left, and the seekers, in turn.
         let (mode_at, phase_at) = (kind_at + 1, kind_at + 2);
         let (seconds_at, seekers_at) = (kind_at + 3, kind_at + 5);
-        assert_eq!(changed(mode_at, &[3]), Err(DecodeError::Malformed));
+        assert_eq!(changed(mode_at, &[5]), Err(DecodeError::Malformed));
         assert_eq!(changed(phase_at, &[0]), Err(DecodeError::Malformed));
         assert_eq!(changed(phase_at, &[3]), Err(DecodeError::Malformed));
         let too_long = (MAX_PHASE_SECONDS + 1).to_be_bytes();
@@ -1991,6 +2016,83 @@ mod tests {
         assert_eq!(Packet::decode(&none), Ok(Packet::Mode(None)));
         none.push(1);
         assert_eq!(Packet::decode(&none), Err(DecodeError::Malformed));
+    }
+
+    /// A hunt as the wire carries it, its sides as bits by player number.
+    fn hunt(phase: HuntPhase, seconds_left: u16, runners: u16, hunters: u16) -> Packet {
+        let Packet::Mode(Some(Mode::HideAndSeek(game))) =
+            hide_and_seek(Phase::Hiding, seconds_left, runners, hunters)
+        else {
+            unreachable!("hide_and_seek gives a game of hide-and-seek")
+        };
+        Packet::Mode(Some(Mode::Hunt(Hunt {
+            phase,
+            seconds_left,
+            runners: game.seekers,
+            hunters: game.hiders,
+        })))
+    }
+
+    fn where_am_i(
+        phase: RoundPhase,
+        seconds_left: u16,
+        trip: u8,
+        place: Option<(i16, u8)>,
+    ) -> Packet {
+        Packet::Mode(Some(Mode::WhereAmI(WhereAmI {
+            phase,
+            seconds_left,
+            trip,
+            place,
+        })))
+    }
+
+    /// A hunt reads back only with a phase there is, its seconds in bounds and nobody on both
+    /// sides; "Where am I?" only with a place, a level past 0, while everyone is taken
+    /// somewhere and none otherwise.
+    #[test]
+    fn hunts_and_rounds_read_back_only_as_games_there_can_be() {
+        let kind_at = super::HEADER_SIZE - 1;
+        let changed = |good: &[u8], at: usize, bytes: &[u8]| {
+            let mut packet = good.to_vec();
+            if let Some(field) = packet.get_mut(at..at + bytes.len()) {
+                field.copy_from_slice(bytes);
+            }
+            Packet::decode(&packet)
+        };
+        let bad = Err(DecodeError::Malformed);
+        let (phase_at, seconds_at) = (kind_at + 2, kind_at + 3);
+        let too_long = (MAX_PHASE_SECONDS + 1).to_be_bytes();
+
+        let good = hunt(HuntPhase::Hunting, 90, 0b1, 0b110).encode();
+        assert_eq!(changed(&good, phase_at, &[0]), bad);
+        assert_eq!(changed(&good, phase_at, &[3]), bad);
+        assert_eq!(changed(&good, seconds_at, &too_long), bad);
+        // Player 1 a runner and a hunter at once.
+        let runners_at = kind_at + 5;
+        assert_eq!(changed(&good, runners_at, &[0, 0b11]), bad);
+
+        let good = where_am_i(RoundPhase::Look, 15, 3, Some((9, 1))).encode();
+        let (level_at, area_at) = (kind_at + 6, kind_at + 8);
+        assert_eq!(changed(&good, phase_at, &[0]), bad);
+        assert_eq!(changed(&good, phase_at, &[5]), bad);
+        assert_eq!(changed(&good, seconds_at, &too_long), bad);
+        // No level, or one below the first, while everyone is to be taken there.
+        assert_eq!(changed(&good, level_at, &[0, 0]), bad);
+        assert_eq!(changed(&good, level_at, &[0xFF, 0xFF]), bad);
+        // A place while everyone seeks, which must have none.
+        assert_eq!(changed(&good, phase_at, &[3]), bad);
+        let seeking = where_am_i(RoundPhase::Seek, 60, 3, None).encode();
+        assert_eq!(changed(&seeking, area_at, &[1]), bad);
+        for good in [good, seeking] {
+            for length in 5..good.len() {
+                let cut = good.get(..length).unwrap_or_default();
+                assert!(Packet::decode(cut).is_err(), "length {length}");
+            }
+            let mut longer = good.clone();
+            longer.push(0);
+            assert_eq!(Packet::decode(&longer), Err(DecodeError::Malformed));
+        }
     }
 
     fn pinged() -> Packet {
@@ -2205,7 +2307,7 @@ mod tests {
         let encoded = hello.encode();
         assert_eq!(
             encoded.get(..16),
-            Some(&b"B3NP\x1D\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x30"[..])
+            Some(&b"B3NP\x1E\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x30"[..])
         );
         // Longer than the padding reaches, so every byte of it is needed.
         for length in 5..encoded.len() {
@@ -2233,7 +2335,7 @@ mod tests {
         .encode();
         assert_eq!(
             encoded.get(..10),
-            Some(&b"B3NP\x1D\x04\x01\x02\x03\x04"[..])
+            Some(&b"B3NP\x1E\x04\x01\x02\x03\x04"[..])
         );
         assert_eq!(encoded.len(), 10 + PLAYER_STATE_SIZE);
     }
@@ -2309,32 +2411,32 @@ mod tests {
     #[test]
     fn out_of_range_values_are_rejected() {
         assert_eq!(
-            Packet::decode(b"B3NP\x1D\x02\x10"),
+            Packet::decode(b"B3NP\x1E\x02\x10"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1D\x03\x06"),
+            Packet::decode(b"B3NP\x1E\x03\x06"),
             Err(DecodeError::Malformed)
         );
-        assert_eq!(Packet::decode(b"B3NP\x1D\x63"), Err(DecodeError::Malformed));
+        assert_eq!(Packet::decode(b"B3NP\x1E\x63"), Err(DecodeError::Malformed));
         // Hits beyond the per-packet limit, an unknown kind, and a target outside the session.
-        let mut nine_hits = b"B3NP\x1D\x0C\x09".to_vec();
+        let mut nine_hits = b"B3NP\x1E\x0C\x09".to_vec();
         nine_hits.extend(std::iter::repeat_n([1, 1, 0, 1], 9).flatten());
         assert_eq!(Packet::decode(&nine_hits), Err(DecodeError::Malformed));
         assert_eq!(
-            Packet::decode(b"B3NP\x1D\x0C\x01\x01\x04\0\x01"),
+            Packet::decode(b"B3NP\x1E\x0C\x01\x01\x04\0\x01"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1D\x0D\x01\x10\x01\0\x01"),
+            Packet::decode(b"B3NP\x1E\x0D\x01\x10\x01\0\x01"),
             Err(DecodeError::Malformed)
         );
         // A snapshot can never list sixteen others.
-        let mut too_many = b"B3NP\x1D\x05\0\0\0\0\xFF\xFF\x10".to_vec();
+        let mut too_many = b"B3NP\x1E\x05\0\0\0\0\xFF\xFF\x10".to_vec();
         too_many.extend(std::iter::repeat_n(0, 16 * (1 + 4 + PLAYER_STATE_SIZE)));
         assert_eq!(Packet::decode(&too_many), Err(DecodeError::Malformed));
         // A state for player 1, who the present mask says is not there.
-        let mut absent = b"B3NP\x1D\x05\0\0\0\0\0\x01\x01\x01".to_vec();
+        let mut absent = b"B3NP\x1E\x05\0\0\0\0\0\x01\x01\x01".to_vec();
         absent.extend(std::iter::repeat_n(0, 4 + PLAYER_STATE_SIZE));
         assert_eq!(Packet::decode(&absent), Err(DecodeError::Malformed));
     }
@@ -2343,7 +2445,7 @@ mod tests {
     fn object_states_must_name_objects_and_fit_the_limit() {
         let objects = |gone_children: &[u16], states: Vec<ObjectState>| {
             // Objects, level 16, area 1, send slot 5, no numbered object gone.
-            let mut encoded = b"B3NP\x1D\x12\0\x10\x01\0\0\0\x05".to_vec();
+            let mut encoded = b"B3NP\x1E\x12\0\x10\x01\0\0\0\x05".to_vec();
             encoded.extend([0; 32]);
             encoded.push(u8::try_from(gone_children.len()).unwrap_or(0));
             for name in gone_children {
@@ -2413,7 +2515,7 @@ mod tests {
             object.copy_from_slice(&241_u16.to_be_bytes());
         }
         assert_eq!(Packet::decode(&wrong), Err(DecodeError::Malformed));
-        let mut too_many = b"B3NP\x1D\x14\x09".to_vec();
+        let mut too_many = b"B3NP\x1E\x14\x09".to_vec();
         too_many.extend(std::iter::repeat_n([0, 9, 1, 0, 1, 0, 0, 0xC0, 1, 0, 0], 9).flatten());
         assert_eq!(Packet::decode(&too_many), Err(DecodeError::Malformed));
     }

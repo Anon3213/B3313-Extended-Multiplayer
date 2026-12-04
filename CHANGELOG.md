@@ -15,6 +15,9 @@ play together, and the next that does not will be 0.6.0.
 
 ## Not yet released
 
+It does not play with the versions before it: its servers and players' programs can tell each
+other of two new games, so each must be this version or newer.
+
 - **Hide-and-seek plays more like other mods' versions of it.** A game is 3 minutes unless
   the host says otherwise (it was 5). More players seek from the start in a large session:
   two when more than four players are in a level, three when more than ten, the player the

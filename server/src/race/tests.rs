@@ -20,7 +20,7 @@ const TEN_TWO: (i16, u8) = (10, 2);
 fn race(table: &Table, port: u16) -> Option<Told> {
     match table.mode(port)? {
         Mode::Race(race) => Some(race),
-        Mode::HideAndSeek(_) => None,
+        Mode::HideAndSeek(_) | Mode::Hunt(_) | Mode::WhereAmI(_) => None,
     }
 }
 

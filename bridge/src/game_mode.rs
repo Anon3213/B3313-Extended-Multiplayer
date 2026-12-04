@@ -30,7 +30,7 @@ impl GameMode {
     pub(crate) fn take(&mut self, mode: Option<Mode>, now: Instant) -> bool {
         let sides = |mode: Option<Mode>| match mode {
             Some(Mode::HideAndSeek(game)) => Some(Some((game.seekers, game.hiders))),
-            Some(Mode::Race(_)) => Some(None),
+            Some(Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_)) => Some(None),
             None => None,
         };
         let before = sides(self.told.map(|(mode, _)| mode));
@@ -48,7 +48,7 @@ impl GameMode {
     pub(crate) fn hides(&self, me: PlayerId, other: PlayerId) -> bool {
         match self.told {
             Some((Mode::HideAndSeek(game), _)) => game.hides(me, other),
-            Some((Mode::Race(_), _)) | None => false,
+            Some((Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_), _)) | None => false,
         }
     }
 
