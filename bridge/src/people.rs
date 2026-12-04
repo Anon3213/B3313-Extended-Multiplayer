@@ -156,9 +156,18 @@ impl Health {
             return name.to_owned();
         };
         let health = format!(" {wedges}/{}", Vitals::MAX_WEDGES);
-        let room = NAME_CHARACTERS.saturating_sub(health.len());
-        let cut: String = name.chars().take(room).collect();
-        cut + &health
+        // The player list (`draw_list_row` in `Multiplayer/people.c`) leaves room before each
+        // row's level for the widest name, and no more: a name and its health together take
+        // no more pixels than that, nor characters than the game's field holds.
+        let pixels = text::widest(b3313_protocol::MAX_NAME_LENGTH);
+        let mut shown: String = name
+            .chars()
+            .take(NAME_CHARACTERS.saturating_sub(health.len()))
+            .collect();
+        while !shown.is_empty() && text::width(&(shown.clone() + &health)) > pixels {
+            shown.pop();
+        }
+        shown + &health
     }
 }
 
@@ -1036,11 +1045,11 @@ mod tests {
         };
         people.receive(id(0)?, &mut received, &mut |_| {});
         people.show(&mailbox, id(0)?, Instant::now(), false)?;
-        assert_eq!(names()?, ["Luigi 6/8", "PrincessPeachTo 8/8"]);
+        assert_eq!(names()?, ["Luigi 6/8", "PrincessPeach 8/8"]);
         // Luigi's health falls: the game is told at once, not at the next refresh.
         people.note_vitals(id(1)?, health(2));
         people.show(&mailbox, id(0)?, Instant::now(), false)?;
-        assert_eq!(names()?, ["Luigi 2/8", "PrincessPeachTo 8/8"]);
+        assert_eq!(names()?, ["Luigi 2/8", "PrincessPeach 8/8"]);
         let mut received = crate::client::Received {
             mode: Some(Some(hide_and_seek())),
             roster,
@@ -1050,7 +1059,7 @@ mod tests {
         people.show(&mailbox, id(0)?, Instant::now(), false)?;
         assert_eq!(
             names()?,
-            ["", "PrincessPeachTo 8/8"],
+            ["", "PrincessPeach 8/8"],
             "Luigi hides from Mario"
         );
         Ok(())
@@ -1069,6 +1078,15 @@ mod tests {
         assert!(!health.note(id(1), Some(5)), "and not again for the same");
         assert_eq!(health.after_name("Luigi", id(1)), "Luigi 5/8");
         assert_eq!(health.after_name("Mario", id(0)), "Mario", "none told");
+        // Wide letters are cut to the player list's room, narrow ones to the game's field.
+        assert_eq!(
+            health.after_name(&"M".repeat(16), id(1)),
+            format!("{} 5/8", "M".repeat(12))
+        );
+        assert_eq!(
+            health.after_name(&"i".repeat(16), id(1)),
+            format!("{} 5/8", "i".repeat(15))
+        );
         health.shown = false;
         assert!(!health.note(id(1), Some(4)), "nothing shown changes");
         assert_eq!(health.after_name("Luigi", id(1)), "Luigi");

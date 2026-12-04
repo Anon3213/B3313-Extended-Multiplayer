@@ -97,6 +97,14 @@ pub fn width(text: &str) -> u32 {
     1 + text.bytes().map(advance).sum::<u32>()
 }
 
+/// How wide the game draws the widest text of `characters` characters, in pixels.
+#[must_use]
+pub fn widest(characters: usize) -> u32 {
+    let glyphs = usize::from(b'~' - FIRST_GLYPH) + 1;
+    let advance = FONT.iter().take(glyphs).copied().max().map_or(0, u32::from);
+    1 + advance * u32::try_from(characters).unwrap_or(u32::MAX)
+}
+
 /// `text` as a mailbox field of `N` bytes: its first `N - 1` characters, then the end code to
 /// the field's end.
 #[must_use]
