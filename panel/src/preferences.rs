@@ -170,6 +170,9 @@ pub struct Preferences {
     /// from: kept so that a newer panel can build its own ROM again without asking.
     pub sm64_rom: Option<PathBuf>,
     pub b3313_patch: Option<PathBuf>,
+    /// The recompiled game the Play page starts in place of Parallel Launcher's emulator, if
+    /// the player chose it.
+    pub recomp: Option<PathBuf>,
     /// The name other players see, as typed on the Play page; empty leaves it to the server.
     pub player_name: String,
     /// The colors the player's Mario wears, as chosen on the Play page or with `/color`; none
@@ -251,6 +254,7 @@ impl Default for Preferences {
             rom: None,
             sm64_rom: None,
             b3313_patch: None,
+            recomp: None,
             player_name: String::new(),
             player_outfit: None,
             chat_key: Some(DEFAULT_CHAT_KEY),
@@ -506,6 +510,7 @@ impl Preferences {
             "rom" if !value.is_empty() => self.rom = Some(PathBuf::from(value)),
             "sm64_rom" if !value.is_empty() => self.sm64_rom = Some(PathBuf::from(value)),
             "b3313_patch" if !value.is_empty() => self.b3313_patch = Some(PathBuf::from(value)),
+            "recomp" if !value.is_empty() => self.recomp = Some(PathBuf::from(value)),
             "player_name" => value.clone_into(&mut self.player_name),
             "player_color" => self.player_outfit = Outfit::named(value),
             // A letter or digit; anything else, as the "off" this writes, is no key.
@@ -647,6 +652,7 @@ impl Preferences {
             ("rom", &self.rom),
             ("sm64_rom", &self.sm64_rom),
             ("b3313_patch", &self.b3313_patch),
+            ("recomp", &self.recomp),
         ];
         for (key, path) in files {
             if let Some(path) = path {
@@ -786,6 +792,7 @@ impl Preferences {
             rom: self.rom.clone(),
             sm64_rom: self.sm64_rom.clone(),
             b3313_patch: self.b3313_patch.clone(),
+            recomp: self.recomp.clone(),
             player_name: self.player_name.clone(),
             player_outfit: self.player_outfit,
             servers: self.servers.clone(),
@@ -885,6 +892,7 @@ mod tests {
             rom: Some("game.z64".into()),
             sm64_rom: Some("sm64.z64".into()),
             b3313_patch: Some("b3313.bps".into()),
+            recomp: Some(r"recomp\Game.exe".into()),
             player_name: "Luigi".to_owned(),
             player_outfit: Outfit::named("green"),
             chat_key: Some('y'),
@@ -903,6 +911,7 @@ mod tests {
         let expected = PlayerSettings {
             rom: Some("game.z64".into()),
             sources: Some(("sm64.z64".into(), "b3313.bps".into())),
+            recomp: Some(r"recomp\Game.exe".into()),
             name: "Luigi".to_owned(),
             outfit: Outfit::named("green"),
             chat_key: Some('y'),

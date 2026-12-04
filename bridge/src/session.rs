@@ -365,7 +365,7 @@ pub fn run(
     let mut session = Session::new(Instant::now());
     let mut people = People::new(options);
     let (mut keyboard, mut pointer) = player_devices(options);
-    let mut assist = Assist::new(options.bot_port, &mut |notice| events(Event::Bot(notice)));
+    let mut assist = assist_for(options, &mut events);
     let mut minimap = Minimap::new(options.minimap);
     let mut faults = Faults::default();
     let mut lookout = Lookout::default();
@@ -481,6 +481,13 @@ fn join_first(options: &Options, stop: &AtomicBool, game: u8) -> io::Result<Opti
 /// What the session reads of the player at the PC: the keyboard, for a player who types in the
 /// game or has a key for the minimap, and the mouse, for one who asked for the chat to show
 /// under it.
+/// The player's travels and bot, with the bot API open if they let one play, and a bot's
+/// pictures refused where the game's program keeps none to read.
+fn assist_for(options: &Options, events: &mut impl FnMut(Event)) -> Assist {
+    Assist::new(options.bot_port, &mut |notice| events(Event::Bot(notice)))
+        .keeping_no_picture(crate::recomp::runs_as(options.pid))
+}
+
 fn player_devices(options: &Options) -> (Option<Keyboard<SystemKeys>>, Option<SystemPointer>) {
     // On Linux, none without an X server to ask, as on a Wayland desktop without XWayland:
     // the panel's or the console's chat is all there is then.

@@ -60,6 +60,12 @@ const START_IT_YOURSELF: (&str, &str) = (
      in it once; then Join starts the game for you, as it must on Linux.",
 );
 
+/// What playing the recompiled game means, said under it once it is chosen.
+const RECOMP_MEANING: &str = "Join starts the recompiled game with your multiplayer ROM, \
+    which must be the one it was made from. It plays with players in the emulator. A bot cannot \
+    see its picture, and it cannot play a server's own save: join such a server with the \
+    emulator.";
+
 /// A file the Game card asks the player for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GameFile {
@@ -67,6 +73,8 @@ enum GameFile {
     B3313Patch,
     /// A multiplayer ROM the player built themself, in place of the one made here.
     OwnRom,
+    /// The recompiled game, played in place of Parallel Launcher's emulator.
+    Recomp,
 }
 
 /// One of the two passwords the Server card takes.
@@ -629,6 +637,7 @@ impl Panel {
     /// the emulator's settings, as they are the player's; the Game panel lists them.
     fn note_game_started(&mut self) {
         let text = match self.emulator_changes() {
+            _ if self.preferences.recomp.is_some() => "Started the recompiled game".to_owned(),
             Some(Ok(changes)) => format!(
                 "Started the game with {} changes to the emulator's settings, for this run only",
                 changes.len()
@@ -705,8 +714,10 @@ impl Panel {
             cx.notify();
             return;
         }
-        // With no emulator running, the session starts the game itself, and says so then.
-        let pid = self.play.emulator();
+        // With no emulator running, the session starts the game itself, and says so then. A
+        // player who chose the recompiled game plays that, whatever RetroArch is running.
+        let recomp = self.preferences.recomp.clone();
+        let pid = self.play.emulator().filter(|_| recomp.is_none());
         let sources = self
             .preferences
             .sm64_rom
@@ -734,6 +745,7 @@ impl Panel {
             rom,
             sources,
             pid,
+            recomp,
             outfit: self.preferences.player_outfit,
             chat_key: self.preferences.chat_key,
             chat_seconds: self.preferences.chat_seconds,
@@ -954,9 +966,10 @@ impl Panel {
                         GameFile::Sm64Rom => this.preferences.sm64_rom = Some(path),
                         GameFile::B3313Patch => this.preferences.b3313_patch = Some(path),
                         GameFile::OwnRom => this.preferences.rom = Some(path),
+                        GameFile::Recomp => this.preferences.recomp = Some(path),
                     }
                     this.save_preferences();
-                    if file != GameFile::OwnRom {
+                    if matches!(file, GameFile::Sm64Rom | GameFile::B3313Patch) {
                         this.build_game(cx);
                     }
                     cx.notify();
@@ -1770,7 +1783,28 @@ impl Panel {
                 "Picks a multiplayer ROM you built yourself, in place of the one made here"
                     .to_owned(),
             ),
+            GameFile::Recomp => (
+                "recomp",
+                "Recompiled game",
+                preferences.recomp.as_deref(),
+                "None: the game plays in Parallel Launcher's emulator",
+                "Picks the recompiled game, a program made from one version's multiplayer ROM, \
+                 to play in place of the emulator; it plays that ROM alone"
+                    .to_owned(),
+            ),
         };
+        // The recompiled game is left for the emulator by choosing none.
+        let clear = (file == GameFile::Recomp && path.is_some()).then(|| {
+            Button::new("recomp-clear", "Use the emulator")
+                .small()
+                .tone(Tone::Secondary)
+                .tooltip("Plays in Parallel Launcher's emulator again")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.preferences.recomp = None;
+                    this.save_preferences();
+                    cx.notify();
+                }))
+        });
         let text = match path {
             _ if file == GameFile::OwnRom && self.play.building => "Building…".to_owned(),
             Some(path) => display_name(path),
@@ -1802,7 +1836,8 @@ impl Panel {
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 Self::choose_game_file(file, window, cx);
                             })),
-                    ),
+                    )
+                    .children(clear),
             )
     }
 
@@ -1973,17 +2008,23 @@ impl Panel {
             .child(self.game_file_row(theme, GameFile::B3313Patch, cx))
             .child(self.game_file_row(theme, GameFile::OwnRom, cx))
             .child(hint(theme, &self.version_hint()))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(label(theme, "Emulator"))
-                    .child(emulators)
-                    .when(self.play.launcher.is_some(), |emulator| {
-                        emulator.child(self.render_emulator_changes(theme, cx))
-                    }),
-            )
+            .child(self.game_file_row(theme, GameFile::Recomp, cx))
+            .when(self.preferences.recomp.is_some(), |fields| {
+                fields.child(hint(theme, RECOMP_MEANING))
+            })
+            .when(self.preferences.recomp.is_none(), |fields| {
+                fields.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(label(theme, "Emulator"))
+                        .child(emulators)
+                        .when(self.play.launcher.is_some(), |emulator| {
+                            emulator.child(self.render_emulator_changes(theme, cx))
+                        }),
+                )
+            })
     }
 }
 

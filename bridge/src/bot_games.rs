@@ -193,6 +193,8 @@ fn request(joined: &Request, number: u8, port: u16) -> Request {
         rom: rom_copy(&joined.rom, number),
         sources: None,
         pid: None,
+        // Bots play in the emulator, whose window and picture are set for them.
+        recomp: None,
         server: joined.server.clone(),
         password: joined.password.clone(),
         host_password: String::new(),
@@ -248,6 +250,7 @@ mod tests {
             rom: PathBuf::from(r"C:\b3313\game\a2ae-multiplayer.z64"),
             sources: None,
             pid: Some(1),
+            recomp: Some(PathBuf::from(r"C:\b3313\recomp\Game.exe")),
             server: "203.0.113.9:41313".to_owned(),
             password: "in".to_owned(),
             host_password: "crown".to_owned(),
@@ -289,10 +292,11 @@ mod tests {
             bot.hosting
                 .is_some_and(|hosting| hosting.host_password.is_empty())
         );
-        // Nobody types in it, nor starts the game already running for the player.
+        // Nobody types in it, nor starts the game already running for the player, nor the
+        // recompiled game the player plays.
         assert_eq!(
-            (bot.chat_key, bot.pid, bot.chat_on_hover),
-            (None, None, false)
+            (bot.chat_key, bot.pid, bot.chat_on_hover, bot.recomp),
+            (None, None, false, None)
         );
         Ok(())
     }

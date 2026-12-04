@@ -675,27 +675,36 @@ impl Install {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
-        if found.is_empty() {
-            return Ok(0);
-        }
-        // Joining again with the saves as they were, as after a mistyped password, makes no new
-        // backup: thirty such tries would otherwise push out every one from before.
-        if newest_backup_holds(backups, &found) {
-            return Ok(found.len());
-        }
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let folder = backups.join(seconds.to_string());
-        std::fs::create_dir_all(&folder)?;
-        for save in &found {
-            if let Some(name) = save.file_name() {
-                std::fs::copy(save, folder.join(name))?;
-            }
-        }
-        forget_old_backups(backups);
-        Ok(found.len())
+        back_up(&found, backups)
     }
+}
+
+/// Copies the save files `found` into a new folder under `backups`, named by the time, and
+/// returns how many there were, for whichever program plays the game.
+///
+/// # Errors
+/// Fails if a save cannot be copied.
+pub(crate) fn back_up(found: &[PathBuf], backups: &Path) -> io::Result<usize> {
+    if found.is_empty() {
+        return Ok(0);
+    }
+    // Joining again with the saves as they were, as after a mistyped password, makes no new
+    // backup: thirty such tries would otherwise push out every one from before.
+    if newest_backup_holds(backups, found) {
+        return Ok(found.len());
+    }
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let folder = backups.join(seconds.to_string());
+    std::fs::create_dir_all(&folder)?;
+    for save in found {
+        if let Some(name) = save.file_name() {
+            std::fs::copy(save, folder.join(name))?;
+        }
+    }
+    forget_old_backups(backups);
+    Ok(found.len())
 }
 
 /// Starts the emulator and returns its process ID.

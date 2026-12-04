@@ -124,7 +124,15 @@ pub(crate) struct Assist {
     /// Whether the game being played holds the controller still, as a seeker's while the
     /// hiders hide.
     held_still: bool,
+    /// Whether the program running the game keeps no picture of it in the console's memory,
+    /// as the recompiled game, which draws on the graphics card alone: what is where the
+    /// picture would be is no picture.
+    no_picture: bool,
 }
+
+/// What a bot asking for a picture of the recompiled game is told.
+const NO_PICTURE_KEPT: &str = "This game is the recompiled one, which keeps no picture of the \
+    game where the bridge can read it: no picture can be taken.";
 
 /// What the player or a bot is told of what would move Mario while the game being played holds
 /// the controller still.
@@ -197,6 +205,13 @@ impl Assist {
             bots,
             ..Self::default()
         }
+    }
+
+    /// Has a bot's pictures refused, for a game whose program keeps none where the bridge
+    /// reads.
+    pub(crate) const fn keeping_no_picture(mut self, none: bool) -> Self {
+        self.no_picture = none;
+        self
     }
 
     /// One turn: carries out what the player and the bot asked, moves Mario on with what he
@@ -522,6 +537,7 @@ impl Assist {
                 let objects = bots::objects(seen, &game::areas(ram)?, &game::things(ram)?, &which);
                 bots.reply(ticket, objects);
             }
+            Request::Picture(_) if self.no_picture => bots.refuse(ticket, NO_PICTURE_KEPT),
             // With no name to keep back, the picture the game has now; with names a game
             // that says where it draws them, that picture with them blanked; else one it has
             // yet to draw, with numbers for names.

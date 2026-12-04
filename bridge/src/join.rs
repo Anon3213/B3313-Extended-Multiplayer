@@ -8,6 +8,7 @@ use crate::client::{
 };
 use crate::emulator::Install;
 use crate::game_setup::{self, Built, Game};
+use crate::recomp::Recomp;
 use crate::session::{self, Event, Input, Options};
 use crate::text::ChatSize;
 use b3313_protocol::secure::{PublicKey, split_join_code};
@@ -61,10 +62,12 @@ mod headline {
     pub const SAVE_NOT_COPIED: &str = "Save not copied";
     pub const EMULATOR_NOT_STARTED: &str = "Emulator not started";
     pub const CLOSE_THE_GAME: &str = "Close the game first";
+    pub const NOT_WITH_THE_RECOMP: &str = "Not with the recomp";
 
     #[cfg(test)]
-    pub const ALL: [&str; 11] = [
+    pub const ALL: [&str; 12] = [
         CLOSE_THE_GAME,
+        NOT_WITH_THE_RECOMP,
         PANEL_FAULT,
         DID_NOT_JOIN,
         WRONG_PASSWORD,
@@ -101,6 +104,12 @@ pub const SERVER_SAVE: &str = "This server keeps the save its players play: your
 const CLOSE_THE_GAME: &str = "This server keeps the save its players play, apart from your own, \
     so the game has to be started with it. Close the emulator that is running and join again: \
     the game is then started with the server's save, and your own is not touched.";
+
+/// What a player is told who joins a server that keeps the save its players play with the
+/// recompiled game, which cannot be started with that save yet.
+const NOT_WITH_THE_RECOMP: &str = "This server keeps the save its players play, and the \
+    recompiled game cannot play a server's save yet. Join this server with Parallel \
+    Launcher's emulator: choose it in place of the recompiled game on the Play page.";
 
 #[derive(Debug)]
 pub struct Bridge {
@@ -286,6 +295,9 @@ pub struct Request {
     pub sources: Option<(PathBuf, PathBuf)>,
     /// The emulator already running the game, or none to start it.
     pub pid: Option<u32>,
+    /// The recompiled game the player chose to play in place of Parallel Launcher's
+    /// emulator, if they did: started when no game is running.
+    pub recomp: Option<PathBuf>,
     /// As typed or pasted: a name or an address, with its port, and after a `#` the server's
     /// key if it came from an invite. With a key, only that server is joined.
     pub server: String,
@@ -470,6 +482,15 @@ impl Request {
         if let Some(pid) = self.pid {
             return Ok((pid, false));
         }
+        if let Some(recomp) = self.chosen_recomp() {
+            let log = crate::files::folder()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("recomp.log");
+            return recomp
+                .start(&self.rom, &log)
+                .map(|pid| (pid, true))
+                .map_err(|error| format!("Could not start the recompiled game: {error}."));
+        }
         let install = Install::find().ok_or(
             "Parallel Launcher's emulator was not found. Install Parallel Launcher and start \
              any game in it once, or start the multiplayer ROM yourself.",
@@ -489,12 +510,26 @@ impl Request {
     /// Copies the game's save aside before a session adds to it, where the emulator is the
     /// one whose saves the panel can find.
     fn back_up_save(&self) -> Result<usize, String> {
-        let (Some(install), Some(backups)) = (Install::find(), game_setup::backups_path()) else {
+        let Some(backups) = game_setup::backups_path() else {
             return Ok(0);
         };
-        install
-            .back_up_saves(&self.rom, &backups)
-            .map_err(|error| format!("Could not copy your save aside before joining: {error}."))
+        let copied = if let Some(recomp) = self.chosen_recomp() {
+            recomp.back_up_saves(&backups)
+        } else if let Some(install) = Install::find() {
+            install.back_up_saves(&self.rom, &backups)
+        } else {
+            return Ok(0);
+        };
+        copied.map_err(|error| format!("Could not copy your save aside before joining: {error}."))
+    }
+
+    /// The recompiled game to start, if the player chose it and no game is running: a bot's
+    /// game is always started in the emulator, whose window and picture the panel sets.
+    fn chosen_recomp(&self) -> Option<Recomp> {
+        self.recomp
+            .clone()
+            .filter(|_| self.pid.is_none() && self.bot_of.is_none())
+            .map(Recomp::new)
     }
 
     /// Asks the server what its session asks of the save a game of `rom` plays, before the
@@ -550,6 +585,10 @@ impl Request {
         let server_key = own.as_ref().map(|hosting| hosting.key).or(key);
         let terms = self.ask((server, server_key), &rom, stop)?;
         let server_save = plays_servers_save(terms, self.pid)?;
+        if server_save && self.chosen_recomp().is_some() {
+            let reason = NOT_WITH_THE_RECOMP.to_owned();
+            return Err((headline::NOT_WITH_THE_RECOMP, reason, None));
+        }
         if server_save {
             let _ = notify.send(Notice::ServerSave);
         } else if self.bot_of.is_none() {

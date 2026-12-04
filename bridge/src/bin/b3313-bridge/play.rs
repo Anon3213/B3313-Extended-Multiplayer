@@ -176,6 +176,11 @@ pub fn player_request(
         rom,
         sources,
         pid: emulator(flags)?,
+        recomp: flags
+            .recomp
+            .clone()
+            .or_else(|| std::env::var_os("B3313_RECOMP").map(PathBuf::from))
+            .or_else(|| saved.recomp.clone()),
         server,
         password: String::new(),
         host_password: String::new(),
@@ -415,7 +420,8 @@ fn run_session(
                      your save; copy it yourself if it matters."
                 ),
                 Notice::GameStarted(pid) => {
-                    println!("Started the game in Parallel Launcher's RetroArch (process {pid}).");
+                    // In the recompiled game or Parallel Launcher's RetroArch, as was chosen.
+                    println!("Started the game (process {pid}).");
                 }
                 Notice::ServerSave => println!("{}", b3313_bridge::join::SERVER_SAVE),
                 Notice::Ended {

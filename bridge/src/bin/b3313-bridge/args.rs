@@ -33,6 +33,7 @@ Usage:
 Options for play and host, each also an environment variable, and else the panel's setting:
   --rom <file>            the multiplayer game (B3313_ROM); else the panel's, or the one built
   --pid <number>          the emulator running it; else the only RetroArch running, or a new one
+  --recomp <program>      start the recompiled game in place of RetroArch (B3313_RECOMP)
   --invite <file>         an invite's text, with the server's address and password
   --name <name>           the name others see (B3313_NAME)
   --color <colors>        your outfit, as /color lists them (B3313_COLOR)
@@ -89,6 +90,7 @@ pub enum Mode {
 pub struct Flags {
     pub rom: Option<PathBuf>,
     pub pid: Option<u32>,
+    pub recomp: Option<PathBuf>,
     pub invite: Option<PathBuf>,
     pub name: Option<String>,
     pub color: Option<String>,
@@ -134,6 +136,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), St
             "help" => return Ok((Mode::Help, flags)),
             "version" => return Ok((Mode::Version, flags)),
             "rom" => flags.rom = Some(value()?.into()),
+            "recomp" => flags.recomp = Some(value()?.into()),
             "pid" => {
                 let pid = value()?;
                 let pid = pid

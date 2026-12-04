@@ -42,6 +42,8 @@ pub struct PlayerSettings {
     /// Their Super Mario 64 ROM and B3313 patch, which the ROM is built again from when it is
     /// older than this program.
     pub sources: Option<(PathBuf, PathBuf)>,
+    /// The recompiled game they play in place of Parallel Launcher's emulator, if they chose it.
+    pub recomp: Option<PathBuf>,
     /// Empty leaves the name to the server.
     pub name: String,
     pub outfit: Option<Outfit>,
@@ -62,6 +64,7 @@ impl Default for PlayerSettings {
         Self {
             rom: None,
             sources: None,
+            recomp: None,
             name: String::new(),
             outfit: None,
             chat_key: Some(DEFAULT_CHAT_KEY),
@@ -97,6 +100,7 @@ impl PlayerSettings {
         {
             match key {
                 "rom" if !value.is_empty() => settings.rom = Some(PathBuf::from(value)),
+                "recomp" if !value.is_empty() => settings.recomp = Some(PathBuf::from(value)),
                 "sm64_rom" if !value.is_empty() => sm64_rom = Some(PathBuf::from(value)),
                 "b3313_patch" if !value.is_empty() => patch = Some(PathBuf::from(value)),
                 "player_name" => value.clone_into(&mut settings.name),
