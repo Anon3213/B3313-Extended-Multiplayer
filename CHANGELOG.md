@@ -16,7 +16,7 @@ play together, and the next that does not will be 0.6.0.
 ## Not yet released
 
 It does not play with the versions before it: its servers and players' programs can tell each
-other of two new games, so each must be this version or newer.
+other of new games, so each must be this version or newer.
 
 - **Hide-and-seek plays more like other mods' versions of it.** A game is 3 minutes unless
   the host says otherwise (it was 5). More players seek from the start in a large session:
@@ -44,6 +44,13 @@ other of two new games, so each must be this version or newer.
   changes the rounds (3 unless said), the time to look and the time to seek (4 minutes unless
   said). Warps are off but for the game's own trips. The server keeps the places with its
   stars, in `stars-<version>.txt`, which a server of before this version cannot read.
+- **Tag.** The host types `/tag` (the console's `tag`): one player is it, in orange, and
+  passes it on by touching another player or landing a punch or kick on them; the player
+  tagged can't tag straight back for three seconds. Whoever is it waits out a ten-second head
+  start. When time is up (3 minutes unless said), whoever was it the longest in all loses.
+  Whoever is it and stays out of a level for ten seconds has it passed on, and anyone else's
+  time out of a level beyond 30 seconds counts as time it. `/tag Luigi 5m` names who is it
+  first and the length. Warps are off.
 - **A star claimed away from where it is no longer moves it** in the list of stars the server
   keeps, so a race or a hunt for that star still counts it where it really is.
 - **The others' health is shown after their names**, as "Luigi 6/8", eight being full: a

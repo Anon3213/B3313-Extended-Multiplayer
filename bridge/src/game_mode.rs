@@ -22,8 +22,11 @@
 //! "Where am I?" sends everyone on trips, to the round's place and back to the start: `Assist`
 //! takes each once by its number, as a `/warp` to its level and area, though warps are held off,
 //! and of a trip to the round's place that fails tells the player only its level.
+//!
+//! Tag hides nothing either. Whoever is it wears orange and is held still through the others'
+//! head start, as a hunter is.
 
-use b3313_protocol::{HuntPhase, Mode, Phase, PlayerId, RoundPhase};
+use b3313_protocol::{HuntPhase, Mode, Phase, PlayerId, RoundPhase, TagPhase};
 use std::time::{Duration, Instant};
 
 /// The game played, as the server last said, and when that came.
@@ -38,7 +41,7 @@ impl GameMode {
     pub(crate) fn take(&mut self, mode: Option<Mode>, now: Instant) -> bool {
         let sides = |mode: Option<Mode>| match mode {
             Some(Mode::HideAndSeek(game)) => Some(Some((game.seekers, game.hiders))),
-            Some(Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_)) => Some(None),
+            Some(Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_) | Mode::Tag(_)) => Some(None),
             None => None,
         };
         let before = sides(self.told.map(|(mode, _)| mode));
@@ -47,23 +50,28 @@ impl GameMode {
     }
 
     /// Whether a game that may have the player wear another outfit than their own is played:
-    /// hide-and-seek, whose seekers wear orange, or a hunt, whose hunters do. A race dresses
-    /// nobody.
+    /// hide-and-seek, whose seekers wear orange, a hunt, whose hunters do, or tag, where
+    /// whoever is it does. A race dresses nobody.
     pub(crate) const fn dresses(&self) -> bool {
-        matches!(self.told, Some((Mode::HideAndSeek(_) | Mode::Hunt(_), _)))
+        matches!(
+            self.told,
+            Some((Mode::HideAndSeek(_) | Mode::Hunt(_) | Mode::Tag(_), _))
+        )
     }
 
     /// Whether `me` is to be shown nothing of `other` beyond what the game draws itself.
     pub(crate) fn hides(&self, me: PlayerId, other: PlayerId) -> bool {
         match self.told {
             Some((Mode::HideAndSeek(game), _)) => game.hides(me, other),
-            Some((Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_), _)) | None => false,
+            Some((Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_) | Mode::Tag(_), _)) | None => {
+                false
+            }
         }
     }
 
     /// Whether `me`'s controller is to be held still at `now`: a seeker's while the hiders
-    /// hide, and a hunter's through the runners' head start, for as long as the server last
-    /// said that would be.
+    /// hide, a hunter's through the runners' head start, and that of whoever is it through
+    /// the others' head start at tag, for as long as the server last said that would be.
     pub(crate) fn holds_still(&self, me: PlayerId, now: Instant) -> bool {
         let Some((mode, at)) = self.told else {
             return false;
@@ -77,6 +85,10 @@ impl GameMode {
                 hunt.phase == HuntPhase::HeadStart && hunt.is_hunter(me),
                 hunt.seconds_left,
             ),
+            Mode::Tag(tag) => (
+                tag.phase == TagPhase::HeadStart && tag.is_it(me),
+                tag.seconds_left,
+            ),
             Mode::Race(_) | Mode::WhereAmI(_) => (false, 0),
         };
         held && now < at + Duration::from_secs(u64::from(seconds_left))
@@ -87,6 +99,9 @@ impl GameMode {
         match self.told {
             Some((Mode::Hunt(_), _)) => {
                 "You hunt: your controller is held still for the runners' head start."
+            }
+            Some((Mode::Tag(_), _)) => {
+                "You are it: your controller is held still for the others' head start."
             }
             _ => "You seek: your controller is held still until the hiders have hidden.",
         }
@@ -131,7 +146,9 @@ impl GameMode {
 #[cfg(test)]
 mod tests {
     use super::GameMode;
-    use b3313_protocol::{HideAndSeek, Hunt, HuntPhase, Mode, Phase, PlayerId, PlayerSet, Race};
+    use b3313_protocol::{
+        HideAndSeek, Hunt, HuntPhase, Mode, Phase, PlayerId, PlayerSet, Race, Tag, TagPhase,
+    };
     use std::time::{Duration, Instant};
 
     fn id(number: u8) -> PlayerId {
@@ -207,5 +224,32 @@ mod tests {
         assert!(!mode.may_stalk(id(1), id(0)));
         mode.take(None, now);
         assert!(!mode.may_stalk(id(0), id(1)) && !mode.dresses());
+    }
+
+    /// Whoever is it at tag is held through the head start alone, and nobody else ever is;
+    /// nobody is hidden, nobody may stalk, and whoever is it is dressed.
+    #[test]
+    fn whoever_is_it_is_held_through_the_head_start_alone() {
+        let now = Instant::now();
+        let mut mode = GameMode::default();
+        let tag = |phase, it| {
+            Mode::Tag(Tag {
+                phase,
+                seconds_left: 10,
+                it,
+            })
+        };
+        assert!(mode.take(Some(tag(TagPhase::HeadStart, Some(id(1)))), now));
+        assert!(mode.dresses() && !mode.hides(id(0), id(1)));
+        assert!(mode.holds_still(id(1), now + Duration::from_secs(9)));
+        assert!(!mode.holds_still(id(1), now + Duration::from_secs(10)));
+        assert!(!mode.holds_still(id(0), now), "the others run");
+        assert!(mode.why_still().contains("You are it"));
+        assert!(!mode.may_stalk(id(1), id(0)));
+        // Who is it changing is no change of sides that hide anyone.
+        assert!(!mode.take(Some(tag(TagPhase::Tagging, Some(id(0)))), now));
+        assert!(!mode.holds_still(id(0), now) && !mode.holds_still(id(1), now));
+        mode.take(Some(tag(TagPhase::HeadStart, None)), now);
+        assert!(!mode.holds_still(id(1), now), "nobody named is held");
     }
 }

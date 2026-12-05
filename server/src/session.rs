@@ -14,6 +14,7 @@ use crate::progress::{Allowance, Outcome, SessionProgress};
 use crate::race::{self, Race};
 use crate::rules::{self, SessionRules, Told};
 use crate::stars::StarRecord;
+use crate::tag::{self, Tag};
 use crate::where_am_i::{self, Arrivals, WhereAmI};
 use crate::{Command, Config, Event, HitRejection, Listed, Status, TickReport};
 
@@ -476,6 +477,34 @@ impl Session {
         let who = self.who(by);
         self.events
             .push(Event::Game(format!("{who} started \"Where am I?\".")));
+        self.say(said);
+        self.follow_mode();
+        Ok(())
+    }
+
+    /// Starts a game of tag as `start` asks, by the host or, with no player `by`, the server's
+    /// owner; everyone is told, and every bridge sent the game.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, while a game is played, if the player named is
+    /// not here, or while fewer than two players have a Mario in a level.
+    pub fn start_tag(
+        &mut self,
+        start: &tag::Start,
+        by: Option<PlayerId>,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.mode.may_start()?;
+        let it = (start.it.as_ref())
+            .map(|target| self.people.find(target))
+            .transpose()?;
+        let random = RandomState::new().hash_one(self.tick);
+        let mut said = Said::default();
+        let game = Tag::new(start, &self.roll(), it, (random, now), &mut said)?;
+        self.mode.start(Box::new(game))?;
+        let who = self.who(by);
+        self.events
+            .push(Event::Game(format!("{who} started a game of tag.")));
         self.say(said);
         self.follow_mode();
         Ok(())
@@ -1300,6 +1329,7 @@ impl Session {
             ChatCommand::Race(start) => self.start_race(start, Some(actor), now)?,
             ChatCommand::Hunt(start) => self.start_hunt(start, Some(actor), now)?,
             ChatCommand::WhereAmI(start) => self.start_where_am_i(start, Some(actor), now)?,
+            ChatCommand::Tag(start) => self.start_tag(start, Some(actor), now)?,
             ChatCommand::EndGame => self.end_game(Some(actor), now)?,
         }
         Ok(())

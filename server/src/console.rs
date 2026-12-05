@@ -13,7 +13,7 @@ pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or
                         host <player> | allow <rule> | forbid <rule> | say <message> | reset | \
                         hide [player] [30s] [3m] | race [10m] [new] [many] | \
                         hunt [players] [2 runners] [3 stars] [1 life] [20m] | \
-                        whereami [3 rounds] [15s] [4m] | endgame | invite \
+                        whereami [3 rounds] [15s] [4m] | tag [player] [3m] | endgame | invite \
                         | restart | end. A player is their number from list, or their name; a \
                         rule is warps or bots, which status shows; hide starts hide-and-seek, \
                         the player named among the first seekers, with seconds to hide and \
@@ -23,6 +23,8 @@ pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or
                         between) and more chosen at random, collect stars while the others \
                         hunt them; whereami shows everyone a place, takes them back to where \
                         the first player in a level stands, and has them find their way there; \
+                        tag has the player named, or one chosen at random, be it, passed on by \
+                        a touch or hit, and whoever is it longest in the minutes given loses; \
                         endgame ends any game. The server has a \
                         session for each version of the game: begin a command with a \
                         version's word (a2ae, v102h3, v102h3ua, or other for a version this \
@@ -72,6 +74,8 @@ pub enum Command {
     Hunt(crate::hunt::Start),
     /// Start a game of "Where am I?" in a session, as its host does with `/whereami`.
     WhereAmI(crate::where_am_i::Start),
+    /// Start a game of tag in a session, as its host does with `/tag`.
+    Tag(crate::tag::Start),
     /// End the game a session plays, as its host does with `/endgame`.
     EndGame,
     /// Say something to everyone in the chat, as the server.

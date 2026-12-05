@@ -33,6 +33,7 @@ mod serve;
 mod session;
 mod sessions;
 pub mod stars;
+pub mod tag;
 mod upnp;
 pub mod where_am_i;
 

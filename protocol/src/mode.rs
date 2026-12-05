@@ -6,7 +6,8 @@
 //! `server/src/hide_and_seek.rs`), and what it sends a seeker binds only an honest bridge. A
 //! race to one star asks nothing of a bridge but what the rules already say. A hunt has a
 //! hunter's bridge hold it still through the head start and after it goes to a runner; "Where
-//! am I?" has every bridge take its player where the game names.
+//! am I?" has every bridge take its player where the game names; tag has the bridge of whoever
+//! is it hold it still through the head start.
 //!
 //! A mode more is a variant of `Mode`, with its own code on the wire and what follows it.
 
@@ -172,6 +173,39 @@ pub struct WhereAmI {
     pub place: Option<(i16, u8)>,
 }
 
+/// How far a game of tag has gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagPhase {
+    /// The others get away, and the bridge of whoever is it holds its controller still.
+    HeadStart,
+    /// Whoever is it tags.
+    Tagging,
+}
+
+/// A game of tag as a bridge is told it: who is it, whom the server dresses in orange, and
+/// how long is left. Nothing is hidden; a bridge holds whoever is it still through the head
+/// start, as a hunter is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub phase: TagPhase,
+    /// Whole seconds left of the phase, rounded up: of the head start, then of the game.
+    pub seconds_left: u16,
+    /// Who is it, or none while whoever is it is out of the session.
+    pub it: Option<PlayerId>,
+}
+
+impl Tag {
+    /// Whether `me` is it now. A player the message does not name is not, so a message a
+    /// moment old holds nobody still who has only just joined.
+    #[must_use]
+    pub const fn is_it(&self, me: PlayerId) -> bool {
+        match self.it {
+            Some(it) => it.get() == me.get(),
+            None => false,
+        }
+    }
+}
+
 /// A game played within the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -179,6 +213,7 @@ pub enum Mode {
     Race(Race),
     Hunt(Hunt),
     WhereAmI(WhereAmI),
+    Tag(Tag),
 }
 
 /// On the wire, each mode's code, and in place of one, that no game is being played.
@@ -187,12 +222,16 @@ pub(crate) const HIDE_AND_SEEK: u8 = 1;
 pub(crate) const RACE: u8 = 2;
 pub(crate) const HUNT: u8 = 3;
 pub(crate) const WHERE_AM_I: u8 = 4;
+pub(crate) const TAG: u8 = 5;
 
 const HIDING: u8 = 1;
 const SEEKING: u8 = 2;
 
 const HEAD_START: u8 = 1;
 const HUNTING: u8 = 2;
+const TAGGING: u8 = 2;
+/// In place of the number of who is it, that nobody in the session is now.
+const NOBODY: u8 = 0xFF;
 
 const LOOK: u8 = 1;
 const BACK: u8 = 2;
@@ -242,7 +281,35 @@ pub(crate) fn encode(out: &mut Vec<u8>, mode: Option<&Mode>) {
             out.extend_from_slice(&level.to_be_bytes());
             out.push(area);
         }
+        Some(Mode::Tag(tag)) => {
+            let phase = match tag.phase {
+                TagPhase::HeadStart => HEAD_START,
+                TagPhase::Tagging => TAGGING,
+            };
+            out.extend_from_slice(&[TAG, phase]);
+            out.extend_from_slice(&tag.seconds_left.to_be_bytes());
+            out.push(tag.it.map_or(NOBODY, PlayerId::get));
+        }
     }
+}
+
+/// The game of tag the wire's fields after its code say, if they say one: a phase there is,
+/// no more seconds than a phase may have, and as who is it a player's number or nobody.
+pub(crate) fn tag(phase: u8, seconds_left: u16, it: u8) -> Option<Tag> {
+    let phase = match phase {
+        HEAD_START => TagPhase::HeadStart,
+        TAGGING => TagPhase::Tagging,
+        _ => return None,
+    };
+    let it = match it {
+        NOBODY => None,
+        number => Some(PlayerId::new(number)?),
+    };
+    (seconds_left <= MAX_PHASE_SECONDS).then_some(Tag {
+        phase,
+        seconds_left,
+        it,
+    })
 }
 
 /// The hunt the wire's fields after its code say, if they say one: a phase there is, no more

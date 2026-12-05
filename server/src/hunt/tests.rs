@@ -13,7 +13,7 @@ use std::time::Duration;
 fn hunt(table: &Table, port: u16) -> Option<Told> {
     match table.mode(port)? {
         Mode::Hunt(hunt) => Some(hunt),
-        Mode::HideAndSeek(_) | Mode::Race(_) | Mode::WhereAmI(_) => None,
+        Mode::HideAndSeek(_) | Mode::Race(_) | Mode::WhereAmI(_) | Mode::Tag(_) => None,
     }
 }
 

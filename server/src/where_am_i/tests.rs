@@ -10,7 +10,7 @@ use std::time::Duration;
 fn told(table: &Table, port: u16) -> Option<Told> {
     match table.mode(port)? {
         Mode::WhereAmI(game) => Some(game),
-        Mode::HideAndSeek(_) | Mode::Race(_) | Mode::Hunt(_) => None,
+        Mode::HideAndSeek(_) | Mode::Race(_) | Mode::Hunt(_) | Mode::Tag(_) => None,
     }
 }
 

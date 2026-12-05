@@ -26,8 +26,8 @@ pub use chat::{
 };
 pub use joining::{Claim, Standing, Terms};
 pub use mode::{
-    HideAndSeek, Hunt, HuntPhase, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet, Race, RoundPhase,
-    WhereAmI,
+    HideAndSeek, Hunt, HuntPhase, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet, Race, RoundPhase, Tag,
+    TagPhase, WhereAmI,
 };
 pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
@@ -1387,6 +1387,12 @@ impl Reader<'_> {
                 let game = mode::where_am_i(phase, seconds_left, trip, place);
                 Ok(Some(Mode::WhereAmI(game.ok_or(DecodeError::Malformed)?)))
             }
+            mode::TAG => {
+                let phase = self.byte()?;
+                let seconds_left = u16::from_be_bytes(self.array()?);
+                let tag = mode::tag(phase, seconds_left, self.byte()?);
+                Ok(Some(Mode::Tag(tag.ok_or(DecodeError::Malformed)?)))
+            }
             _ => Err(DecodeError::Malformed),
         }
     }
@@ -1632,8 +1638,8 @@ mod tests {
         Message, Mode, Name, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, Outfit,
         PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping, PlayerId, PlayerSet, PlayerState,
         PlayerUpdate, Position, Progress, Race, RejectReason, RemoveReason, Role, RosterEntry,
-        RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream, Terms, WORLD_INPUTS_SIZE,
-        WhereAmI, Whereabouts, WorldInputs, is_newer_id,
+        RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream, Tag, TagPhase, Terms,
+        WORLD_INPUTS_SIZE, WhereAmI, Whereabouts, WorldInputs, is_newer_id,
     };
 
     fn message(text: &str) -> Message {
@@ -1932,7 +1938,53 @@ mod tests {
             where_am_i(RoundPhase::Back, 5, u8::MAX, Some((1, 0))),
             where_am_i(RoundPhase::Seek, MAX_PHASE_SECONDS, 7, Some((9, 1))),
             where_am_i(RoundPhase::Rest, 0, 8, None),
+            tag(TagPhase::HeadStart, 10, Some(id(0))),
+            tag(TagPhase::Tagging, MAX_PHASE_SECONDS, Some(id(15))),
+            tag(TagPhase::Tagging, 0, None),
         ]
+    }
+
+    fn tag(phase: TagPhase, seconds_left: u16, it: Option<PlayerId>) -> Packet {
+        Packet::Mode(Some(Mode::Tag(Tag {
+            phase,
+            seconds_left,
+            it,
+        })))
+    }
+
+    /// A game of tag reads back only with a phase there is, its seconds in bounds, and as who
+    /// is it a player's number or nobody's.
+    #[test]
+    fn tag_reads_back_only_as_a_game_there_can_be() {
+        let kind_at = super::HEADER_SIZE - 1;
+        let good = tag(TagPhase::Tagging, 90, Some(id(3))).encode();
+        let changed = |at: usize, bytes: &[u8]| {
+            let mut packet = good.clone();
+            if let Some(field) = packet.get_mut(at..at + bytes.len()) {
+                field.copy_from_slice(bytes);
+            }
+            Packet::decode(&packet)
+        };
+        let bad = Err(DecodeError::Malformed);
+        let (phase_at, seconds_at, it_at) = (kind_at + 2, kind_at + 3, kind_at + 5);
+        assert_eq!(changed(phase_at, &[0]), bad);
+        assert_eq!(changed(phase_at, &[3]), bad);
+        assert_eq!(
+            changed(seconds_at, &(MAX_PHASE_SECONDS + 1).to_be_bytes()),
+            bad
+        );
+        // Player 16 is nobody's number, and only 0xFF says nobody.
+        assert_eq!(changed(it_at, &[16]), bad);
+        assert_eq!(changed(it_at, &[0xFE]), bad);
+        let nobody = changed(it_at, &[0xFF]);
+        assert_eq!(nobody, Ok(tag(TagPhase::Tagging, 90, None)));
+        for length in 5..good.len() {
+            let cut = good.get(..length).unwrap_or_default();
+            assert!(Packet::decode(cut).is_err(), "length {length}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert_eq!(Packet::decode(&longer), bad);
     }
 
     /// A star of level 10's first area, as a probe of a running game found one.
@@ -2026,7 +2078,7 @@ mod tests {
         // The mode's code, the phase, the seconds left, and the seekers, in turn.
         let (mode_at, phase_at) = (kind_at + 1, kind_at + 2);
         let (seconds_at, seekers_at) = (kind_at + 3, kind_at + 5);
-        assert_eq!(changed(mode_at, &[5]), Err(DecodeError::Malformed));
+        assert_eq!(changed(mode_at, &[6]), Err(DecodeError::Malformed));
         assert_eq!(changed(phase_at, &[0]), Err(DecodeError::Malformed));
         assert_eq!(changed(phase_at, &[3]), Err(DecodeError::Malformed));
         let too_long = (MAX_PHASE_SECONDS + 1).to_be_bytes();
