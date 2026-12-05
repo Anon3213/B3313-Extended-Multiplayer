@@ -27,7 +27,7 @@ fn apart(port: u16) -> PlayerState {
 fn game(table: &Table, port: u16) -> Option<Told> {
     match table.mode(port)? {
         Mode::HideAndSeek(game) => Some(game),
-        Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_) => None,
+        Mode::Race(_) | Mode::Hunt(_) | Mode::WhereAmI(_) | Mode::Tag(_) => None,
     }
 }
 

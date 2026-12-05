@@ -249,8 +249,9 @@ pub(crate) struct HideAndSeek {
 }
 
 /// Whether two Marios touch: in the same level and area, within `TAG_REACH` side to side and
-/// `TAG_HEIGHT` up or down. A place that is not a number touches nothing.
-fn touching(seeker: &Whereabouts, hider: &Whereabouts) -> bool {
+/// `TAG_HEIGHT` up or down. A place that is not a number touches nothing. Tag judges a touch
+/// the same way (`crate::tag`).
+pub(crate) fn touching(seeker: &Whereabouts, hider: &Whereabouts) -> bool {
     if (seeker.level, seeker.area) != (hider.level, hider.area) {
         return false;
     }

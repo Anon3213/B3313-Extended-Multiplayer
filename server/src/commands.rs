@@ -9,7 +9,7 @@
 use crate::console::Command;
 use crate::hide_and_seek::Start;
 use crate::people::{ChatCommand, Target};
-use crate::{hunt, race, timer, where_am_i};
+use crate::{hunt, race, tag, timer, where_am_i};
 use b3313_protocol::{PlayerId, Role, rules};
 
 /// Who may give a command in the chat.
@@ -126,7 +126,7 @@ const fn of_a_rule(
 /// Who starts and ends a game, as who changes the rules: the host.
 const GAME_MASTER: Rule = only(May::Host, "Only the host can start or end a game.");
 
-static WORDS: [Word; 20] = [
+static WORDS: [Word; 21] = [
     Word {
         names: &["help"],
         rule: ANYONE,
@@ -216,6 +216,14 @@ static WORDS: [Word; 20] = [
         form: Form::Game {
             chat: |words| where_am_i::Start::parse(words).map(ChatCommand::WhereAmI),
             console: |words| where_am_i::Start::parse(words).map(Command::WhereAmI),
+        },
+    },
+    Word {
+        names: &["tag"],
+        rule: GAME_MASTER,
+        form: Form::Game {
+            chat: |words| tag::Start::parse(words).map(ChatCommand::Tag),
+            console: |words| tag::Start::parse(words).map(Command::Tag),
         },
     },
     Word {
@@ -393,6 +401,7 @@ mod tests {
             "/race",
             "/hunt",
             "/whereami",
+            "/tag",
             "/endgame",
         ] {
             assert!(!may(line, Role::Moderator), "{line}");

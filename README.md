@@ -272,6 +272,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/race [10m] [new] [many]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected; with `many`, to one star after another, the most stars winning |
 | `/hunt [players] [2 runners] [3 stars] [1 life] [20m]` | Host | Starts a [hunt](#a-hunt): the players named, with commas between, and as many more as asked run and collect the stars asked for, with the lives given to spare, while everyone else hunts them for the minutes given (5 to 60, 20 unless given) |
 | `/whereami [3 rounds] [15s] [4m]` | Host | Starts ["Where am I?"](#where-am-i), from where the host stands: the rounds given (1 to 10, 3 unless given), each showing a place for the seconds given (5 to 60, 15 unless given) and leaving the minutes given to find it (1 to 15, 4 unless given) |
+| `/tag [player] [3m]` | Host | Starts a game of [tag](#tag): the player named is it first, or one chosen at random, and whoever is it longest in the minutes given (1 to 30, 3 unless given) loses |
 | `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
@@ -437,6 +438,32 @@ as its area is what they are to find, and they seek from where they are.
 Nothing is hidden: a program changed to read where the place is, which the server tells every
 game for its trip, could go straight there, or stay where it was taken; staying scores nothing,
 as only an arrival after being back at the start counts.
+
+### Tag
+
+The host starts a game of tag with `/tag` (the server owner with `tag` at the server's console),
+which needs two players with a Mario in a level. One player is it: the one the host names, as
+`/tag Luigi`, or one chosen at random among those in a level.
+
+- **The head start.** For ten seconds the Mario of whoever is it is held still, and nothing
+  tags.
+- **Tagging.** Whoever is it passes it on by touching another player, decided by the server
+  from where it has the two as in hide-and-seek, or by a punch or kick that lands on them. The
+  player tagged may not tag back the one who tagged them for three seconds.
+- **The end.** When time is up (3 minutes unless said, 1 to 30, as `5m`), whoever was it the
+  longest in all loses, and the chat lists everyone's time as it, least first. Counting the
+  whole game, not only who is it at the end, makes every minute matter.
+- **Away.** Whoever is it and has no Mario in a level for ten seconds, at a menu or with their
+  connection lost, has it passed to someone in a level at random; the time until then counts
+  as theirs. Anyone else's time out of a level beyond 30 seconds in all counts as time it, so
+  a menu is no place to hide. A player who joins plays at once, starting with the least time
+  as it anyone has; a player back within two minutes keeps their time, and is still it if they
+  were. One who leaves for good is out, and while they were it, it passes at once. The game
+  ends when fewer than two are left.
+
+While a game runs, whoever is it wears orange and nobody else may, and warps are off for
+everyone. No punch of whoever is it, or on them, lands during the head start. Nothing is hidden
+in tag; a program changed not to hold its player still gains the head start's seconds.
 
 ## Bots
 

@@ -195,6 +195,7 @@ impl Server<'_> {
             Command::Race(start) => session.start_race(start, None, now),
             Command::Hunt(start) => session.start_hunt(start, None, now),
             Command::WhereAmI(start) => session.start_where_am_i(start, None, now),
+            Command::Tag(start) => session.start_tag(start, None, now),
             _ => session.end_game(None, now),
         };
         outcome.err().map(failed)
@@ -296,6 +297,7 @@ impl Server<'_> {
             | Command::Race(_)
             | Command::Hunt(_)
             | Command::WhereAmI(_)
+            | Command::Tag(_)
             | Command::EndGame => one(self.obey_game(game, &command)),
             Command::Timer(order) => one(self.obey_timer(game, &command, order)),
             Command::End => self.obey_end(game, asker),
