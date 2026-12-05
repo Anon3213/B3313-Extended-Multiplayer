@@ -89,8 +89,11 @@ version it plays.)
 #### In the recompiled game, if you have it
 
 The game can also be played as a native program, recompiled from the multiplayer ROM of
-Unabandoned A2 Anniversary Edition, in place of the emulator. It is not released with this
-program. If you have it, choose it under **Recompiled game** on **Play**, and Join starts it
+Unabandoned A2 Anniversary Edition, in place of the emulator. It is optional, and not released
+with this program: it is [B3313 Recompiled](https://github.com/Anon3213/B3313-Recompiled), which
+holds none of the game and recompiles your own multiplayer ROM as it starts. It has no
+download yet, so for now it has to be built from that repository. If you have it, choose it
+under **Recompiled game** on **Play**, and Join starts it
 with your multiplayer ROM, which must be the one it was made from; **Use the emulator** goes
 back. Its players and the emulator's play together. A bot can't take its picture, and it
 can't join a server that keeps the save its players play.
