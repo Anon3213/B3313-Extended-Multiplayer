@@ -10,16 +10,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The recompiled game's program, by the name it is built with.
+/// The recompiled game's programs, by the names they are built with: recompiled ahead of time
+/// from the multiplayer ROM, or at load time from the ROM it is given.
 #[cfg(windows)]
-const PROGRAM: &str = "B3313MultiplayerRecompiled.exe";
+const PROGRAMS: [&str; 2] = ["B3313MultiplayerRecompiled.exe", "B3313LiveRecompiled.exe"];
 #[cfg(not(windows))]
-const PROGRAM: &str = "B3313MultiplayerRecompiled";
+const PROGRAMS: [&str; 2] = ["B3313MultiplayerRecompiled", "B3313LiveRecompiled"];
 
 /// Whether process `pid` is the recompiled game, however it was started: it draws on the
 /// graphics card alone, and so keeps no picture of the game in the console's memory.
 pub(crate) fn runs_as(pid: u32) -> bool {
-    crate::process::find_processes(PROGRAM).is_ok_and(|found| found.contains(&pid))
+    PROGRAMS.iter().any(|program| {
+        crate::process::find_processes(program).is_ok_and(|found| found.contains(&pid))
+    })
 }
 
 /// How long the program takes at most to refuse a ROM and end: it checks the ROM's hash before
