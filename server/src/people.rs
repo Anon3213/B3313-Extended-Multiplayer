@@ -42,12 +42,14 @@ const HELP: &[&str] = &[
     "/name <new name> renames you.",
     "/ping marks you on others' minimaps.",
     "/rules: what this session allows.",
+    "/timer: the time, and stars this run.",
 ];
 const MODERATOR_HELP: &[&str] = &[
     "/list: who is here. /color: your colors.",
     "/name <new name> renames you.",
     "/ping marks you on others' minimaps.",
     "/rules: what this session allows.",
+    "/timer: the time, and stars this run.",
     "/kick <player>, /ban <player>.",
     "<player>: a name, or a number in /list.",
 ];
@@ -56,7 +58,9 @@ pub(crate) const HOST_HELP: &[&str] = &[
     "/name <new name> renames you.",
     "/ping marks you on others' minimaps.",
     "/rules: what this session allows.",
+    "/timer: the time, and stars this run.",
     "/allow, /forbid warps or bots.",
+    "/timer start, stop or reset: the timer.",
     "/kick <player>, /ban <player>.",
     "/mod, /unmod, /host <player>.",
     "<player>: a name, or a number in /list.",
@@ -120,6 +124,8 @@ pub enum ChatCommand {
     WhereAmI(crate::where_am_i::Start),
     /// End the game being played.
     EndGame,
+    /// Be told what the session's timer reads, or start, stop or reset it.
+    Timer(crate::timer::Order),
 }
 
 impl ChatCommand {

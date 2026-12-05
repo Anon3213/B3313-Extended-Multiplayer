@@ -19,6 +19,7 @@ pub mod reliable;
 pub mod rules;
 pub mod secure;
 pub mod stars;
+pub mod timer;
 
 pub use chat::{
     ChatLine, MAX_HOST_PASSWORD_LENGTH, MAX_LINES_PER_PACKET, MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH,
@@ -33,6 +34,7 @@ pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
 pub use rules::{Rule, Rules};
 pub use stars::{MAX_STARS_PER_PACKET, Sighting, Star, StarNews};
+pub use timer::{Timer, clock};
 
 pub use objects::{MAX_OBJECT_ID, OBJECT_STATE_SIZE, ObjectSet, ObjectState};
 use objects::{OBJECT_SET_SIZE, is_child_name, is_object_id, object_id};
@@ -114,7 +116,7 @@ pub fn is_oversized_datagram(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(MESSAGE_TOO_LONG)
 }
 
-// Each kind of packet's byte. A new message takes an unused number (38 and on, or 21), a
+// Each kind of packet's byte. A new message takes an unused number (39 and on, or 21), a
 // `Packet` variant, an arm in `encode` (or the group it
 // belongs to) and in `decode`, and a place in the tests' `every_packet`; a message a player's
 // bridge sends travels sealed, so `is_unsealed_kind` stays as it is. It changes what goes over
@@ -155,6 +157,7 @@ const KIND_PINGED: u8 = 34;
 const KIND_MODE: u8 = 35;
 const KIND_STARS: u8 = 36;
 const KIND_REACHED: u8 = 37;
+const KIND_TIMER: u8 = 38;
 /// In an `Introduce`, the outfit number that stands for none chosen.
 const NO_OUTFIT: u8 = u8::MAX;
 /// In a `Said` line, the player number that stands for the server itself.
@@ -740,6 +743,9 @@ pub enum Packet {
         level: i16,
         area: u8,
     },
+    /// The session's timer and each player's stars since it was last reset, whole: sent as a
+    /// player joins, whenever either changes, and again now and then, as the rules are.
+    Timer(Timer),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -854,6 +860,10 @@ impl Packet {
                 out.push(KIND_REACHED);
                 out.extend_from_slice(&level.to_be_bytes());
                 out.push(*area);
+            }
+            Self::Timer(timer) => {
+                out.push(KIND_TIMER);
+                timer::encode(&mut out, timer);
             }
         }
         out
@@ -1042,10 +1052,8 @@ impl Packet {
             KIND_PINGED => Self::Pinged(reader.ping()?),
             KIND_MODE => Self::Mode(reader.mode()?),
             KIND_STARS => Self::Stars(reader.stars()?),
-            KIND_REACHED => Self::Reached {
-                level: i16::from_be_bytes(reader.array()?),
-                area: reader.byte()?,
-            },
+            KIND_REACHED => reader.reached()?,
+            KIND_TIMER => Self::Timer(reader.timer()?),
             _ => return Err(DecodeError::Malformed),
         };
         if reader.0.is_empty() {
@@ -1403,6 +1411,19 @@ impl Reader<'_> {
             .collect()
     }
 
+    /// Reads a `Reached`: the level and the area.
+    fn reached(&mut self) -> Result<Packet, DecodeError> {
+        Ok(Packet::Reached {
+            level: i16::from_be_bytes(self.array()?),
+            area: self.byte()?,
+        })
+    }
+
+    /// Reads a session's timer, whose running flag must be one.
+    fn timer(&mut self) -> Result<Timer, DecodeError> {
+        timer::decode(self.array()?).ok_or(DecodeError::Malformed)
+    }
+
     /// Reads a ping, whose place must be one.
     fn ping(&mut self) -> Result<Ping, DecodeError> {
         Ok(Ping {
@@ -1632,7 +1653,7 @@ mod tests {
         Message, Mode, Name, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, Outfit,
         PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping, PlayerId, PlayerSet, PlayerState,
         PlayerUpdate, Position, Progress, Race, RejectReason, RemoveReason, Role, RosterEntry,
-        RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream, Terms, WORLD_INPUTS_SIZE,
+        RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream, Terms, Timer, WORLD_INPUTS_SIZE,
         WhereAmI, Whereabouts, WorldInputs, is_newer_id,
     };
 
@@ -1911,6 +1932,8 @@ mod tests {
                 level: i16::MIN,
                 area: u8::MAX,
             },
+            Packet::Timer(Timer::default()),
+            timer(),
         ]);
         packets.extend(mode_packets());
         packets
@@ -2169,6 +2192,44 @@ mod tests {
                 assert!(Packet::decode(cut).is_err(), "length {length}");
             }
         }
+    }
+
+    /// A timer that runs, at its longest, with stars for the first and last players.
+    fn timer() -> Packet {
+        let mut stars = [0; super::SESSION_SIZE];
+        stars[0] = 3;
+        stars[15] = u16::MAX;
+        Packet::Timer(Timer {
+            running: true,
+            counted: std::time::Duration::from_millis(u64::from(u32::MAX)),
+            stars,
+        })
+    }
+
+    /// A timer is read back only with a running flag that is one, and whole: a time past what
+    /// the wire holds is sent as the most it does.
+    #[test]
+    fn a_timer_reads_back_only_as_it_can_be() {
+        let good = timer().encode();
+        let mut flagged = good.clone();
+        if let Some(running) = flagged.get_mut(super::HEADER_SIZE) {
+            *running = 2;
+        }
+        assert_eq!(Packet::decode(&flagged), Err(DecodeError::Malformed));
+        for length in super::HEADER_SIZE..good.len() {
+            let cut = good.get(..length).unwrap_or_default();
+            assert!(Packet::decode(cut).is_err(), "length {length}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert_eq!(Packet::decode(&longer), Err(DecodeError::Malformed));
+        let too_long = Packet::Timer(Timer {
+            counted: std::time::Duration::from_hours(60 * 24),
+            ..Timer::default()
+        });
+        let read = Packet::decode(&too_long.encode());
+        let most = std::time::Duration::from_millis(u64::from(u32::MAX));
+        assert!(matches!(read, Ok(Packet::Timer(timer)) if timer.counted == most));
     }
 
     #[test]

@@ -87,6 +87,10 @@ const FIND_AGAIN_FOR: Duration = REJOIN_FOR;
 /// What a session needs: the multiplayer ROM's bytes, to find the game in the emulator's
 /// memory, the emulator's process, and the server to join.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off preferences of the player's, each its own switch"
+)]
 pub struct Options {
     pub rom: Vec<u8>,
     pub pid: u32,
@@ -130,6 +134,10 @@ pub struct Options {
     /// Whether the game shows the others' health after their names when the session begins;
     /// `/health` turns it on and off.
     pub health: bool,
+    /// Whether the game shows the session's timer and everyone's stars, in the list of
+    /// players and after the others' names, when the session begins; `/timer show` and
+    /// `/timer hide` turn them on and off.
+    pub timer: bool,
     /// The port on 127.0.0.1 a bot may connect to, to play this game (`crate::bots`); none
     /// opens none.
     pub bot_port: Option<u16>,
@@ -1346,6 +1354,7 @@ pub(crate) mod testing {
             minimap: true,
             map_key: Some(crate::typing::DEFAULT_MAP_KEY),
             health: true,
+            timer: true,
             bot_port: None,
             save: None,
         }

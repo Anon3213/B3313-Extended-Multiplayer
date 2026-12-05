@@ -44,6 +44,16 @@ other of two new games, so each must be this version or newer.
   changes the rounds (3 unless said), the time to look and the time to seek (4 minutes unless
   said). Warps are off but for the game's own trips. The server keeps the places with its
   stars, in `stars-<version>.txt`, which a server of before this version cannot read.
+- **A timer, and everyone's stars.** A session's timer starts as its first player joins, and
+  each game shows it in the player's own row of the player list, after their name, with the
+  stars they collected since it was last reset: "Mario 3* 12:34". The others' names end with
+  their stars once they have one, as "Luigi 6/8 2*". The host types `/timer start`,
+  `/timer stop` or `/timer reset` (the console's `timer start`, `timer stop`, `timer reset`),
+  and anyone `/timer` to hear the time and everyone's stars. A star counts once for each
+  player who collects it while the timer runs, even one their save had, and stays theirs if
+  they leave and come back. `/timer hide` and `/timer show` in the chat hide and show it in
+  one's own game, the panel's Preferences page has it as a switch, and `b3313-bridge play`
+  takes `--no-timer` or `B3313_TIMER=off`.
 - **A star claimed away from where it is no longer moves it** in the list of stars the server
   keeps, so a race or a hunt for that star still counts it where it really is.
 - **The others' health is shown after their names**, as "Luigi 6/8", eight being full: a

@@ -6,7 +6,7 @@ use crate::{Config, Event, Session, TICK_INTERVAL};
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
     Ack, Hit, HitKind, Message, Mode, Name, Outfit, PLAYER_STATE_SIZE, Packet, PlayerId,
-    PlayerState, Position, Rules, Sighting, Star, StarNews, Stream, Vitals,
+    PlayerState, Position, Rules, Sighting, Star, StarNews, Stream, Timer, Vitals,
 };
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -80,6 +80,7 @@ pub(crate) struct Table {
     /// The game, the rules, and each other player's state, as each port was last sent them.
     pub modes: BTreeMap<u16, Option<Mode>>,
     pub rules: BTreeMap<u16, Rules>,
+    pub timers: BTreeMap<u16, Timer>,
     pub states: BTreeMap<(u16, PlayerId), Vec<PlayerState>>,
     pub events: Vec<Event>,
 }
@@ -103,6 +104,7 @@ impl Table {
             chat: BTreeMap::new(),
             modes: BTreeMap::new(),
             rules: BTreeMap::new(),
+            timers: BTreeMap::new(),
             states: BTreeMap::new(),
             events: Vec::new(),
         };
@@ -226,6 +228,9 @@ impl Table {
                 }
                 Packet::Rules(rules) => {
                     self.rules.insert(port, rules);
+                }
+                Packet::Timer(timer) => {
+                    self.timers.insert(port, timer);
                 }
                 Packet::Snapshot { players, .. } => {
                     for update in players {

@@ -197,6 +197,7 @@ pub fn player_request(
         map_key: key_of(flags.map_key.as_ref(), "B3313_MAP_KEY", saved.map_key),
         health: !flags.no_health
             && variable_is("B3313_HEALTH", "off").map_or(saved.health, |off| !off),
+        timer: !flags.no_timer && variable_is("B3313_TIMER", "off").map_or(saved.timer, |off| !off),
         bot_port,
         hosting: None,
         bot_of: None,

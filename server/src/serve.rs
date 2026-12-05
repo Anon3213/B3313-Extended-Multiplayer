@@ -200,6 +200,27 @@ impl Server<'_> {
         outcome.err().map(failed)
     }
 
+    /// Says what the timer of the session it is for reads, or changes it, as the server's
+    /// owner asked. The session says a change in its chat and reports it; what it reads, and a
+    /// refusal, are said here.
+    fn obey_timer(
+        &mut self,
+        game: Option<u8>,
+        command: &Command,
+        order: crate::timer::Order,
+    ) -> Option<Report> {
+        let game = match self.sessions.session_for(game, command) {
+            Ok(game) => game,
+            Err(why) => return Some(failed(why)),
+        };
+        let session = self.sessions.session_mut(game)?;
+        match session.order_timer(order, None, Instant::now()) {
+            Ok(lines) if lines.is_empty() => None,
+            Ok(lines) => Some(Report::of_game(game, Event::Timer(lines.join(" ")))),
+            Err(why) => Some(failed(why)),
+        }
+    }
+
     /// Ends the session of `game` for its players, the server going on.
     fn end_session(&mut self, game: u8) -> Option<Report> {
         if self.sessions.session_mut(game).is_none() {
@@ -276,6 +297,7 @@ impl Server<'_> {
             | Command::Hunt(_)
             | Command::WhereAmI(_)
             | Command::EndGame => one(self.obey_game(game, &command)),
+            Command::Timer(order) => one(self.obey_timer(game, &command, order)),
             Command::End => self.obey_end(game, asker),
             // Whoever starts the server again says so, and where players reach the server is
             // known only to the program that runs it.

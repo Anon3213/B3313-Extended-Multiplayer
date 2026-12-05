@@ -128,6 +128,13 @@ page also covers passwords, your server's key, and running a server without the 
 - **See how the others are doing:** each other player's name ends with the wedges left of
   their power meter, as "Luigi 6/8", eight being full; a long name is cut short to make room.
   Type `/health` to hide or show it.
+- **Time a run and count stars:** the session's timer starts as its first player joins, and
+  your own row of the player list shows it after your name, as "Mario 3* 12:34", with the
+  stars you collected since it was last reset. Each other player's name ends with theirs, as
+  "Luigi 6/8 2*", once they have one. The host starts, stops and resets the timer with
+  `/timer start`, `/timer stop` and `/timer reset`, and anyone types `/timer` to hear it and
+  everyone's stars. A star counts once for each player who collects it while the timer runs,
+  even one their save had. Type `/timer hide` or `/timer show` to hide or show it in your game.
 - **Change Mario's colors:** pick a swatch on the **Play** page, or type `/color` in the chat
   to list the colors and `/color green` to wear one.
 - **Chat:** press **T** in the game, type a line, and press **Enter** to send it. Press **/**
@@ -149,7 +156,9 @@ Under **Preferences → Chat and minimap in the game** you can change:
   on);
 - whether the game shows the minimap as you join (on unless you turn it off), and the key that
   shows or hides it (M, or none if you play Mario with that key; `/map` always works);
-- whether the others' health follows their names (on unless you turn it off).
+- whether the others' health follows their names (on unless you turn it off);
+- whether the timer and everyone's stars show in the list of players (on unless you turn it
+  off).
 
 Your name can be up to 16 plain characters. If someone already has your name, you get a number
 after it. A name that reads as a player's number or an address, such as `5`, `Player 7` or
@@ -232,7 +241,7 @@ and you switch between them by choosing another patch.
 |---|---|---|---|
 | **Player** | Everyone who joins | — | Play and chat |
 | **Moderator** | A player the host appoints | Blue shield | Kick and ban ordinary players |
-| **Host** | The one player in charge of the session | Gold crown | Appoint moderators, remove anyone, pass on the host role, turn warps and bots off or on, start and end games, end the session |
+| **Host** | The one player in charge of the session | Gold crown | Appoint moderators, remove anyone, pass on the host role, turn warps and bots off or on, start, stop and reset the timer, start and end games, end the session |
 | **Server owner** | Whoever runs the server | `[Server]` in the chat | Everything, from outside the game |
 
 When you host from the panel and join your own server, you are both the server owner and the
@@ -250,6 +259,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/name [new name]` | Anyone | Changes your name, or shows the one you have |
 | `/ping` (or `/mark`) | Anyone | Marks where your Mario is on the minimap of everyone in your level, for five seconds, and tells them in the chat; players elsewhere are told your level and area. Once every five seconds |
 | `/rules` | Anyone | Says whether warps and bots are allowed in this session |
+| `/timer` | Anyone | Says what the session's timer reads, and how many stars each player collected since it was reset |
 | `/kick <player>` | Host, moderators | Removes a player from the session |
 | `/ban <player>` | Host, moderators | Removes a player and keeps them out |
 | `/mod <player>` | Host | Makes a player a moderator |
@@ -257,6 +267,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/host <player>` | Host | Hands the host role to another player |
 | `/forbid warps`, `/allow warps` | Host | Turns off, or allows again, `/warp`, `/goto`, `/follow` and a bot's warps, for everyone in the session |
 | `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
+| `/timer start`, `/timer stop`, `/timer reset` | Host | Starts or stops the session's timer, or sets it back to 0:00, running, with everyone's stars counted afresh |
 | `/hide [player] [30s] [3m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, with as many more chosen at random as the number of players asks; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 3 unless given) |
 | `/race [10m] [new] [many]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected; with `many`, to one star after another, the most stars winning |
 | `/hunt [players] [2 runners] [3 stars] [1 life] [20m]` | Host | Starts a [hunt](#a-hunt): the players named, with commas between, and as many more as asked run and collect the stars asked for, with the lives given to spare, while everyone else hunts them for the minutes given (5 to 60, 20 unless given) |
@@ -266,7 +277,7 @@ Type these in the chat, in the game or on the **Play** page:
 
 A `<player>` can be a name or a number from `/list`.
 
-These six are carried out by your own game, and only change your own game:
+These eight are carried out by your own game, and only change your own game:
 
 | Command | What it does |
 |---|---|
@@ -276,13 +287,14 @@ These six are carried out by your own game, and only change your own game:
 | `/stop` | Stops a `/warp`, `/goto` or `/follow` |
 | `/map` | Hides the minimap, or shows it again, as its key does |
 | `/health` | Hides the others' health after their names, or shows it again |
+| `/timer hide`, `/timer show` | Hides the timer and everyone's stars in the list of players, or shows them again |
 | `/track <player>` | Marks a player out on the minimap, by name or a number from `/list`: ringed, or an arrow at the map's edge pointing the way to them, and the chat says which level and area they are in whenever that changes. `/track` alone, or the same player again, stops it |
 
 Level and area numbers are the ones the player list shows, as "9-2". A number that is no level
 to play in, as 1, the title screen, or one that stops the game, is refused. Any player can use these in their own game, unless
 the session has warps turned off: then `/warp`, `/goto` and `/follow` are refused, and one under way stops, but for a
 hunter's `/goto` to a runner in a [hunt](#a-hunt), and the trips of ["Where am I?"](#where-am-i).
-`/stop`, `/map`, `/health` and `/track` always work.
+`/stop`, `/map`, `/health`, `/timer hide`, `/timer show` and `/track` always work.
 
 The server owner chooses whether a session allows warps and bots from the start (the settings
 `allow_warps` and `allow_bots`, on the panel's **Settings** page), and the host can change it

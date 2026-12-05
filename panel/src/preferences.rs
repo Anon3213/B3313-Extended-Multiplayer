@@ -196,6 +196,8 @@ pub struct Preferences {
     pub map_key: Option<char>,
     /// Whether the game shows the others' health after their names as a session begins.
     pub health: bool,
+    /// Whether the game shows the session's timer and everyone's stars as a session begins.
+    pub timer: bool,
     /// The port a bot on this PC may play the player's game through, while they are in a
     /// session; none for no bot.
     pub bot_port: Option<u16>,
@@ -265,6 +267,7 @@ impl Default for Preferences {
             minimap: true,
             map_key: Some(DEFAULT_MAP_KEY),
             health: true,
+            timer: true,
             bot_port: None,
             servers: Vec::new(),
             reopen_settings: true,
@@ -530,6 +533,7 @@ impl Preferences {
             "minimap" => set_flag(&mut self.minimap, value),
             "map_key" => self.map_key = chat_key(value),
             "health" => set_flag(&mut self.health, value),
+            "timer" => set_flag(&mut self.timer, value),
             // A port; anything else, as the "off" this writes, is none.
             "bot_port" => self.bot_port = value.parse().ok().filter(|&port| port != 0),
             // Kept past `RECENT_SERVERS` until `parse` cuts the list, so the password lines
@@ -580,6 +584,7 @@ impl Preferences {
         let _ = writeln!(text, "minimap = {}", self.minimap);
         let _ = writeln!(text, "map_key = {}", key(self.map_key));
         let _ = writeln!(text, "health = {}", self.health);
+        let _ = writeln!(text, "timer = {}", self.timer);
     }
 
     /// What `parse` reads back.
@@ -903,6 +908,7 @@ mod tests {
             minimap: false,
             map_key: None,
             health: false,
+            timer: false,
             bot_port: Some(33200),
             servers: vec![saved("here:1", "in"), saved("there:2", "other")],
             ..Preferences::default()
@@ -922,6 +928,7 @@ mod tests {
             minimap: false,
             map_key: None,
             health: false,
+            timer: false,
             bot_port: Some(33200),
             last_server: Some(LastServer {
                 address: "here:1".to_owned(),
@@ -986,10 +993,12 @@ mod tests {
             usual.health,
             "the others' health is shown unless turned off"
         );
+        assert!(usual.timer, "the timer is shown unless turned off");
         let off = Preferences {
             minimap: false,
             map_key: None,
             health: false,
+            timer: false,
             ..Preferences::default()
         };
         assert_eq!(Preferences::parse(&off.format()), off);

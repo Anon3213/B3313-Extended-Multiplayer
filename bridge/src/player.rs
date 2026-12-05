@@ -36,6 +36,10 @@ impl LastServer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off preferences of the player's, each its own switch"
+)]
 pub struct PlayerSettings {
     /// The multiplayer ROM the player plays.
     pub rom: Option<PathBuf>,
@@ -55,6 +59,7 @@ pub struct PlayerSettings {
     pub minimap: bool,
     pub map_key: Option<char>,
     pub health: bool,
+    pub timer: bool,
     pub bot_port: Option<u16>,
     pub last_server: Option<LastServer>,
 }
@@ -75,6 +80,7 @@ impl Default for PlayerSettings {
             minimap: true,
             map_key: Some(DEFAULT_MAP_KEY),
             health: true,
+            timer: true,
             bot_port: None,
             last_server: None,
         }
@@ -117,6 +123,7 @@ impl PlayerSettings {
                 "minimap" => settings.minimap = flag(value, settings.minimap),
                 "map_key" => settings.map_key = chat_key(value),
                 "health" => settings.health = flag(value, settings.health),
+                "timer" => settings.timer = flag(value, settings.timer),
                 "bot_port" => settings.bot_port = value.parse().ok().filter(|&port| port != 0),
                 // The first is the last joined; the passwords are of the server before them.
                 "server" if !value.is_empty() && settings.last_server.is_none() => {

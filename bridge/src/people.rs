@@ -13,6 +13,7 @@ use crate::mailbox::{self, CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
 use crate::ram::ProcessMemory;
 use crate::session::{Event, Input, Options};
 use crate::text::{self, ChatSize, ROW_BYTES, TEXT_END};
+use crate::timer::{self, TimerShown};
 use crate::tracking::{self, Track};
 use crate::travel::{self, Order};
 use crate::typing::{CHAT_LINES_MIN, Draft, Key};
@@ -122,6 +123,11 @@ pub(crate) struct People {
     game: GameMode,
     /// The others' health, shown after their names if the player wants it.
     health: Health,
+    /// The session's timer and everyone's stars, shown in the list of players and after the
+    /// others' names if the player wants them; and the player's own row as the game was last
+    /// told it, which the time changes once a second.
+    timer: TimerShown,
+    told_own_row: Option<String>,
 }
 
 /// The others' health as the game shows it after their names (`/health` turns it on and off):
@@ -144,31 +150,39 @@ impl Health {
         changed && self.shown
     }
 
-    /// `name` with `player`'s health after it, as "Peach 6/8", if it is shown: the name is cut
-    /// short first if both would not fit the game's field for a name.
-    fn after_name(&self, name: &str, player: PlayerId) -> String {
+    /// What follows `player`'s name for their health, as " 6/8", if it is shown and their
+    /// bridge told it; nothing otherwise.
+    fn after_name(&self, player: PlayerId) -> String {
         let wedges = self
             .wedges
             .get(usize::from(player.get()))
             .copied()
             .flatten();
-        let Some(wedges) = wedges.filter(|_| self.shown) else {
-            return name.to_owned();
-        };
-        let health = format!(" {wedges}/{}", Vitals::MAX_WEDGES);
-        // The player list (`draw_list_row` in `Multiplayer/people.c`) leaves room before each
-        // row's level for the widest name, and no more: a name and its health together take
-        // no more pixels than that, nor characters than the game's field holds.
-        let pixels = text::widest(b3313_protocol::MAX_NAME_LENGTH);
-        let mut shown: String = name
-            .chars()
-            .take(NAME_CHARACTERS.saturating_sub(health.len()))
-            .collect();
-        while !shown.is_empty() && text::width(&(shown.clone() + &health)) > pixels {
-            shown.pop();
-        }
-        shown + &health
+        wedges
+            .filter(|_| self.shown)
+            .map_or_else(String::new, |wedges| {
+                format!(" {wedges}/{}", Vitals::MAX_WEDGES)
+            })
     }
+}
+
+/// `name` with `after` after it, as "Peach 6/8 3*", the name cut short first if both would not
+/// fit: the player list (`draw_list_row` in `Multiplayer/people.c`) leaves room before each
+/// row's level for the widest name, and no more, so the two together take no more pixels than
+/// that, nor characters than the game's field for a name holds. A name alone is as it is.
+fn name_with(name: &str, after: &str) -> String {
+    if after.is_empty() {
+        return name.to_owned();
+    }
+    let pixels = text::widest(b3313_protocol::MAX_NAME_LENGTH);
+    let mut shown: String = name
+        .chars()
+        .take(NAME_CHARACTERS.saturating_sub(after.len()))
+        .collect();
+    while !shown.is_empty() && text::width(&(shown.clone() + after)) > pixels {
+        shown.pop();
+    }
+    shown + after
 }
 
 /// How the player asked to show or hide the minimap.
@@ -328,6 +342,8 @@ impl People {
                 shown: options.health,
                 wedges: [None; SESSION_SIZE],
             },
+            timer: TimerShown::new(options.timer),
+            told_own_row: None,
         }
     }
 
@@ -474,6 +490,16 @@ impl People {
                 "The others' health is shown after their names."
             } else {
                 "The others' health is hidden."
+            });
+            return;
+        }
+        if let Some(shown) = timer::shown_by(line.as_str()) {
+            self.timer.show(shown);
+            self.told_game = None;
+            self.say_here(if shown {
+                "The timer and everyone's stars are shown in the list of players."
+            } else {
+                "The timer and everyone's stars are hidden."
             });
             return;
         }
@@ -723,10 +749,17 @@ impl People {
         now: Instant,
         hovering: bool,
     ) -> io::Result<()> {
+        let mine = self.roster.iter().find(|entry| entry.player == me);
+        // The player's own row shows the timer, which moves on once a second.
+        let own_row = mine.map(|mine| self.timer.own_row(mine.name.as_str(), me, now));
         let is_due = self
             .told_game
-            .is_none_or(|told| now.saturating_duration_since(told) >= PEOPLE_REFRESH_INTERVAL);
-        if is_due && let Some(mine) = self.roster.iter().find(|entry| entry.player == me) {
+            .is_none_or(|told| now.saturating_duration_since(told) >= PEOPLE_REFRESH_INTERVAL)
+            || own_row != self.told_own_row;
+        if is_due
+            && let Some(mine) = mine
+            && let Some(own_row) = own_row
+        {
             // A player whose name is kept from a picture has their number in the game, and a
             // hider in a seeker's game has nothing at all over their Mario.
             let shown = self.names_shown.as_ref();
@@ -739,11 +772,15 @@ impl People {
                     hidden.then(|| player_label(entry.player))
                 })
                 .collect();
-            // A name drawn is given the player's health after it; one kept back, none.
+            // A name drawn is given the player's health and stars after it; one kept back,
+            // neither.
             let drawn: Vec<String> = (self.roster.iter().zip(&numbers))
-                .map(|(entry, number)| match number {
-                    Some(number) => number.clone(),
-                    None => self.health.after_name(entry.name.as_str(), entry.player),
+                .map(|(entry, number)| {
+                    number.clone().unwrap_or_else(|| {
+                        let after = self.health.after_name(entry.player)
+                            + &self.timer.after_name(entry.player);
+                        name_with(entry.name.as_str(), &after)
+                    })
                 })
                 .collect();
             let others: Vec<(RemoteSlot, Person<'_>)> = (self.roster.iter().zip(&drawn))
@@ -755,8 +792,13 @@ impl People {
                     Some((slot_for(me, entry.player)?, shown))
                 })
                 .collect();
-            mailbox.write_people(&person(mine), &others)?;
+            let own = Person {
+                name: &own_row,
+                ..person(mine)
+            };
+            mailbox.write_people(&own, &others)?;
             self.told_game = Some(now);
+            self.told_own_row = Some(own_row);
         }
         if !self.rows.is_empty() {
             let mut count = match self.chat_count {
@@ -854,6 +896,11 @@ impl People {
             if self.game.take(mode, Instant::now()) {
                 self.told_game = None;
             }
+        }
+        if let Some(timer) = received.timer.take()
+            && self.timer.take(timer, Instant::now())
+        {
+            self.told_game = None;
         }
         self.pings.append(&mut received.pings);
         // A session whose map is never drawn keeps none for long.
@@ -1076,6 +1123,68 @@ mod tests {
         Ok(())
     }
 
+    /// The timer the server sent is the player's own row of the list, counting on as seconds
+    /// pass, and the others' stars follow their names and their health; `/timer hide` takes
+    /// both away, and `/timer show` brings them back.
+    #[test]
+    fn the_timer_is_the_own_row_and_stars_follow_the_others_names() -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let id = |number| PlayerId::new(number).ok_or_else(|| io::Error::other("no player"));
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let roster: Option<Vec<RosterEntry>> = [(0, "Mario"), (1, "Luigi")]
+            .into_iter()
+            .map(|(number, name)| {
+                let player = PlayerId::new(number)?;
+                Some(RosterEntry {
+                    player,
+                    role: b3313_protocol::Role::Player,
+                    outfit: Outfit::of_player(player),
+                    name: b3313_protocol::Name::new(name)?,
+                })
+            })
+            .collect();
+        people.note_vitals(
+            id(1)?,
+            b3313_protocol::Vitals {
+                health: Some(6),
+                deaths: 0,
+            },
+        );
+        let mut collected = [0; b3313_protocol::SESSION_SIZE];
+        collected[1] = 2;
+        let mut received = crate::client::Received {
+            roster,
+            timer: Some(b3313_protocol::Timer {
+                running: true,
+                counted: Duration::from_secs(65),
+                stars: collected,
+            }),
+            ..Default::default()
+        };
+        people.receive(id(0)?, &mut received, &mut |_| {});
+        // After the timer arrived, which it counts on from.
+        let start = Instant::now();
+        let people_at = layout::len::MAILBOX_PEOPLE_OFFSET;
+        let own = || text_at(&process, people_at + layout::len::PEOPLE_LOCAL_NAME_OFFSET);
+        let luigi = || text_at(&process, people_at + layout::len::PEOPLE_NAMES_OFFSET);
+        people.show(&mailbox, id(0)?, start, false)?;
+        assert_eq!(own()?, "Mario 1:05");
+        assert_eq!(luigi()?, "Luigi 6/8 2*");
+        // A second on, the row is written anew, before the names' usual refresh.
+        people.show(&mailbox, id(0)?, start + Duration::from_secs(1), false)?;
+        assert_eq!(own()?, "Mario 1:06");
+        // Hidden, as `/timer hide` hides it.
+        people.timer.show(false);
+        people.show(&mailbox, id(0)?, start + Duration::from_secs(2), false)?;
+        assert_eq!(
+            (own()?, luigi()?),
+            ("Mario".to_owned(), "Luigi 6/8".to_owned())
+        );
+        Ok(())
+    }
+
     /// Health hidden shows names alone, and a player whose bridge tells no health is named
     /// alone; nothing the game shows changes while it is hidden.
     #[test]
@@ -1085,22 +1194,30 @@ mod tests {
             shown: true,
             wedges: [None; b3313_protocol::SESSION_SIZE],
         };
+        let named = |health: &super::Health, name: &str, player| {
+            super::name_with(name, &health.after_name(player))
+        };
         assert!(health.note(id(1), Some(5)), "the game is to be told");
         assert!(!health.note(id(1), Some(5)), "and not again for the same");
-        assert_eq!(health.after_name("Luigi", id(1)), "Luigi 5/8");
-        assert_eq!(health.after_name("Mario", id(0)), "Mario", "none told");
+        assert_eq!(named(&health, "Luigi", id(1)), "Luigi 5/8");
+        assert_eq!(named(&health, "Mario", id(0)), "Mario", "none told");
         // Wide letters are cut to the player list's room, narrow ones to the game's field.
         assert_eq!(
-            health.after_name(&"M".repeat(16), id(1)),
+            named(&health, &"M".repeat(16), id(1)),
             format!("{} 5/8", "M".repeat(12))
         );
         assert_eq!(
-            health.after_name(&"i".repeat(16), id(1)),
+            named(&health, &"i".repeat(16), id(1)),
             format!("{} 5/8", "i".repeat(15))
+        );
+        // With stars after the health too, the name makes room for both.
+        assert_eq!(
+            super::name_with(&"M".repeat(16), " 5/8 12*"),
+            format!("{} 5/8 12*", "M".repeat(9))
         );
         health.shown = false;
         assert!(!health.note(id(1), Some(4)), "nothing shown changes");
-        assert_eq!(health.after_name("Luigi", id(1)), "Luigi");
+        assert_eq!(named(&health, "Luigi", id(1)), "Luigi");
     }
 
     /// The player's side of a session with no game: what `run` does with names and outfits,
@@ -1154,6 +1271,7 @@ mod tests {
                 minimap: true,
                 map_key: None,
                 health: true,
+                timer: true,
                 bot_port: None,
                 save: None,
             };
@@ -1392,6 +1510,9 @@ mod tests {
         typed
             .send(Input::Say("/track Luigi".into()))
             .map_err(|_| io::Error::other("closed"))?;
+        typed
+            .send(Input::Say("/timer hide".into()))
+            .map_err(|_| io::Error::other("closed"))?;
         // No server is joined here: a line for one would need a connection, which `send` is
         // given only to queue it. The commands never reach it.
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -1415,6 +1536,7 @@ mod tests {
                 people.take_tracks(),
                 [crate::tracking::Track::Player("Luigi".to_owned())]
             );
+            assert!(people.said_here("The timer and everyone's stars are hidden."));
             // The minimap's command and key are kept for the minimap, in play only.
             people.take_keys(
                 Some(&[Key::Map]),
