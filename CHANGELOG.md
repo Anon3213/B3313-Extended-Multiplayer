@@ -59,8 +59,9 @@ other of new games, so each must be this version or newer.
   tagged can't tag straight back for three seconds. Whoever is it waits out a ten-second head
   start. When time is up (3 minutes unless said), whoever was it the longest in all loses.
   Whoever is it and stays out of a level for ten seconds has it passed on, and anyone else's
-  time out of a level beyond 30 seconds counts as time it. `/tag Luigi 5m` names who is it
-  first and the length. Warps are off.
+  time out of a level beyond 30 seconds counts as time it. A player who leaves is still
+  counted, and one who comes back under the same name takes up their time again.
+  `/tag Luigi 5m` names who is it first and the length. Warps are off.
 - **A star claimed away from where it is no longer moves it** in the list of stars the server
   keeps, so a race or a hunt for that star still counts it where it really is.
 - **The others' health is shown after their names**, as "Luigi 6/8", eight being full: a

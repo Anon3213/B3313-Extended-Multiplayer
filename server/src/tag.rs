@@ -22,6 +22,13 @@
 //! joining late neither wins nor loses by itself. The game ends early when fewer than two are
 //! left in it.
 //!
+//! Leaving is no way out of losing. A player who leaves for good keeps their standing to the
+//! end, out of a level all the while, so their time away goes on counting, and the result names
+//! them as having left. One who joins again under the same name takes it up again, as a game or
+//! panel started anew has no token and takes its name back by its address; the name is safe to
+//! go by, as nobody else has it while its seat is kept, and a stranger who takes it after only
+//! takes on its time. Joining again under another name leaves the old standing counting.
+//!
 //! While it runs whoever is it wears `seekers_outfit` and nobody else may, and warps are held
 //! off for everyone. Nothing is hidden, so a changed bridge has nothing to read; one changed not
 //! to hold its player still gains the head start's seconds.
@@ -120,6 +127,13 @@ impl Standing {
     }
 }
 
+/// A player who left the game for good, kept to the end by name.
+#[derive(Debug)]
+struct Departed {
+    name: String,
+    standing: Standing,
+}
+
 /// Why a game ended.
 enum Ending {
     TimeUp,
@@ -131,6 +145,8 @@ enum Ending {
 #[derive(Debug)]
 pub(crate) struct Tag {
     entrants: Entrants<Standing>,
+    /// Those who left for good, whose standing counts to the end.
+    departed: Vec<Departed>,
     phase: TagPhase,
     loose_at: Instant,
     ends_at: Instant,
@@ -203,6 +219,7 @@ impl Tag {
         let loose_at = now + HEAD_START;
         let game = Self {
             entrants,
+            departed: Vec::new(),
             phase: TagPhase::HeadStart,
             loose_at,
             ends_at: loose_at + start.length,
@@ -269,29 +286,58 @@ impl Tag {
     ) {
         self.entrants.follow(roll);
         let gone = self.entrants.drop_gone(may_come_back);
-        for gone in &gone {
-            said.all(format!("{} is out of the game: they left.", gone.name));
-        }
         if !gone.is_empty() {
             self.version += 1;
+        }
+        for gone in gone {
+            said.all(format!(
+                "{} is out of the game: they left; their time still counts.",
+                gone.name
+            ));
+            self.keep_departed(gone.name, gone.part);
         }
         let least = (self.entrants.iter())
             .map(|entrant| entrant.part.score())
             .min()
             .unwrap_or_default();
+        let anyone_it = self.entrants.iter().any(|entrant| entrant.part.it);
         for present in self.entrants.newcomers(roll) {
-            let standing = Standing {
-                time_it: least,
-                ..Standing::default()
+            let kept = (self.departed.iter())
+                .position(|departed| departed.name.eq_ignore_ascii_case(&present.name));
+            let standing = if let Some(index) = kept {
+                let mut standing = self.departed.remove(index).standing;
+                // Still it if nobody was given it while they were gone.
+                standing.it &= !anyone_it;
+                said.all(format!("{} is back in the game of tag.", present.name));
+                standing
+            } else {
+                said.all(format!("{} joins the game of tag.", present.name));
+                Standing {
+                    time_it: least,
+                    ..Standing::default()
+                }
             };
             self.entrants.enter(present, standing);
             self.version += 1;
-            said.all(format!("{} joins the game of tag.", present.name));
             said.one(
                 present.player,
                 format!("Tag is on: {} is it, in orange. Keep away!", self.it_name()),
             );
         }
+    }
+
+    /// Keeps the standing of `name`, who left for good, to the end: with whoever plays under
+    /// that name now, if they joined again before the session let the old seat go, the larger
+    /// of each time kept.
+    fn keep_departed(&mut self, name: String, standing: Standing) {
+        let mut entrants = self.entrants.iter_mut();
+        if let Some(entrant) = entrants.find(|entrant| entrant.name.eq_ignore_ascii_case(&name)) {
+            let part = &mut entrant.part;
+            part.time_it = part.time_it.max(standing.time_it);
+            part.away = part.away.max(standing.away);
+            return;
+        }
+        self.departed.push(Departed { name, standing });
     }
 
     /// Counts `since` against whoever is it, and against whoever else has no Mario in a level;
@@ -311,6 +357,10 @@ impl Tag {
             Some(true) => self.it_away + since,
             _ => Duration::ZERO,
         };
+        // Those who left are out of a level all the while.
+        for departed in &mut self.departed {
+            departed.standing.away += since;
+        }
     }
 
     /// Passes it on at random to someone with a Mario in a level, if nobody is it or whoever
@@ -346,6 +396,9 @@ impl Tag {
     fn give_it(&mut self, player: PlayerId) {
         for entrant in self.entrants.iter_mut() {
             entrant.part.it = entrant.player == Some(player);
+        }
+        for departed in &mut self.departed {
+            departed.standing.it = false;
         }
         self.it_away = Duration::ZERO;
         self.no_tag_back = None;
@@ -411,14 +464,20 @@ impl Tag {
             Ending::TooFew => "Nobody is left to tag: the game is over.".to_owned(),
             Ending::Stopped(by) => format!("{by} ended the game."),
         });
-        let mut standing: Vec<(Duration, &str)> = (self.entrants.iter())
-            .map(|entrant| (entrant.part.score(), entrant.name.as_str()))
-            .collect();
-        standing.sort_by_key(|&(score, _)| score);
+        let playing =
+            (self.entrants.iter()).map(|entrant| (entrant.part.score(), entrant.name.clone()));
+        let left = (self.departed.iter()).map(|departed| {
+            (
+                departed.standing.score(),
+                format!("{} (left)", departed.name),
+            )
+        });
+        let mut standing: Vec<(Duration, String)> = playing.chain(left).collect();
+        standing.sort_by_key(|(score, _)| *score);
         if let (Ending::TimeUp, Some(&(longest, _))) = (ending, standing.last()) {
             let losers: Vec<String> = (standing.iter())
-                .filter(|&&(score, _)| score == longest)
-                .map(|&(_, name)| name.to_owned())
+                .filter(|(score, _)| *score == longest)
+                .map(|(_, name)| name.clone())
                 .collect();
             let (verb, outcome) = if losers.len() == 1 {
                 ("was", "loses")
@@ -432,7 +491,7 @@ impl Tag {
             ));
         }
         let times: Vec<String> = (standing.iter())
-            .map(|&(score, name)| format!("{name} {}", clock(score)))
+            .map(|(score, name)| format!("{name} {}", clock(*score)))
             .collect();
         if !times.is_empty() {
             said.everyone.extend(packed("Time it:", &times));
@@ -469,14 +528,18 @@ impl Game for Tag {
         if self.phase == TagPhase::HeadStart && now >= self.loose_at {
             self.phase = TagPhase::Tagging;
             self.version += 1;
-            let minutes = self.ends_at.saturating_duration_since(now).as_secs() / 60;
+            // Rounded up, as the tick that begins tagging comes a little after `loose_at`.
+            let left = self.ends_at.saturating_duration_since(now);
+            let minutes = seconds_up(left).div_ceil(60);
             said.all(format!(
                 "Tag! {} is it; {minutes} min left.",
                 self.it_name()
             ));
         }
         if self.phase == TagPhase::Tagging {
-            self.count_time(roll, since);
+            // Only the time since tagging began, on the tick that begins it.
+            let counted = since.min(now.saturating_duration_since(self.loose_at));
+            self.count_time(roll, counted);
         }
         self.pass_if_away(roll, said);
         if self.phase == TagPhase::Tagging {

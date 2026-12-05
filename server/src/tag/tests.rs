@@ -38,6 +38,11 @@ fn start_and_tag(table: &mut Table, line: &str) {
     table.heard_by_all();
 }
 
+/// The last of the times a line of the result lists, the longest.
+fn last_of(times: &str) -> &str {
+    times.rsplit(", ").next().unwrap_or_default()
+}
+
 fn was_refused(table: &Table) -> bool {
     let refused = |event: &Event| {
         matches!(
@@ -298,7 +303,7 @@ fn a_player_back_keeps_being_it_and_one_gone_for_good_passes_it_on() {
     table.settle();
     let said = table.heard(0);
     assert!(
-        contains(&said, "Luigi is out of the game: they left."),
+        contains(&said, "Luigi is out of the game: they left;"),
         "{said:?}"
     );
     let now_it = it(&table, 0);
@@ -313,9 +318,84 @@ fn a_player_back_keeps_being_it_and_one_gone_for_good_passes_it_on() {
         contains(&said, "Nobody is left to tag: the game is over."),
         "{said:?}"
     );
-    // Toad joined with Peach's and Mario's time it, none, as nobody but Luigi had any.
+    // Toad joined with Peach's and Mario's time it, none, as nobody but Luigi had any; those
+    // who left are still counted, and Luigi's few seconds it put him last.
     let times = said.iter().find(|line| line.starts_with("Time it:"));
-    assert_eq!(times.map(String::as_str), Some("Time it: Mario 0:00."));
+    let times = times.map_or("", String::as_str);
+    for (name, time) in [
+        ("Mario", "0:00"),
+        ("Peach (left)", "0:00"),
+        ("Toad (left)", "0:00"),
+    ] {
+        assert!(times.contains(&format!("{name} {time}")), "{times}");
+    }
+    assert!(last_of(times).starts_with("Luigi (left) 0:0"), "{times}");
+}
+
+/// Mario, it for most of the game, starts his game anew and joins again under his name with
+/// no token, as a restarted game does: he takes up his time, and is still it, and loses.
+#[test]
+fn a_player_back_by_name_alone_takes_up_their_time_again() {
+    let mut table = Table::new(&["Host", "Mario", "Peach"]);
+    start_and_tag(&mut table, "/tag Mario 1m");
+    table.pass(Duration::from_secs(40));
+    // His bridge knows no token now, and his seat is let go as he takes his name back.
+    table.leave(1, true);
+    table.join_as(11, "Mario", (None, None));
+    table.settle();
+    let said = table.heard(0);
+    assert!(
+        contains(&said, "Mario is back in the game of tag."),
+        "{said:?}"
+    );
+    assert!(!contains(&said, "Mario joins"), "{said:?}");
+    let mario = table.number_of("Mario");
+    assert!(mario.is_some());
+    assert_eq!(it(&table, 0), mario, "still it");
+    table.pass(Duration::from_secs(20));
+    let said = table.heard(0);
+    assert!(contains(&said, "Mario was it longest, 1:0"), "{said:?}");
+}
+
+/// A player who leaves for good is still counted: the one it longest loses though gone, and
+/// is named as having left.
+#[test]
+fn a_leaver_with_the_most_time_still_loses() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    start_and_tag(&mut table, "/tag Luigi 1m");
+    table.pass(Duration::from_secs(45));
+    table.leave(1, false);
+    table.settle();
+    let said = table.heard(0);
+    assert!(
+        contains(
+            &said,
+            "Luigi is out of the game: they left; their time still counts."
+        ),
+        "{said:?}"
+    );
+    table.pass(Duration::from_secs(15));
+    let said = table.heard(0);
+    assert!(contains(&said, "Time is up!"), "{said:?}");
+    assert!(
+        contains(&said, "Luigi (left) was it longest, 0:4"),
+        "{said:?}"
+    );
+    let times = said.iter().find(|line| line.starts_with("Time it:"));
+    let times = times.map_or("", String::as_str);
+    assert!(last_of(times).starts_with("Luigi (left) 0:4"), "{times}");
+}
+
+/// The minutes left as tagging begins are the game's length, though the tick that begins it
+/// comes a little after the head start's end.
+#[test]
+fn tagging_begins_with_the_whole_length_left() {
+    let mut table = Table::new(&["Mario", "Luigi"]);
+    table.say(0, "/tag Mario 3m");
+    table.heard_by_all();
+    table.pass(HEAD_START);
+    let said = table.heard(1);
+    assert!(contains(&said, "Tag! Mario is it; 3 min left."), "{said:?}");
 }
 
 /// Nobody but whoever is it wears orange, nor may choose it; whoever is it is told they wear

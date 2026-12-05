@@ -458,8 +458,10 @@ which needs two players with a Mario in a level. One player is it: the one the h
   as theirs. Anyone else's time out of a level beyond 30 seconds in all counts as time it, so
   a menu is no place to hide. A player who joins plays at once, starting with the least time
   as it anyone has; a player back within two minutes keeps their time, and is still it if they
-  were. One who leaves for good is out, and while they were it, it passes at once. The game
-  ends when fewer than two are left.
+  were. One who leaves for good still counts: if they were it, it passes at once, and their
+  time out of a level goes on counting, so the result can name them, marked as having left. One
+  who comes back under the same name, as after starting their game again, takes up their time
+  again. The game ends when fewer than two are left playing.
 
 While a game runs, whoever is it wears orange and nobody else may, and warps are off for
 everyone. No punch of whoever is it, or on them, lands during the head start. Nothing is hidden
