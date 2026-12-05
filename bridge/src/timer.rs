@@ -91,11 +91,14 @@ impl TimerShown {
             return name.to_owned();
         };
         let after = format!("{} {}", self.after_name(me), clock(time));
-        let mut shown = name.to_owned();
-        while !shown.is_empty() && text::width(&(shown.clone() + &after)) > own_row_pixels() {
-            shown.pop();
-        }
-        shown + &after
+        crate::people::name_within(name, &after, own_row_pixels())
+    }
+
+    /// Forgets what the server said, as when the bridge has lost it: a running timer would
+    /// count on with nobody to correct it, and the stars are by the players' numbers, which
+    /// may be others' once the bridge joins again. Nothing is shown until the server says.
+    pub(crate) fn forget(&mut self) {
+        self.told = None;
     }
 }
 
@@ -146,6 +149,31 @@ mod tests {
         assert!(row.ends_with("M 12* 1:00:00"), "{row}");
         assert!(text::width(&row) <= own_row_pixels(), "{row}");
         assert!(text::width(&format!("M{row}")) > own_row_pixels(), "{row}");
+    }
+
+    /// A name of narrow letters fits the pixels long before the characters run out: it is
+    /// cut to what the game's field for a name holds, the time whole after it.
+    #[test]
+    fn the_own_row_fits_the_names_field_as_well_as_its_pixels() {
+        let now = Instant::now();
+        let mut shown = TimerShown::new(true);
+        shown.take(timer(true, 5, &[]), now);
+        let narrow = "i".repeat(16);
+        assert!(text::width(&format!("{narrow} 0:05")) <= own_row_pixels());
+        let row = shown.own_row(&narrow, id(0), now);
+        assert_eq!(row, format!("{} 0:05", "i".repeat(14)));
+        assert_eq!(row.len(), crate::layout::len::NAME_BYTES - 1);
+    }
+
+    /// Forgotten, as when the server is lost, nothing is shown until it says again.
+    #[test]
+    fn nothing_is_shown_once_what_the_server_said_is_forgotten() {
+        let now = Instant::now();
+        let mut shown = TimerShown::new(true);
+        shown.take(timer(true, 5, &[(2, 1)]), now);
+        shown.forget();
+        assert_eq!(shown.own_row("Mario", id(0), now), "Mario");
+        assert_eq!(shown.after_name(id(2)), "");
     }
 
     /// `/timer show` and `/timer hide` are the bridge's; anything else of `/timer` the server's.

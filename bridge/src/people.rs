@@ -174,7 +174,12 @@ fn name_with(name: &str, after: &str) -> String {
     if after.is_empty() {
         return name.to_owned();
     }
-    let pixels = text::widest(b3313_protocol::MAX_NAME_LENGTH);
+    name_within(name, after, text::widest(b3313_protocol::MAX_NAME_LENGTH))
+}
+
+/// `name` cut short so that `after` follows it whole, the two no wider than `pixels` nor
+/// longer than the game's field for a name holds characters.
+pub(crate) fn name_within(name: &str, after: &str, pixels: u32) -> String {
     let mut shown: String = name
         .chars()
         .take(NAME_CHARACTERS.saturating_sub(after.len()))
@@ -558,6 +563,7 @@ impl People {
         // down with while joining again.
         self.scroll.back = 0;
         self.told_left = None;
+        self.timer.forget();
         self.say_here("Connection lost.");
     }
 
@@ -598,6 +604,8 @@ impl People {
     pub(crate) fn rejoined(&mut self) {
         self.last_introduction = None;
         self.told_left = None;
+        // Until the server says what it reads now, under the number this joining gave.
+        self.timer.forget();
         self.say_here("Joined again.");
     }
 
@@ -1155,7 +1163,7 @@ mod tests {
         let mut collected = [0; b3313_protocol::SESSION_SIZE];
         collected[1] = 2;
         let mut received = crate::client::Received {
-            roster,
+            roster: roster.clone(),
             timer: Some(b3313_protocol::Timer {
                 running: true,
                 counted: Duration::from_secs(65),
@@ -1178,6 +1186,21 @@ mod tests {
         // Hidden, as `/timer hide` hides it.
         people.timer.show(false);
         people.show(&mailbox, id(0)?, start + Duration::from_secs(2), false)?;
+        assert_eq!(
+            (own()?, luigi()?),
+            ("Mario".to_owned(), "Luigi 6/8".to_owned())
+        );
+        people.timer.show(true);
+        // Joined again, nothing of before is shown until the server says: the stars were by
+        // the numbers of then, and the time went on unheard.
+        people.lose_link();
+        people.rejoined();
+        let mut joined_again = crate::client::Received {
+            roster,
+            ..Default::default()
+        };
+        people.receive(id(0)?, &mut joined_again, &mut |_| {});
+        people.show(&mailbox, id(0)?, start + Duration::from_secs(3), false)?;
         assert_eq!(
             (own()?, luigi()?),
             ("Mario".to_owned(), "Luigi 6/8".to_owned())

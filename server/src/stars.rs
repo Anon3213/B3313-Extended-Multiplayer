@@ -32,7 +32,7 @@ use std::path::Path;
 
 /// The most stars the record holds of one game, and of one area: far more than B3313 has,
 /// and few enough that a bridge reporting stars that are not there fills nothing for long.
-const MOST_STARS: usize = 1024;
+pub(crate) const MOST_STARS: usize = 1024;
 const MOST_IN_AN_AREA: usize = 32;
 /// The most places the record holds of one game: a bound, as for the stars, which a game of
 /// "Where am I?" is not likely to want more than.

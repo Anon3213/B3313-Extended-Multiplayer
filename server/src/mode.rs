@@ -399,6 +399,13 @@ pub(crate) struct Entrant<T> {
     pub part: T,
 }
 
+impl<T> Entrant<T> {
+    /// Whether any token their bridges were given is as `is` asks.
+    pub(crate) fn holds_any(&self, is: impl Fn(Token) -> bool) -> bool {
+        self.tokens.iter().any(|&token| is(token))
+    }
+}
+
 /// Everyone playing a game, in the order they entered it.
 #[derive(Debug)]
 pub(crate) struct Entrants<T> {
@@ -508,9 +515,15 @@ impl<T> Entrants<T> {
 
     /// Takes out, and returns, those out of the session who may not come back to it.
     pub(crate) fn drop_gone(&mut self, may_come_back: &dyn Fn(Token) -> bool) -> Vec<Entrant<T>> {
-        let is_gone = |entrant: &Entrant<T>| {
-            entrant.player.is_none() && !entrant.tokens.iter().any(|&token| may_come_back(token))
-        };
+        self.drop_gone_by(|entrant| entrant.holds_any(may_come_back))
+    }
+
+    /// Takes out, and returns, those out of the session of whom `may_come_back` says not.
+    pub(crate) fn drop_gone_by(
+        &mut self,
+        may_come_back: impl Fn(&Entrant<T>) -> bool,
+    ) -> Vec<Entrant<T>> {
+        let is_gone = |entrant: &Entrant<T>| entrant.player.is_none() && !may_come_back(entrant);
         let (gone, kept) = std::mem::take(&mut self.list)
             .into_iter()
             .partition(|entrant| is_gone(entrant));

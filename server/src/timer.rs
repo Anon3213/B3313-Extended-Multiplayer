@@ -13,8 +13,10 @@
 
 use crate::mode::{self, Entrants, Present};
 use crate::rules::Told;
+use crate::stars::MOST_STARS;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{PlayerId, REJOIN_WINDOW, SESSION_SIZE, Star, Timer, clock};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// What `/timer`, or the console's `timer`, asks of the session's timer.
@@ -64,6 +66,14 @@ impl Order {
 /// tell an area's stars apart.
 type StarKey = (i16, u8, u32);
 
+/// What the timer keeps of a player: the stars they collected in this run, at most as many as
+/// the session's record of stars holds, and since when they have been out of the session.
+#[derive(Debug, Default)]
+struct Run {
+    stars: HashSet<StarKey>,
+    out_since: Option<Instant>,
+}
+
 /// The session's timer, and who collected which stars since it was last reset.
 #[derive(Debug)]
 pub(crate) struct SessionTimer {
@@ -72,7 +82,7 @@ pub(crate) struct SessionTimer {
     /// When it was last started, while it runs.
     since: Option<Instant>,
     /// Each player who collected a star in this run, and which, followed through joining again.
-    collectors: Entrants<Vec<StarKey>>,
+    collectors: Entrants<Run>,
     /// Since when nobody has been in the session; none while someone is, and before anyone
     /// joined, which `begun` tells apart.
     empty_since: Option<Instant>,
@@ -158,23 +168,25 @@ impl SessionTimer {
         Ok(())
     }
 
-    /// `collector` collected `star`, and the session took it: whether it counted, as one
-    /// they had not collected since the reset, while the timer runs.
+    /// `collector` collected `star`, and the session took it into its record of stars:
+    /// whether it counted, as one they had not collected since the reset, while the timer
+    /// runs. A player's count goes no higher than the record holds stars, which a bridge
+    /// reporting stars that are not there could otherwise raise without end.
     pub(crate) fn star_collected(&mut self, collector: &Present, star: &Star) -> bool {
         if !self.is_running() {
             return false;
         }
         let key = (star.level, star.area, star.parameters);
         if self.collectors.of(collector.player).is_none() {
-            self.collectors.enter(collector, Vec::new());
+            self.collectors.enter(collector, Run::default());
         }
         let Some(entrant) = self.collectors.of_mut(collector.player) else {
             return false;
         };
-        if entrant.part.contains(&key) {
+        let stars = &mut entrant.part.stars;
+        if stars.len() >= MOST_STARS || !stars.insert(key) {
             return false;
         }
-        entrant.part.push(key);
         self.version += 1;
         true
     }
@@ -194,16 +206,42 @@ impl SessionTimer {
         }
     }
 
-    /// Forgets the stars of those out of the session who may not come back to it.
-    pub(crate) fn drop_gone(&mut self, may_come_back: &dyn Fn(Token) -> bool) {
-        self.collectors.drop_gone(may_come_back);
+    /// The player whose bridge was given `shown` joined again as `player`, given `given`, with
+    /// no seat the session kept for them, as one who never chose a name: their stars are
+    /// theirs again if they are out of the session, so the token is nobody's here.
+    pub(crate) fn came_back_unseated(&mut self, player: PlayerId, shown: Token, given: Token) {
+        let is_out = (self.collectors.iter())
+            .any(|entrant| entrant.player.is_none() && entrant.holds_any(|token| token == shown));
+        if is_out {
+            self.came_back(player, shown, given);
+        }
+    }
+
+    /// Follows who is out of the session at `now`, and forgets the stars of those out of it
+    /// for longer than `kept_for` whose seat, by `has_seat`, the session keeps no longer
+    /// either. The session keeps no seat for a player with no name of their own and no role,
+    /// and they come back to their stars by their token all the same.
+    pub(crate) fn turn(
+        &mut self,
+        now: Instant,
+        kept_for: Duration,
+        has_seat: &dyn Fn(Token) -> bool,
+    ) {
+        for entrant in self.collectors.iter_mut() {
+            let out_since = entrant.part.out_since;
+            entrant.part.out_since = entrant.player.is_none().then(|| out_since.unwrap_or(now));
+        }
+        let is_recent = |since: Instant| now.saturating_duration_since(since) <= kept_for;
+        self.collectors.drop_gone_by(|entrant| {
+            entrant.part.out_since.is_some_and(is_recent) || entrant.holds_any(has_seat)
+        });
     }
 
     /// The stars `player` collected in this run.
     fn stars_of(&self, player: PlayerId) -> usize {
         self.collectors
             .of(player)
-            .map_or(0, |entrant| entrant.part.len())
+            .map_or(0, |entrant| entrant.part.stars.len())
     }
 
     /// The timer as the players' bridges are sent it at `now`.
@@ -250,7 +288,7 @@ impl SessionTimer {
             clock(self.reads(now))
         )];
         let mut counted: Vec<(PlayerId, usize)> = (self.collectors.iter())
-            .filter_map(|entrant| Some((entrant.player?, entrant.part.len())))
+            .filter_map(|entrant| Some((entrant.player?, entrant.part.stars.len())))
             .filter(|&(_, stars)| stars > 0)
             .collect();
         counted.sort_by_key(|&(player, stars)| (std::cmp::Reverse(stars), player.get()));
@@ -271,6 +309,7 @@ mod tests {
     use super::{Order, SessionTimer};
     use crate::mode::Present;
     use crate::rules::Told;
+    use crate::stars::MOST_STARS;
     use b3313_protocol::secure::Token;
     use b3313_protocol::{Packet, PlayerId, Position, REJOIN_WINDOW, Star};
     use std::time::{Duration, Instant};
@@ -470,6 +509,88 @@ mod tests {
         table.say(0, "/timer reset");
         assert!(contains(&table.heard(2), "Mario reset the timer"));
         assert_eq!(told(&table, 0), Some([0; b3313_protocol::SESSION_SIZE]));
+    }
+
+    /// A star the session's record of stars did not take counts for nobody, so a bridge
+    /// reporting more stars in an area than the record holds counts no more than it keeps.
+    #[test]
+    fn only_stars_the_record_took_count() {
+        use crate::mode::table::{HOME, Table, at, star};
+        let mut table = Table::new(&["Mario"]);
+        let place = [300.0, 0.0, 300.0];
+        // The record holds 32 stars of an area.
+        for parameters in 1..=33 {
+            table.collect(0, at(HOME, place), star(HOME, parameters, place));
+        }
+        let counted = table.timers.get(&0).map(|timer| timer.stars[0]);
+        assert_eq!(counted, Some(32));
+    }
+
+    /// However many stars a player is said to collect, their count goes no higher than the
+    /// record of stars holds.
+    #[test]
+    fn a_players_count_goes_no_higher_than_the_record_holds() {
+        let start = Instant::now();
+        let mut timer = SessionTimer::default();
+        timer.joined(true, start);
+        let mario = present(0, token());
+        let most = u32::try_from(MOST_STARS).unwrap_or(u32::MAX);
+        let counted = (0..=most)
+            .filter(|&parameters| timer.star_collected(&mario, &star(parameters)))
+            .count();
+        assert_eq!(counted, MOST_STARS);
+        let told = timer.told(start).stars.first().copied();
+        assert_eq!(told.map(usize::from), Some(MOST_STARS));
+    }
+
+    /// A player out of the session keeps their stars for as long as they may join again,
+    /// with a seat kept for them or not, and longer only with one.
+    #[test]
+    fn stars_are_kept_while_their_player_may_come_back() {
+        let start = Instant::now();
+        let kept_for = REJOIN_WINDOW;
+        let mut timer = SessionTimer::default();
+        timer.joined(true, start);
+        let (marios, luigis) = (token(), token());
+        let seated = |token| token == luigis;
+        assert!(timer.star_collected(&present(0, marios), &star(1)));
+        assert!(timer.star_collected(&present(1, luigis), &star(1)));
+        timer.lost(id(0));
+        timer.lost(id(1));
+        timer.turn(start, kept_for, &seated);
+        timer.turn(start + kept_for, kept_for, &seated);
+        // Mario, with no seat, is back in time, as player 3.
+        timer.came_back_unseated(id(3), marios, token());
+        assert_eq!(timer.told(start).stars.get(3), Some(&1));
+        timer.lost(id(3));
+        timer.turn(start + kept_for, kept_for, &seated);
+        timer.turn(start + 3 * kept_for, kept_for, &seated);
+        timer.came_back_unseated(id(4), marios, token());
+        assert_eq!(timer.told(start).stars.get(4), Some(&0), "too late");
+        // Luigi's seat is still kept.
+        timer.came_back(id(5), luigis, token());
+        assert_eq!(timer.told(start).stars.get(5), Some(&1));
+    }
+
+    /// A player whose seat the session does not keep, as one who chose no name, has their
+    /// stars back as they join again by their token, and only that player.
+    #[test]
+    fn a_player_with_no_name_of_their_own_keeps_their_stars_through_joining_again() {
+        use crate::mode::table::{HOME, Table, at, star};
+        let mut table = Table::new(&["Mario", ""]);
+        let place = [300.0, 0.0, 300.0];
+        table.collect(1, at(HOME, place), star(HOME, 1, place));
+        let token = table.tokens.get(&1).copied();
+        table.leave(1, true);
+        table.pass(Duration::from_secs(30));
+        // Another player, joining first, takes the number and the name, and not the stars.
+        table.join(3, "");
+        table.join_as(2, "", (None, token));
+        table.settle();
+        let joined = (table.number_of("Player 1"), table.number_of("Player 2"));
+        assert_eq!(joined, (Some(id(1)), Some(id(2))), "as the counts read");
+        let stars = table.timers.get(&0).map(|timer| timer.stars);
+        assert_eq!(stars.map(|stars| (stars[1], stars[2])), Some((0, 1)));
     }
 
     /// Each player is sent the timer when it changes, and not again for a star that did not
