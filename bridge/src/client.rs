@@ -16,7 +16,7 @@ use b3313_protocol::{
     MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET,
     MAX_INTERACTIONS_PER_PACKET, MAX_STARS_PER_PACKET, Message, Mode, Name, ObjectState, Outbox,
     Outfit, PROTOCOL_VERSION, Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress,
-    RejectReason, RemoveReason, RosterEntry, Rules, Sighting, Star, StarNews, Stream, Terms,
+    RejectReason, RemoveReason, RosterEntry, Rules, Sighting, Star, StarNews, Stream, Terms, Timer,
     Whereabouts, WorldInputs, game, is_oversized_datagram,
 };
 use std::collections::VecDeque;
@@ -305,6 +305,8 @@ pub struct Received {
     pub pings: Vec<Ping>,
     /// The game the session plays, or that none is, if the server sent it.
     pub mode: Option<Option<Mode>>,
+    /// The session's timer and each player's stars since it was reset, if the server sent it.
+    pub timer: Option<Timer>,
 }
 
 #[derive(Debug)]
@@ -1148,7 +1150,8 @@ impl Connection {
             | Packet::Acks(_)
             | Packet::Rules(_)
             | Packet::Pinged(_)
-            | Packet::Mode(_)),
+            | Packet::Mode(_)
+            | Packet::Timer(_)),
         ) = Packet::decode(&inner)
         else {
             return;
@@ -1198,6 +1201,7 @@ impl Connection {
             Packet::Rules(rules) => received.rules = Some(rules),
             Packet::Pinged(ping) => received.pings.push(ping),
             Packet::Mode(mode) => received.mode = Some(mode),
+            Packet::Timer(timer) => received.timer = Some(timer),
             Packet::ObjectUpdates {
                 level,
                 area,
@@ -1218,17 +1222,20 @@ impl Connection {
                     None => received.objects = Some(news),
                 }
             }
-            Packet::Hurts(hurts) => {
-                // Each hurt comes until acknowledged; only ids newer than any taken are new.
-                for hurt in hurts {
-                    if self.hurts.take(hurt.id) {
-                        received.hurts.push(hurt);
-                    }
-                }
-                self.acknowledge(Stream::Attacks);
-            }
+            Packet::Hurts(hurts) => self.take_hurts(hurts, received),
             _ => {}
         }
+    }
+
+    /// Takes the hurts the server sent, and acknowledges them. Each comes until acknowledged;
+    /// only ids newer than any taken are new.
+    fn take_hurts(&mut self, hurts: Vec<Hurt>, received: &mut Received) {
+        for hurt in hurts {
+            if self.hurts.take(hurt.id) {
+                received.hurts.push(hurt);
+            }
+        }
+        self.acknowledge(Stream::Attacks);
     }
 
     /// Queues a hit this player landed on `target`; `send_hits` carries it until the server

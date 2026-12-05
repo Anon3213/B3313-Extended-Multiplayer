@@ -192,6 +192,9 @@ pub enum Event {
     /// What a game being played said to everyone in the chat: that it began, who was found,
     /// and how it ended.
     Game(String),
+    /// What the session's timer reads, as the server's owner asked, or what the host or the
+    /// server's owner did to it, as the chat told everyone.
+    Timer(String),
     /// A player's bridge said their Mario collected a star where the server did not have them:
     /// in another area, too far from it, or with no Mario running. It did not count, for the
     /// stars the server knows nor for a race. Logged at most every two seconds per player.
@@ -330,6 +333,7 @@ impl fmt::Display for Event {
             }
             Self::Chat { name, text, .. } => write!(f, "<{name}> {}", text.as_str()),
             Self::Game(line) => write!(f, "Game: {line}"),
+            Self::Timer(line) => write!(f, "Timer: {line}"),
             Self::Ended => write!(f, "The session was ended"),
             Self::ProgressKept(_)
             | Self::ProgressNotKept(_)

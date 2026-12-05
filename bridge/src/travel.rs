@@ -162,7 +162,8 @@ pub fn command(line: &str) -> Option<Result<Order, String>> {
 pub const COMMANDS_HELP: &str = "In your own game: /warp <level> [area], /goto <player>, \
                                  /follow <player>, /stop, /map (shows or hides the minimap), \
                                  /track <player> (marks them out on it), /health (shows or \
-                                 hides the others' health after their names).";
+                                 hides the others' health after their names), /timer show \
+                                 or /timer hide (the timer and everyone's stars).";
 
 fn warp_command(words: &[&str]) -> Result<Order, String> {
     const USAGE: &str = "Usage: /warp <level> [area], as /warp 9 or /warp 9 2.";

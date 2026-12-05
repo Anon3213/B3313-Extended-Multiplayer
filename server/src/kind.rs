@@ -159,7 +159,8 @@ impl Kind {
             Event::Hit { .. }
             | Event::HitRejected { .. }
             | Event::ProgressAdded(..)
-            | Event::Game(_) => Self::Gameplay,
+            | Event::Game(_)
+            | Event::Timer(_) => Self::Gameplay,
             Event::Link(..)
             | Event::Movement(..)
             | Event::Ticks(_)

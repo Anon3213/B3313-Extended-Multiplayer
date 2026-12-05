@@ -14,6 +14,7 @@ use crate::progress::{Allowance, Outcome, SessionProgress};
 use crate::race::{self, Race};
 use crate::rules::{self, SessionRules, Told};
 use crate::stars::StarRecord;
+use crate::timer::{self, SessionTimer};
 use crate::where_am_i::{self, Arrivals, WhereAmI};
 use crate::{Command, Config, Event, HitRejection, Listed, Status, TickReport};
 
@@ -155,6 +156,8 @@ struct Player {
     pings: Vec<(Ping, u8)>,
     /// Which of the session's games this player's bridge was sent last.
     mode_told: Told,
+    /// Which of the timer's changes this player's bridge was sent last.
+    timer_told: Told,
     /// Which of the stars this player's bridge reported have been taken, so repeats are
     /// dropped; and keep its stars refused from filling the log.
     stars_taken: Inbox,
@@ -234,6 +237,8 @@ pub struct Session {
     /// The places its players' bridges said a warp took them to, waiting for their own states
     /// to have them there: then the star record keeps them, for "Where am I?"'s rounds.
     arrivals: Arrivals,
+    /// The session's timer and each player's stars since it was reset.
+    timer: SessionTimer,
 }
 
 impl Session {
@@ -534,11 +539,27 @@ impl Session {
             }
         } else {
             self.stars.take(news.sighting, star);
+            self.count_star(id, star, at);
         }
         self.say(said);
         if judged == Judged::Won {
             self.follow_mode();
         }
+    }
+
+    /// Counts a star the session took from `player` for them on the timer, if it runs.
+    fn count_star(&mut self, player: PlayerId, star: &b3313_protocol::Star, at: Whereabouts) {
+        let Some(token) = self.people.token_of(player) else {
+            return;
+        };
+        let collector = InGame {
+            player,
+            name: self.people.name_of(player),
+            token,
+            whereabouts: Some(at),
+            vitals: None,
+        };
+        self.timer.star_collected(&collector, star);
     }
 
     /// Tells the game being played of a hit that landed, and follows what came of it.
@@ -610,6 +631,53 @@ impl Session {
         self.mode.tick(&roll, &may_come_back, now, &mut said);
         self.say(said);
         self.follow_mode();
+    }
+
+    /// Notes that the session is empty, if it is, for the timer, which forgets the stars of
+    /// those who can no longer come back.
+    fn timer_turn(&mut self, now: Instant) {
+        if !self.has_players() {
+            self.timer.emptied(now);
+        }
+        let people = &self.people;
+        self.timer.drop_gone(&|token| people.has_seat_for(token));
+    }
+
+    /// Carries out `/timer`, or the console's `timer`, as `by` asked, or with none the
+    /// server's owner: a change is said to everyone and reported, and what is returned is for
+    /// whoever asked alone, which is what the timer reads when that is what they asked.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, if the timer already is as asked.
+    pub fn order_timer(
+        &mut self,
+        order: timer::Order,
+        by: Option<PlayerId>,
+        now: Instant,
+    ) -> Result<Vec<String>, String> {
+        let at = b3313_protocol::clock(self.timer.reads(now));
+        let who = self.who(by);
+        let line = match order {
+            timer::Order::Tell => {
+                let people = &self.people;
+                return Ok(self.timer.reading(now, |player| people.name_of(player)));
+            }
+            timer::Order::Start => {
+                self.timer.start(now)?;
+                format!("{who} started the timer at {at}.")
+            }
+            timer::Order::Stop => {
+                self.timer.stop(now)?;
+                format!("{who} stopped the timer at {at}.")
+            }
+            timer::Order::Reset => {
+                self.timer.reset(now);
+                format!("{who} reset the timer: it runs from 0:00, and stars count from now.")
+            }
+        };
+        self.people.announce(&line);
+        self.events.push(Event::Timer(line));
+        Ok(Vec::new())
     }
 
     /// Holds the rules off that the game being played holds off, and dresses each player as
@@ -981,6 +1049,7 @@ impl Session {
             }
             self.kept_for_game = Some(game);
         }
+        self.timer.joined(!self.has_players(), now);
         if let Some(slot) = self.players.get_mut(index) {
             *slot = Some(Player {
                 address,
@@ -1010,6 +1079,7 @@ impl Session {
                 pinged_at: None,
                 pings: Vec::new(),
                 mode_told: Told::default(),
+                timer_told: Told::default(),
                 stars_taken: Inbox::default(),
                 star_refusals: LogLimit::default(),
             });
@@ -1152,6 +1222,7 @@ impl Session {
         // and not as one who left.
         if let Some(given) = self.people.token_of(player) {
             self.mode.came_back(player, token, given);
+            self.timer.came_back(player, token, given);
         }
         if let Some(from) = claimed.from {
             let how = "lost their connection";
@@ -1301,6 +1372,11 @@ impl Session {
             ChatCommand::Hunt(start) => self.start_hunt(start, Some(actor), now)?,
             ChatCommand::WhereAmI(start) => self.start_where_am_i(start, Some(actor), now)?,
             ChatCommand::EndGame => self.end_game(Some(actor), now)?,
+            ChatCommand::Timer(order) => {
+                for line in self.order_timer(*order, Some(actor), now)? {
+                    self.people.tell(actor, &line);
+                }
+            }
         }
         Ok(())
     }
@@ -1491,6 +1567,7 @@ impl Session {
             }
             self.objects.forget(id);
             self.mode.lost(id);
+            self.timer.lost(id);
             self.people.leave(id, how);
             self.events.push(event(id));
         }
@@ -1571,6 +1648,7 @@ impl Session {
         }
         self.report(now);
         self.mode_turn(now);
+        self.timer_turn(now);
 
         self.tick = self.tick.wrapping_add(1);
         let mut outgoing = self.snapshots();
@@ -1672,6 +1750,9 @@ impl Session {
             let resends = (resend, quiet_resend);
             if let Some(mode) = self.mode.packet_due(&mut player.mode_told, resends, now) {
                 outgoing.push((player.address, mode));
+            }
+            if let Some(timer) = self.timer.packet_due(&mut player.timer_told, resends, now) {
+                outgoing.push((player.address, timer));
             }
             for (ping, sends) in &mut player.pings {
                 outgoing.push((player.address, Packet::Pinged(*ping)));
@@ -2610,8 +2691,9 @@ mod tests {
             now,
         );
 
-        // The player alone is sent anything: the snapshot, with nobody in it, and the rules
-        // and the game played, none, which a player is sent as they join.
+        // The player alone is sent anything: the snapshot, with nobody in it, and the rules,
+        // the game played, none, and the timer, begun as they joined, which a player is sent
+        // as they join.
         assert_eq!(
             session.tick(now),
             vec![
@@ -2625,6 +2707,13 @@ mod tests {
                 ),
                 (client(0), Packet::Rules(b3313_protocol::Rules::ALLOWED)),
                 (client(0), Packet::Mode(None)),
+                (
+                    client(0),
+                    Packet::Timer(b3313_protocol::Timer {
+                        running: true,
+                        ..b3313_protocol::Timer::default()
+                    })
+                ),
             ]
         );
     }

@@ -45,6 +45,7 @@ Options for play and host, each also an environment variable, and else the panel
   --no-minimap            start with the minimap hidden (B3313_MINIMAP=off)
   --map-key <key|off>     the key that shows or hides the minimap (B3313_MAP_KEY), M unless set
   --no-health             start with no health after the others' names (B3313_HEALTH=off)
+  --no-timer              start with no timer and no stars in the list of players (B3313_TIMER=off)
   --bot-port <port>       let a bot play your game through 127.0.0.1:<port> (B3313_BOT_PORT)
   --bots <1-8>            bot games beside yours, once you have joined, each a player
   --follow                their Marios follow yours until a bot takes over
@@ -102,6 +103,7 @@ pub struct Flags {
     pub no_minimap: bool,
     pub map_key: Option<String>,
     pub no_health: bool,
+    pub no_timer: bool,
     pub bot_port: Option<String>,
     /// Whose chat a model is told, for `mcp`.
     pub hear: Option<String>,
@@ -154,6 +156,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), St
             "chat-size" => flags.chat_size = Some(value()?),
             "no-minimap" => flags.no_minimap = true,
             "no-health" => flags.no_health = true,
+            "no-timer" => flags.no_timer = true,
             "map-key" => flags.map_key = Some(value()?),
             "bot-port" => flags.bot_port = Some(value()?),
             "hear" => flags.hear = Some(value()?),

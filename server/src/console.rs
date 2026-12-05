@@ -13,7 +13,8 @@ pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or
                         host <player> | allow <rule> | forbid <rule> | say <message> | reset | \
                         hide [player] [30s] [3m] | race [10m] [new] [many] | \
                         hunt [players] [2 runners] [3 stars] [1 life] [20m] | \
-                        whereami [3 rounds] [15s] [4m] | endgame | invite \
+                        whereami [3 rounds] [15s] [4m] | endgame | \
+                        timer [start | stop | reset] | invite \
                         | restart | end. A player is their number from list, or their name; a \
                         rule is warps or bots, which status shows; hide starts hide-and-seek, \
                         the player named among the first seekers, with seconds to hide and \
@@ -23,7 +24,9 @@ pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or
                         between) and more chosen at random, collect stars while the others \
                         hunt them; whereami shows everyone a place, takes them back to where \
                         the first player in a level stands, and has them find their way there; \
-                        endgame ends any game. The server has a \
+                        endgame ends any game; timer says what the session's timer reads and \
+                        the stars each player collected since it was reset, and starts, stops \
+                        or resets it. The server has a \
                         session for each version of the game: begin a command with a \
                         version's word (a2ae, v102h3, v102h3ua, or other for a version this \
                         server does not know) to mean that session alone, as `a2ae kick 3` \
@@ -74,6 +77,9 @@ pub enum Command {
     WhereAmI(crate::where_am_i::Start),
     /// End the game a session plays, as its host does with `/endgame`.
     EndGame,
+    /// Say what a session's timer reads, or start, stop or reset it, as its host does with
+    /// `/timer`.
+    Timer(crate::timer::Order),
     /// Say something to everyone in the chat, as the server.
     Say(Message),
     /// Empty the progress a session's players share, in its kept save too, and the stars it
@@ -102,6 +108,7 @@ impl Command {
             Self::Mod(player) => of("mod", player),
             Self::Unmod(player) => of("unmod", player),
             Self::Host(player) => of("host", player),
+            Self::Timer(order) => order.as_typed(),
             _ => "the command".to_owned(),
         }
     }
@@ -168,6 +175,9 @@ impl Command {
                     commands::rule_named(word, named).map(command)
                 }
                 (Some(AtConsole::Game(command)), _) => command(&rest.join(" ")),
+                (Some(AtConsole::Timer(command)), [] | [_]) => {
+                    crate::timer::Order::parse(&rest.join(" ")).map(command)
+                }
                 _ => Err(HELP.to_owned()),
             },
             [] => Err(HELP.to_owned()),

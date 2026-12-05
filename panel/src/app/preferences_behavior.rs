@@ -164,6 +164,24 @@ impl Panel {
                     cx.notify();
                 }),
             ))
+            .child(switch(
+                theme,
+                "timer",
+                "Show the timer and everyone's stars",
+                "The session's timer, which the host or the server's owner starts, stops and \
+                 resets with /timer, \
+                 follows your name in your row of the player list, as \"Mario 3* 12:34\", and \
+                 each other player's name, over their Mario and in the list, ends with the \
+                 stars they collected since the timer was reset, once they have any. A long \
+                 name is cut short to make room. /timer hide and /timer show in the chat hide \
+                 and show it in the game. Applies the next time you join.",
+                self.preferences.timer,
+                cx.listener(|this, _, _, cx| {
+                    this.preferences.timer = !this.preferences.timer;
+                    this.save_preferences();
+                    cx.notify();
+                }),
+            ))
             .into_any_element()
     }
 

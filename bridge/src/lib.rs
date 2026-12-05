@@ -48,6 +48,8 @@ pub mod session;
 mod stars;
 pub mod text;
 #[cfg(any(windows, target_os = "linux"))]
+mod timer;
+#[cfg(any(windows, target_os = "linux"))]
 mod tracking;
 pub mod travel;
 pub mod typing;

@@ -9,7 +9,7 @@
 use crate::console::Command;
 use crate::hide_and_seek::Start;
 use crate::people::{ChatCommand, Target};
-use crate::{hunt, race, where_am_i};
+use crate::{hunt, race, timer, where_am_i};
 use b3313_protocol::{PlayerId, Role, rules};
 
 /// Who may give a command in the chat.
@@ -81,6 +81,13 @@ enum Form {
         chat: fn(&str) -> Result<ChatCommand, String>,
         console: fn(&str) -> Result<Command, String>,
     },
+    /// What to do with the session's timer, the same in the chat and at the console: the
+    /// word alone asks what it reads, which anyone may, whatever the command's rule says of
+    /// the rest.
+    Timer {
+        chat: fn(timer::Order) -> ChatCommand,
+        console: fn(timer::Order) -> Command,
+    },
 }
 
 #[derive(Debug)]
@@ -119,7 +126,7 @@ const fn of_a_rule(
 /// Who starts and ends a game, as who changes the rules: the host.
 const GAME_MASTER: Rule = only(May::Host, "Only the host can start or end a game.");
 
-static WORDS: [Word; 19] = [
+static WORDS: [Word; 20] = [
     Word {
         names: &["help"],
         rule: ANYONE,
@@ -212,6 +219,17 @@ static WORDS: [Word; 19] = [
         },
     },
     Word {
+        names: &["timer"],
+        rule: only(
+            May::Host,
+            "Only the host can start, stop or reset the timer.",
+        ),
+        form: Form::Timer {
+            chat: ChatCommand::Timer,
+            console: Command::Timer,
+        },
+    },
+    Word {
         names: &["endgame"],
         rule: GAME_MASTER,
         form: Form::Alone {
@@ -265,6 +283,10 @@ pub fn read(text: &str) -> Result<(ChatCommand, Rule), String> {
         Form::Text(chat) => chat(rest.to_owned()),
         Form::Rule { chat, .. } => chat(rule_named(&format!("/{name}"), rest)?),
         Form::Game { chat, .. } => chat(rest)?,
+        Form::Timer { chat, .. } => match timer::Order::parse(rest)? {
+            timer::Order::Tell => return Ok((chat(timer::Order::Tell), ANYONE)),
+            order => chat(order),
+        },
     };
     Ok((command, word.rule))
 }
@@ -290,6 +312,7 @@ pub(crate) enum AtConsole {
     Player(fn(PlayerId) -> Command),
     Rule(fn(rules::Rule) -> Command),
     Game(fn(&str) -> Result<Command, String>),
+    Timer(fn(timer::Order) -> Command),
 }
 
 /// What the console makes of a word it shares with the chat, if it has that command.
@@ -299,6 +322,7 @@ pub(crate) fn at_console(name: &str) -> Option<AtConsole> {
         Form::Player { console, .. } => Some(AtConsole::Player(console)),
         Form::Rule { console, .. } => Some(AtConsole::Rule(console)),
         Form::Game { console, .. } => Some(AtConsole::Game(console)),
+        Form::Timer { console, .. } => Some(AtConsole::Timer(console)),
         Form::Text(_) => None,
     }
 }
@@ -474,6 +498,33 @@ mod tests {
         );
     }
 
+    /// Anyone may ask what the timer reads; only the host may change it, in the chat, and the
+    /// server's owner at the console, where the words are the same.
+    #[test]
+    fn anyone_reads_the_timer_and_only_the_host_changes_it() {
+        use crate::timer::Order;
+        let may = |line: &str, role: Role| read(line).is_ok_and(|(_, rule)| rule.may.allows(role));
+        assert!(may("/timer", Role::Player));
+        assert!(may("/TIMER ", Role::Player));
+        for line in ["/timer start", "/timer stop", "/timer Reset"] {
+            assert!(!may(line, Role::Moderator), "{line}");
+            assert!(may(line, Role::Host), "{line}");
+        }
+        let refused = read("/timer stop").map(|(_, rule)| rule.refusal);
+        assert!(refused.is_ok_and(|why| why.contains("Only the host")));
+        assert_eq!(
+            read("/timer reset").map(|(command, _)| command),
+            Ok(ChatCommand::Timer(Order::Reset))
+        );
+        assert!(read("/timer later").is_err());
+        assert_eq!(Command::parse("timer"), Ok(Command::Timer(Order::Tell)));
+        assert_eq!(
+            Command::parse("/timer STOP"),
+            Ok(Command::Timer(Order::Stop))
+        );
+        assert!(Command::parse("timer later").is_err());
+    }
+
     #[test]
     fn the_console_has_the_chats_words_but_for_help_and_color() {
         assert_eq!(Command::parse("list"), Ok(Command::List));
@@ -501,7 +552,10 @@ mod tests {
             }
             let at_console = match word.form {
                 Form::Alone { console, .. } => console.is_some(),
-                Form::Player { .. } | Form::Rule { .. } | Form::Game { .. } => true,
+                Form::Player { .. }
+                | Form::Rule { .. }
+                | Form::Game { .. }
+                | Form::Timer { .. } => true,
                 Form::Text(_) => false,
             };
             if at_console {
