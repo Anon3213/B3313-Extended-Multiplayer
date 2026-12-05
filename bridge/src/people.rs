@@ -150,6 +150,12 @@ impl Health {
         changed && self.shown
     }
 
+    /// Forgets everyone's health, kept by their numbers, which may be others' once the
+    /// server is joined again: until each one's next state, no name is followed by it.
+    fn forget(&mut self) {
+        self.wedges = [None; SESSION_SIZE];
+    }
+
     /// What follows `player`'s name for their health, as " 6/8", if it is shown and their
     /// bridge told it; nothing otherwise.
     fn after_name(&self, player: PlayerId) -> String {
@@ -564,6 +570,7 @@ impl People {
         self.scroll.back = 0;
         self.told_left = None;
         self.timer.forget();
+        self.health.forget();
         self.say_here("Connection lost.");
     }
 
@@ -606,6 +613,7 @@ impl People {
         self.told_left = None;
         // Until the server says what it reads now, under the number this joining gave.
         self.timer.forget();
+        self.health.forget();
         self.say_here("Joined again.");
     }
 
@@ -1191,8 +1199,8 @@ mod tests {
             ("Mario".to_owned(), "Luigi 6/8".to_owned())
         );
         people.timer.show(true);
-        // Joined again, nothing of before is shown until the server says: the stars were by
-        // the numbers of then, and the time went on unheard.
+        // Joined again, nothing of before is shown until the server says: the stars and the
+        // health were by the numbers of then, and the time went on unheard.
         people.lose_link();
         people.rejoined();
         let mut joined_again = crate::client::Received {
@@ -1201,10 +1209,7 @@ mod tests {
         };
         people.receive(id(0)?, &mut joined_again, &mut |_| {});
         people.show(&mailbox, id(0)?, start + Duration::from_secs(3), false)?;
-        assert_eq!(
-            (own()?, luigi()?),
-            ("Mario".to_owned(), "Luigi 6/8".to_owned())
-        );
+        assert_eq!((own()?, luigi()?), ("Mario".to_owned(), "Luigi".to_owned()));
         Ok(())
     }
 
