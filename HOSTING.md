@@ -221,8 +221,9 @@ version.
 
 Beside each save the server keeps `stars-<version>.txt`, the stars players' games have shown
 it, which a [race](#games) is for: each star a player collected, and each star an area placed
-as a player arrived. The server cannot read which stars a save holds from the save itself, so
-this list begins when players of this version first play there. It is kept where the save is,
+as a player arrived. It also keeps there each level and area a player's warp reached, which
+"Where am I?" takes its rounds to. The server cannot read which stars a save holds from the
+save itself, so this list begins when players of this version first play there. It is kept where the save is,
 and under `forget` only until the server stops. A file the server cannot read is left as it is
 and said in the log, and the list is then kept only until the server stops.
 
@@ -340,8 +341,8 @@ A session can also play "Where am I?", which the host starts with `/whereami` (t
 [README](README.md#where-am-i) has its rules), and you with `whereami` at the console, from
 where the first player listed in a level stands: `whereami 5 rounds 20s 6m` plays five rounds, each
 showing a place for 20 seconds and leaving six minutes to find it. Its places are the levels
-and areas the server has seen players in since the session began, with those of the stars in its
-list.
+and areas a player's warp has reached, which the server keeps with its stars (below): until it
+has some, `whereami` asks players to `/warp` to a few places first.
 
 ### Commands for the server owner
 

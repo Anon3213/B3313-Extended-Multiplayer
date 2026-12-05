@@ -911,6 +911,16 @@ impl Connection {
         self.send(&Packet::Wear(outfit))
     }
 
+    /// Tells the server that a warp took this player's game to `level` and `area`, as a game's
+    /// trip there would: a place it may send players to. Sent once; one lost is made good by
+    /// the next warp there.
+    ///
+    /// # Errors
+    /// Fails if the socket fails.
+    pub fn reached(&mut self, (level, area): (i16, u8)) -> io::Result<()> {
+        self.send(&Packet::Reached { level, area })
+    }
+
     /// Queues something this player typed; `send_says` carries it until the server has it.
     pub fn queue_say(&mut self, text: Message) {
         self.says.push(|id| (id, text));

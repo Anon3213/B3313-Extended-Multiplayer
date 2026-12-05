@@ -128,6 +128,10 @@ pub(crate) struct Assist {
     stalled_until: Option<Instant>,
     /// The number of the game's last trip taken or refused for good, which is not taken again.
     trip_taken: Option<u8>,
+    /// The level of the place the game's trip under way is to show the player, if it is one
+    /// that shows a round's place: all that is said of it if the trip fails, as its area is
+    /// what the player is to find.
+    showing: Option<i16>,
     /// Whether the program running the game keeps no picture of it in the console's memory,
     /// as the recompiled game, which draws on the graphics card alone: what is where the
     /// picture would be is no picture.
@@ -344,6 +348,9 @@ impl Assist {
         self.shoot_on(mailbox, people, now)?;
         let reports = self.travel.step(&seen, &mut moves)?;
         self.report(people, &reports);
+        if let Some(place) = self.travel.take_reached() {
+            connection.reached(place)?;
+        }
         if self.tell(&seen, heard, people.name_of(me), ticking(mailbox)?) {
             self.bot_gone(&seen, mailbox, people, notices)?;
         }
@@ -454,7 +461,8 @@ impl Assist {
     /// Takes the player on the trip the game being played asks, once: to its level and area,
     /// as `/warp` would, though warps are held off. While Mario is not running, as paused or
     /// between areas, the trip waits; one the bridge refuses, as to a place that stops this
-    /// version of the game, is not tried again, and the player is told why.
+    /// version of the game, is not tried again, and the player is told why, or, of a trip to
+    /// show them a round's place, only its level.
     ///
     /// # Errors
     /// Fails if the game's memory cannot be written.
@@ -471,16 +479,21 @@ impl Assist {
             return Ok(());
         }
         self.trip_taken = Some(trip);
+        let shows = people.game().trip_shows_place();
         let order = Order::Warp {
             level,
             area: Some(area),
         };
         let (result, reports) = self.travel.order(order, Origin::Game, seen, moves)?;
+        // What ended for it was the trip before, a trip to show a place among them.
         self.report(people, &reports);
+        self.showing = shows.then_some(level);
         if let Err(why) = result {
-            people.say_here(&format!(
-                "The game could not take you to {level}-{area}: {why}"
-            ));
+            let said = match self.showing.take() {
+                Some(level) => not_shown(level),
+                None => format!("The game could not take you to {level}-{area}: {why}"),
+            };
+            people.say_here(&said);
         }
         Ok(())
     }
@@ -815,13 +828,19 @@ impl Assist {
     }
 
     /// Tells whoever sent each order how it went: the player in the chat, a bot by its ticket.
-    /// A hunter who went to a runner is held still a moment from arriving.
+    /// A hunter who went to a runner is held still a moment from arriving. A game's trip to
+    /// show a round's place that ended short of it says only the place's level, as the words
+    /// of why may name its area.
     fn report(&mut self, people: &mut People, reports: &[Report]) {
         for report in reports {
             match (report.origin, &mut self.bots) {
                 (Origin::Bot(ticket), Some(bots)) => bots.report(ticket, report),
                 (Origin::Bot(_), None) => {}
-                (Origin::Chat | Origin::Game, _) => people.say_here(&report.words),
+                (Origin::Chat, _) => people.say_here(&report.words),
+                (Origin::Game, _) => match self.showing.take().filter(|_| !report.done) {
+                    Some(level) => people.say_here(&not_shown(level)),
+                    None => people.say_here(&report.words),
+                },
                 (Origin::Stalk, _) => {
                     people.say_here(&report.words);
                     if report.done {
@@ -831,6 +850,12 @@ impl Assist {
             }
         }
     }
+}
+
+/// What a player the game's trip did not take to a round's place is told: its level, as the
+/// game's hint at half time says, and nothing of its area, which they are to find.
+fn not_shown(level: i16) -> String {
+    format!("You were not taken to the place: it is in level {level}.")
 }
 
 /// Lets go of the controller the bot held, if `bot_holds` says it does.
@@ -1248,21 +1273,24 @@ mod tests {
     }
 
     /// The game's trip is taken once by its number, though warps are off, and waits while the
-    /// game is paused; one to a place no warp may go is refused once, for good.
+    /// game is paused; one to a place no warp may go is refused once, for good. A trip to show
+    /// a round's place that ends short of it says only the place's level; one back to the
+    /// start says why.
     #[test]
     fn a_trip_of_the_games_is_taken_once_and_waits_out_a_pause() -> io::Result<()> {
         let process = game();
         make_ready(&process)?;
         let mailbox = Mailbox::new(N64Ram::new(&process, 0));
         let mut moves = GameMoves { mailbox: &mailbox };
-        let trip = |trip, place| {
+        let trip_in = |phase, trip, place| {
             Mode::WhereAmI(WhereAmI {
-                phase: RoundPhase::Look,
+                phase,
                 seconds_left: 15,
                 trip,
                 place: Some(place),
             })
         };
+        let trip = |trip, place| trip_in(RoundPhase::Look, trip, place);
         let me = id(0);
         let mut people = told_with_warps_off(me, trip(7, (9, 2)));
         let mut assist = Assist::default();
@@ -1282,6 +1310,7 @@ mod tests {
         // Taken once: stopped, it is not taken again.
         let stop = vec![Ok(Order::Stop)];
         assist.obey_orders(stop, (&seen, &mut moves), (&mut people, me), no_warps)?;
+        assert!(people.said_here("You were not taken to the place: it is in level 9."));
         assist.take_trip(&seen, &mut moves, &mut people)?;
         assert_eq!(assist.travel.doing(), None);
 
@@ -1290,6 +1319,14 @@ mod tests {
         assist.take_trip(&seen, &mut moves, &mut people)?;
         assert_eq!(assist.travel.doing(), None);
         assert_eq!(assist.trip_taken, Some(8), "refused for good");
+        assert!(people.said_here("You were not taken to the place: it is in level 1."));
+        assert!(!people.said_here("The game could not take you to 1-0"));
+
+        let mut people = told_with_warps_off(me, trip_in(RoundPhase::Back, 9, (1, 0)));
+        assist.take_trip(&seen, &mut moves, &mut people)?;
+        let why = "Level 1 is the title screen, not a level to play in.";
+        let said = format!("The game could not take you to 1-0: {why}");
+        assert!(people.said_here(&said), "the way back is no secret");
         Ok(())
     }
 

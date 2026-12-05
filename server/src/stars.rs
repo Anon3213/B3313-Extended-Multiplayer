@@ -1,6 +1,9 @@
 //! The stars a server knows of, for each game: those its players' bridges reported collecting,
 //! and the star objects they saw in areas they loaded (`b3313_protocol::stars`). A race to one
-//! star (`crate::race`) is for one of them.
+//! star (`crate::race`) is for one of them. The record also keeps the places a warp of a
+//! player's bridge took them to (`Packet::Reached`), where "Where am I?" (`crate::where_am_i`)
+//! may take its rounds: a place a player walked into may have no way in for a warp, as an
+//! area entered only by a painting whose warp node has no object there.
 //!
 //! **What the server can know.** A star is known only as a bridge reports it: by level, area,
 //! behavior parameters and place, from the moment a bridge of this version first reports it.
@@ -13,8 +16,10 @@
 //! and whom the server last had in that star's level and area, and for a star collected,
 //! within reach of where it says the star was (`Session::take_star`). A changed bridge can
 //! still report stars that are not there, in the area it stands in: a race for one would have
-//! nobody win and end when its time is up. The record holds a bounded number, so it cannot be
-//! made to grow without end.
+//! nobody win and end when its time is up. A place is taken only once the server has the
+//! player's own state in it, so a changed bridge can add only a place its Mario stands in,
+//! though not by a warp: a round there takes nobody to it. The record holds a bounded number
+//! of each, so it cannot be made to grow without end.
 //!
 //! It is kept where the shared progress is (`Config::progress_folder`), as a file of its own
 //! beside each game's save, written whole the way the save is; under `progress = forget` it is
@@ -29,6 +34,9 @@ use std::path::Path;
 /// and few enough that a bridge reporting stars that are not there fills nothing for long.
 const MOST_STARS: usize = 1024;
 const MOST_IN_AN_AREA: usize = 32;
+/// The most places the record holds of one game: a bound, as for the stars, which a game of
+/// "Where am I?" is not likely to want more than.
+const MOST_PLACES: usize = 300;
 
 /// A star the server knows of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,10 +75,15 @@ pub enum Pool {
     Uncollected,
 }
 
-/// The stars known of one game, and a number raised whenever that changes.
+/// The stars known of one game, the places its players' games were taken to by a warp, and a
+/// number raised whenever either changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StarRecord {
     stars: Vec<KnownStar>,
+    /// Each level and area a warp of a player's bridge arrived in, finding its own way in
+    /// (`Packet::Reached`): where "Where am I?" may take its rounds, as a warp can take
+    /// everyone there.
+    places: Vec<(i16, u8)>,
     version: u64,
 }
 
@@ -112,9 +125,21 @@ impl StarRecord {
         self.stars.iter().find(|known| known.is(star))
     }
 
-    /// The level and area of each star known.
+    /// Takes a place a warp took a player to, past the menus, and says whether the record
+    /// changed. A place past what the record holds is not taken.
+    pub fn reached(&mut self, place: (i16, u8)) -> bool {
+        let is_news =
+            place.0 > 1 && !self.places.contains(&place) && self.places.len() < MOST_PLACES;
+        if is_news {
+            self.places.push(place);
+            self.version += 1;
+        }
+        is_news
+    }
+
+    /// The places a warp took a player to, in the order first reached.
     pub fn places(&self) -> impl Iterator<Item = (i16, u8)> + '_ {
-        self.stars.iter().map(|star| (star.level, star.area))
+        self.places.iter().copied()
     }
 
     /// The stars a race may be for, of `pool`.
@@ -134,7 +159,7 @@ impl StarRecord {
 
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.stars.is_empty()
+        self.stars.is_empty() && self.places.is_empty()
     }
 }
 
@@ -145,9 +170,12 @@ pub fn record_file_name(game: u8) -> String {
 }
 
 /// The first line that is not a comment, which says the file's format: only this program's
-/// is read.
-const FORMAT: &str = "b3313-stars 1";
+/// is read. The first format, of stars alone, is read too; a server of before reads neither
+/// this one's nor its places, and leaves the file as it is.
+const FORMAT: &str = "b3313-stars 2";
+const FIRST_FORMAT: &str = "b3313-stars 1";
 const STAR_WORD: &str = "star";
+const PLACE_WORD: &str = "place";
 const COLLECTED: &str = "collected";
 const SEEN: &str = "seen";
 
@@ -171,13 +199,20 @@ pub fn read_record(path: &Path) -> Result<Option<StarRecord>, String> {
     let mut lines = (1..)
         .zip(text.lines().map(str::trim))
         .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
-    match lines.next() {
-        Some((_, FORMAT)) => {}
+    let has_places = match lines.next() {
+        Some((_, FORMAT)) => true,
+        Some((_, FIRST_FORMAT)) => false,
         Some((number, _)) => return Err(not_a_record(number)),
         None => return Err(not_a_record(1)),
-    }
+    };
     let mut record = StarRecord::default();
     for (number, line) in lines {
+        if has_places && let Some(place) = parse_place(line) {
+            if !record.reached(place) {
+                return Err(not_a_record(number));
+            }
+            continue;
+        }
         let star = parse_star(line).ok_or_else(|| not_a_record(number))?;
         let is_new = !record.stars.iter().any(|known| {
             (known.level, known.area, known.parameters) == (star.level, star.area, star.parameters)
@@ -188,6 +223,15 @@ pub fn read_record(path: &Path) -> Result<Option<StarRecord>, String> {
         record.stars.push(star);
     }
     Ok(Some(record))
+}
+
+/// A line `place <level> <area>`.
+fn parse_place(line: &str) -> Option<(i16, u8)> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let [PLACE_WORD, level, area] = words.as_slice() else {
+        return None;
+    };
+    Some((level.parse().ok()?, area.parse().ok()?))
 }
 
 /// A line `star <level> <area> <parameters in hex> <x> <y> <z> collected|seen`.
@@ -218,19 +262,23 @@ fn parse_star(line: &str) -> Option<KnownStar> {
 pub fn write_record(path: &Path, game: u8, record: &StarRecord) -> std::io::Result<()> {
     let mut text = format!(
         "# B3313 Extended Multiplayer: the stars the players of {} collected or saw on this\n\
-         # server, which a race may be for. The server writes this file; `reset` at its console\n\
-         # empties it, with the shared progress beside it.\n{FORMAT}\n",
+         # server, which a race may be for, and the places a warp took them to, which \"Where\n\
+         # am I?\" may go to. The server writes this file; `reset` at its console empties it,\n\
+         # with the shared progress beside it.\n{FORMAT}\n",
         game::describe(game)
     );
+    // Writing to a String cannot fail; a float's own text reads back as the same float.
     for star in &record.stars {
         let [x, y, z] = star.position;
         let standing = if star.collected { COLLECTED } else { SEEN };
-        // Writing to a String cannot fail; a float's own text reads back as the same float.
         let _ = writeln!(
             text,
             "{STAR_WORD} {} {} {:08x} {x} {y} {z} {standing}",
             star.level, star.area, star.parameters
         );
+    }
+    for (level, area) in &record.places {
+        let _ = writeln!(text, "{PLACE_WORD} {level} {area}");
     }
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
@@ -316,12 +364,40 @@ mod tests {
         let mut record = StarRecord::default();
         record.take(Sighting::Collected, &star(10, 1, 0x7800_012A, -1200.125));
         record.take(Sighting::Seen, &star(-1, 255, u32::MAX, 0.1));
+        record.reached((9, 2));
+        record.reached((i16::MAX, u8::MAX));
         write_record(&scratch.0, 1, &record).map_err(|error| error.to_string())?;
         let read = read_record(&scratch.0)?.ok_or("not read")?;
         for pool in [Pool::Collected, Pool::Uncollected] {
             assert_eq!(read.pool(pool), record.pool(pool), "{pool:?}");
         }
+        assert_eq!(
+            read.places().collect::<Vec<_>>(),
+            [(9, 2), (i16::MAX, u8::MAX)]
+        );
+        // A record of the first format, of stars alone, is read as before.
+        let first = "b3313-stars 1\nstar 10 1 7800012a 1 2 3 collected\n";
+        std::fs::write(&scratch.0, first).map_err(|error| error.to_string())?;
+        let read = read_record(&scratch.0)?.ok_or("not read")?;
+        assert_eq!(read.pool(Pool::Collected).len(), 1);
+        assert_eq!(read.places().count(), 0);
         Ok(())
+    }
+
+    /// A place is taken once, past the menus, and only so many; each new one changes the
+    /// record's version.
+    #[test]
+    fn the_record_takes_each_place_reached_once_and_only_past_the_menus() {
+        let mut record = StarRecord::default();
+        assert!(record.reached((9, 2)));
+        assert!(!record.reached((9, 2)), "again");
+        assert!(!record.reached((1, 0)), "the title screen");
+        assert_eq!(record.version(), 1);
+        for level in 2..400 {
+            record.reached((level, 1));
+        }
+        assert_eq!(record.places().count(), super::MOST_PLACES);
+        assert!(!record.is_empty());
     }
 
     #[test]
@@ -331,8 +407,14 @@ mod tests {
         for damaged in [
             String::new(),
             "# only a comment\n".to_owned(),
-            format!("b3313-stars 2\n{good}\n"),
+            format!("b3313-stars 3\n{good}\n"),
             format!("{good}\n"),
+            // Places only in the second format, past the menus, each once, whole.
+            format!("b3313-stars 1\n{good}\nplace 9 2\n"),
+            "b3313-stars 2\nplace 1 0\n".to_owned(),
+            "b3313-stars 2\nplace 9 2\nplace 9 2\n".to_owned(),
+            "b3313-stars 2\nplace 9\n".to_owned(),
+            "b3313-stars 2\nplace 9 256\n".to_owned(),
             format!("b3313-stars 1\n{good} extra\n"),
             format!("b3313-stars 1\n{}\n", good.replace("collected", "taken")),
             format!("b3313-stars 1\n{}\n", good.replace(" 1 2 3", " 1 NaN 3")),

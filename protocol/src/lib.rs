@@ -114,7 +114,7 @@ pub fn is_oversized_datagram(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(MESSAGE_TOO_LONG)
 }
 
-// Each kind of packet's byte. A new message takes an unused number (37 and on, or 21), a
+// Each kind of packet's byte. A new message takes an unused number (38 and on, or 21), a
 // `Packet` variant, an arm in `encode` (or the group it
 // belongs to) and in `decode`, and a place in the tests' `every_packet`; a message a player's
 // bridge sends travels sealed, so `is_unsealed_kind` stays as it is. It changes what goes over
@@ -154,6 +154,7 @@ const KIND_RULES: u8 = 33;
 const KIND_PINGED: u8 = 34;
 const KIND_MODE: u8 = 35;
 const KIND_STARS: u8 = 36;
+const KIND_REACHED: u8 = 37;
 /// In an `Introduce`, the outfit number that stands for none chosen.
 const NO_OUTFIT: u8 = u8::MAX;
 /// In a `Said` line, the player number that stands for the server itself.
@@ -732,6 +733,13 @@ pub enum Packet {
     /// those its game placed in an area it loaded. Each is sent until acknowledged, at most
     /// `MAX_STARS_PER_PACKET` in a packet.
     Stars(Vec<StarNews>),
+    /// The client's game arrived in this level and area by a warp of its bridge's that found
+    /// its own way in, as a game's trip there would: so a warp can take players there. Sent
+    /// once, as it arrives; one lost is made good by the next warp there.
+    Reached {
+        level: i16,
+        area: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -841,6 +849,11 @@ impl Packet {
                 for news in list {
                     stars::encode(&mut out, news);
                 }
+            }
+            Self::Reached { level, area } => {
+                out.push(KIND_REACHED);
+                out.extend_from_slice(&level.to_be_bytes());
+                out.push(*area);
             }
         }
         out
@@ -1029,6 +1042,10 @@ impl Packet {
             KIND_PINGED => Self::Pinged(reader.ping()?),
             KIND_MODE => Self::Mode(reader.mode()?),
             KIND_STARS => Self::Stars(reader.stars()?),
+            KIND_REACHED => Self::Reached {
+                level: i16::from_be_bytes(reader.array()?),
+                area: reader.byte()?,
+            },
             _ => return Err(DecodeError::Malformed),
         };
         if reader.0.is_empty() {
@@ -1884,6 +1901,24 @@ mod tests {
                     .with(Rule::Bots, false),
             ),
             pinged(),
+            Packet::Stars(Vec::new()),
+            Packet::Stars(vec![
+                star_news(0, Sighting::Collected),
+                star_news(u16::MAX, Sighting::Seen),
+            ]),
+            Packet::Reached { level: 9, area: 2 },
+            Packet::Reached {
+                level: i16::MIN,
+                area: u8::MAX,
+            },
+        ]);
+        packets.extend(mode_packets());
+        packets
+    }
+
+    /// The games a session may play, each in each of its phases, some at their largest.
+    fn mode_packets() -> Vec<Packet> {
+        vec![
             Packet::Mode(None),
             hide_and_seek(Phase::Hiding, 30, 0b1, 0b1110),
             hide_and_seek(Phase::Seeking, MAX_PHASE_SECONDS, 0x8001, 0x7FFE),
@@ -1897,13 +1932,7 @@ mod tests {
             where_am_i(RoundPhase::Back, 5, u8::MAX, Some((1, 0))),
             where_am_i(RoundPhase::Seek, MAX_PHASE_SECONDS, 7, Some((9, 1))),
             where_am_i(RoundPhase::Rest, 0, 8, None),
-            Packet::Stars(Vec::new()),
-            Packet::Stars(vec![
-                star_news(0, Sighting::Collected),
-                star_news(u16::MAX, Sighting::Seen),
-            ]),
-        ]);
-        packets
+        ]
     }
 
     /// A star of level 10's first area, as a probe of a running game found one.

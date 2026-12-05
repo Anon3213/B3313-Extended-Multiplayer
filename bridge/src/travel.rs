@@ -822,6 +822,8 @@ pub struct Travel {
     steer: Steer,
     /// Whether the controller is held now, and must be let go when nothing needs it.
     holding: bool,
+    /// The level and area a warp that found its own way in last arrived in, until taken.
+    reached: Option<(i16, u8)>,
 }
 
 impl Travel {
@@ -835,6 +837,13 @@ impl Travel {
     #[must_use]
     pub fn origin(&self) -> Option<Origin> {
         Some(self.task.as_ref()?.origin)
+    }
+
+    /// The level and area a warp arrived in since the last call, if one did by a node of the
+    /// area it found itself, as `/warp` does and a game's trip will: a place a warp can take
+    /// anyone to, which an exit's node, the area's own choice, does not show.
+    pub fn take_reached(&mut self) -> Option<(i16, u8)> {
+        self.reached.take()
     }
 
     /// Whether what Mario is doing warps him, or may: anything but a walk, the menus pressed
@@ -1042,7 +1051,7 @@ impl Travel {
                 }
                 Ok(Turn::Going)
             }
-            Kind::Warp(warping) => Ok(match warping.advance(seen, moves)? {
+            Kind::Warp(warping) => Ok(match self.advance(warping, seen, moves)? {
                 WarpStep::Underway => Turn::Going,
                 WarpStep::Arrived => Turn::Done(warping.arrival(seen.place)),
                 WarpStep::Failed(why) => Turn::Failed(why),
@@ -1076,7 +1085,7 @@ impl Travel {
                 settle_until,
             } => {
                 if let Some(going) = warping {
-                    match going.advance(seen, moves)? {
+                    match self.advance(going, seen, moves)? {
                         WarpStep::Underway => return Ok(Turn::Going),
                         WarpStep::Failed(why) => return Ok(Turn::Failed(why)),
                         WarpStep::Arrived => {
@@ -1103,6 +1112,20 @@ impl Travel {
         }
     }
 
+    /// A turn of `warping`, whose arrival by a node it found itself is kept for `take_reached`.
+    fn advance(
+        &mut self,
+        warping: &mut Warping,
+        seen: &Seen<'_>,
+        moves: &mut impl Moves,
+    ) -> io::Result<WarpStep> {
+        let step = warping.advance(seen, moves)?;
+        if matches!(step, WarpStep::Arrived) && warping.node.is_none() {
+            self.reached = Some(seen.place);
+        }
+        Ok(step)
+    }
+
     fn follow(
         &mut self,
         following: &mut Following,
@@ -1110,7 +1133,7 @@ impl Travel {
         moves: &mut impl Moves,
     ) -> io::Result<Turn> {
         if let Some(going) = &mut following.warping {
-            match going.advance(seen, moves)? {
+            match self.advance(going, seen, moves)? {
                 WarpStep::Underway => return Ok(Turn::Going),
                 WarpStep::Failed(why) => return Ok(Turn::Failed(why)),
                 WarpStep::Arrived => {
@@ -1535,6 +1558,7 @@ mod tests {
             []
         );
         assert_eq!(record.done, ["start 9", "warp 9-2 node 0xb"]);
+        assert_eq!(travel.take_reached(), None, "not there yet");
         let reports = travel.step(&seen(then, (9, 2), 5, here, &[]), &mut record)?;
         assert_eq!(
             reports,
@@ -1545,6 +1569,9 @@ mod tests {
             }]
         );
         assert!(travel.doing().is_none());
+        // A place a warp can take anyone to, said once.
+        assert_eq!(travel.take_reached(), Some((9, 2)));
+        assert_eq!(travel.take_reached(), None);
         Ok(())
     }
 
@@ -2084,6 +2111,8 @@ mod tests {
                 words: "At 9-2.".into()
             }]
         );
+        // By the exit's node, which a warp of the bridge's own might find no way to.
+        assert_eq!(travel.take_reached(), None);
 
         // Some of B3313's areas send Mario on at once: where he came out is where the exit
         // leads, and no failure of the warp.

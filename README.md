@@ -405,9 +405,10 @@ The host starts it with `/whereami` while standing in a level (the server owner 
 at the server's console, from where the first player listed in a level stands). Each round
 goes:
 
-- **Look.** Everyone's game takes them to a place: a level and area some player has stood in
-  this session, or where a star is known, that nobody stands in now. They have 15 seconds to
-  look around (`20s` for 20).
+- **Look.** Everyone's game takes them to a place: a level and area that some player's `/warp`
+  (or `/goto`, `/follow` or a bot's warp) has reached on this server, that nobody stands in
+  now. A place only walked into, as through a painting, does not count, as a warp may not reach
+  it. They have 15 seconds to look around (`20s` for 20).
 - **Back.** Everyone's game takes them back to where the game began.
 - **Seek.** Everyone finds their way to the place, with warps off. The first there scores 3
   points, the second 2 and the third 1. An arrival counts only once you have been back at the
@@ -417,8 +418,9 @@ goes:
 
 After the last round (3 unless the host says, as `5 rounds`), the most points wins, and `/endgame`
 ends it early with the points as they stand. A player who joins plays at once. The start and the
-place are a level and area, not a spot in it. If a player's game cannot warp to the place, as
-to an area of a level that stops the game, the chat tells them so and they stay where they are.
+place are a level and area, not a spot in it. If a player's game does not get to the place, as
+when it is an area that stops their version of the game, the chat tells them its level alone,
+as its area is what they are to find, and they seek from where they are.
 
 Nothing is hidden: a program changed to read where the place is, which the server tells every
 game for its trip, could go straight there, or stay where it was taken; staying scores nothing,

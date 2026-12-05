@@ -13,8 +13,9 @@
 //! their own, and a session takes only games started with its save as it now is, by the
 //! save's number (`terms`).
 //!
-//! Beside each game's save is the record of the stars its players' bridges reported
-//! (`crate::stars`), which a race may be for: read and written with the save, emptied with it,
+//! Beside each game's save is the record of the stars its players' bridges reported, which a
+//! race may be for, and of the places their warps reached, which "Where am I?" may go to
+//! (`crate::stars`): read and written with the save, emptied with it,
 //! and, under `progress = forget`, kept from one session of a game to the next only while the
 //! server runs.
 
@@ -939,8 +940,14 @@ mod tests {
         session.map_or(0, |session| session.stars().pool(Pool::Collected).len())
     }
 
-    /// The stars a game's players found are kept beside its save: written as they come, a
-    /// session after a restart begins knowing them, and a reset empties them with the save.
+    fn places_known(sessions: &mut Sessions, game: u8) -> Vec<(i16, u8)> {
+        let session = sessions.session_mut(game);
+        session.map_or_else(Vec::new, |session| session.stars().places().collect())
+    }
+
+    /// The stars a game's players found, and the places their warps reached, are kept beside
+    /// its save: written as they come, a session after a restart begins knowing them, and a
+    /// reset empties them with the save.
     #[test]
     fn the_stars_found_are_kept_beside_the_save_and_emptied_with_it() {
         let folder = Folder::new("stars");
@@ -948,8 +955,11 @@ mod tests {
         let mut sessions = Sessions::new(folder.keeping());
         join(&mut sessions, 1, 2, now);
         take_a_star(&mut sessions, 1, now);
+        let reached = Packet::Reached { level: 10, area: 1 };
+        sessions.receive(client(1), reached, now);
         assert_eq!(stars_known(&mut sessions, 2), 1);
         sessions.tick(now);
+        assert_eq!(places_known(&mut sessions, 2), [(10, 1)]);
         assert!(
             folder.0.join(record_file_name(2)).exists(),
             "written at the first tick after"
@@ -959,10 +969,12 @@ mod tests {
         let mut again = Sessions::new(folder.keeping());
         join(&mut again, 2, 2, now);
         assert_eq!(stars_known(&mut again, 2), 1, "known after a restart");
+        assert_eq!(places_known(&mut again, 2), [(10, 1)]);
         again.reset(Some(2));
         assert!(!folder.0.join(record_file_name(2)).exists());
         join(&mut again, 3, 2, now);
         assert_eq!(stars_known(&mut again, 2), 0, "emptied with the progress");
+        assert_eq!(places_known(&mut again, 2), []);
     }
 
     /// With nothing kept on disk, a game's stars last from one of its sessions to the next

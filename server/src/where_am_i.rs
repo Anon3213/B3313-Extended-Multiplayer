@@ -12,17 +12,20 @@
 //! could not take it at once. A round ends when everyone in a level has arrived or its time is
 //! up, with a hint at half time, and the game rests a few seconds before the next.
 //!
-//! The places are those the session has seen players stand in (`Places`) and the areas of the
-//! stars it knows: so a place is always one a player reached. A round's place is never the
-//! start, nor an area anyone is in as it begins. The server names only a level and an area; the
-//! bridge picks the warp node and refuses a place it knows stops its game (`bridge/src/travel.rs`,
-//! `check_place`), which the server cannot tell: such a player is told so, and seeks from where
-//! they are.
+//! The places are those a warp of a player's bridge has taken them to (`Arrivals`, kept with
+//! the stars in `crate::stars::StarRecord`, so from session to session): a warp can take
+//! everyone there, which a place a player walked into need not allow, as an area entered only
+//! by a painting whose warp node has no object there. A round's place is never the start, nor
+//! an area anyone is in as it begins. The server names only a level and an area; the bridge
+//! picks the warp node and refuses a place it knows stops its game (`bridge/src/travel.rs`,
+//! `check_place`), which the server cannot tell: such a player is told the place's level only,
+//! as the half-time hint tells it, and seeks from where they are.
 //!
 //! What a changed bridge could do. Nothing is hidden: the place is named to every bridge for the
 //! trip there. A bridge changed to warp during the seeking, or to stay at the place instead of
 //! going back, would arrive first; the server counts no arrival from one never seen back at
-//! the start, but cannot tell a warp from a walk.
+//! the start, but cannot tell a warp from a walk. One changed to say a warp took it where it
+//! walked adds a place that may have no way in for a warp, where a round shows nobody the place.
 
 use crate::mode::{
     Entrants, Game, Going, Present, Said, choose, clock, listed, packed, seconds_up,
@@ -123,29 +126,50 @@ fn number_of(word: &str) -> Option<u64> {
     is_number.then(|| word.parse().unwrap_or(u64::MAX))
 }
 
-/// The most places a session keeps of where its players stood.
-const MOST_PLACES: usize = 300;
+/// How long a bridge's word that a warp took its player somewhere waits for the server to have
+/// the player's own state there: it is sent as the game arrives, and the state from there may
+/// come a send or two after it.
+const ARRIVAL_CONFIRMED_WITHIN: Duration = Duration::from_secs(3);
 
-/// The places a session has seen its players stand in: each level and area, past the menus,
-/// in which a player's own latest state had them.
+/// The places players' bridges said a warp took them to (`Packet::Reached`), each waiting for
+/// the server's own state of that player to have them there: only then is it a place a round
+/// may go to (`crate::stars::StarRecord::reached`).
 #[derive(Debug, Default)]
-pub(crate) struct Places {
-    seen: Vec<(i16, u8)>,
+pub(crate) struct Arrivals {
+    waiting: Vec<(PlayerId, (i16, u8), Instant)>,
 }
 
-impl Places {
-    /// Notes where players stand, by each one's latest state.
-    pub(crate) fn note(&mut self, seen: impl IntoIterator<Item = Whereabouts>) {
-        for at in seen {
-            let place = (at.level, at.area);
-            if at.level > 1 && !self.seen.contains(&place) && self.seen.len() < MOST_PLACES {
-                self.seen.push(place);
-            }
+impl Arrivals {
+    /// `player`'s bridge says a warp took them to `place` at `now`; a word before it of
+    /// theirs is passed over, so a bridge waits on one place at a time.
+    pub(crate) fn claim(&mut self, player: PlayerId, place: (i16, u8), now: Instant) {
+        self.waiting.retain(|&(waiting, ..)| waiting != player);
+        if place.0 > 1 {
+            let until = now + ARRIVAL_CONFIRMED_WITHIN;
+            self.waiting.push((player, place, until));
         }
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (i16, u8)> + '_ {
-        self.seen.iter().copied()
+    /// The places waited on that the server has the player in now, by `place_of`, each taken
+    /// from those waiting; those waited on too long are given up.
+    pub(crate) fn confirmed(
+        &mut self,
+        place_of: impl Fn(PlayerId) -> Option<(i16, u8)>,
+        now: Instant,
+    ) -> Vec<(i16, u8)> {
+        let mut confirmed = Vec::new();
+        self.waiting.retain(|&(player, place, until)| {
+            if place_of(player) == Some(place) {
+                confirmed.push(place);
+                return false;
+            }
+            now < until
+        });
+        confirmed
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
     }
 }
 
@@ -232,8 +256,8 @@ impl WhereAmI {
         };
         if !game.next_round(roll, now, said) {
             return Err(
-                "No place is known that nobody stands in: explore a little first, and \
-                        collect a star or two."
+                "No place is known that a warp has reached and nobody stands in: /warp to a \
+                 few places first."
                     .to_owned(),
             );
         }

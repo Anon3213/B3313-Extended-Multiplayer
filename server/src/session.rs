@@ -14,7 +14,7 @@ use crate::progress::{Allowance, Outcome, SessionProgress};
 use crate::race::{self, Race};
 use crate::rules::{self, SessionRules, Told};
 use crate::stars::StarRecord;
-use crate::where_am_i::{self, Places, WhereAmI};
+use crate::where_am_i::{self, Arrivals, WhereAmI};
 use crate::{Command, Config, Event, HitRejection, Listed, Status, TickReport};
 
 use b3313_protocol::metrics::{LinkMeter, LinkReport, REPORT_INTERVAL};
@@ -231,8 +231,9 @@ pub struct Session {
     mode: SessionMode,
     /// The stars of its game the server knows of, which a race may be for.
     stars: StarRecord,
-    /// The places its players stood in, which "Where am I?" takes its rounds to.
-    places: Places,
+    /// The places its players' bridges said a warp took them to, waiting for their own states
+    /// to have them there: then the star record keeps them, for "Where am I?"'s rounds.
+    arrivals: Arrivals,
 }
 
 impl Session {
@@ -467,12 +468,7 @@ impl Session {
             None => (roll.iter().find_map(in_level))
                 .ok_or("\"Where am I?\" starts where a player stands: nobody is in a level.")?,
         };
-        let mut places: Vec<(i16, u8)> = self.places.iter().collect();
-        for place in self.stars.places() {
-            if place.0 > 1 && !places.contains(&place) {
-                places.push(place);
-            }
-        }
+        let places = self.stars.places().collect();
         let random = RandomState::new().hash_one(self.tick);
         let mut said = Said::default();
         let game = WhereAmI::new(start, &roll, (home, places), (random, now), &mut said)?;
@@ -581,13 +577,29 @@ impl Session {
         }
     }
 
+    /// Records each place a player's bridge said a warp took them to, once the server's own
+    /// state of that player, from a game that runs, has them there: a bridge's word alone adds
+    /// no place.
+    fn confirm_arrivals(&mut self, now: Instant) {
+        if self.arrivals.is_empty() {
+            return;
+        }
+        let players = &self.players;
+        let place_of = |id: PlayerId| {
+            let player = players.get(usize::from(id.get()))?.as_ref()?;
+            let (_, state) = player.latest.filter(|_| player.is_running(now))?;
+            let at = Whereabouts::of(&state);
+            Some((at.level, at.area))
+        };
+        for place in self.arrivals.confirmed(place_of, now) {
+            self.stars.reached(place);
+        }
+    }
+
     /// One tick of the game being played, if one is, and what it asks of the session after;
-    /// and where each player stands is noted, for a game of "Where am I?" later.
+    /// and the places warps reached are recorded, for a game of "Where am I?" later.
     fn mode_turn(&mut self, now: Instant) {
-        // From the states themselves, as every tick does this with no game played.
-        let players = self.players.iter().flatten();
-        let latest = players.filter_map(|player| player.latest);
-        (self.places).note(latest.map(|(_, state)| Whereabouts::of(&state)));
+        self.confirm_arrivals(now);
         if !self.mode.is_playing() {
             return;
         }
@@ -774,7 +786,10 @@ impl Session {
             // Answered at once, so the time measured is the network's, not the tick's.
             (Packet::Ping { id }, Some(_)) => Some(Packet::Pong { id }),
             (
-                packet @ (Packet::Introduce { .. } | Packet::Wear(_) | Packet::Bye { .. }),
+                packet @ (Packet::Introduce { .. }
+                | Packet::Wear(_)
+                | Packet::Reached { .. }
+                | Packet::Bye { .. }),
                 Some(index),
             ) => {
                 self.receive_about_player(index, packet, now);
@@ -843,7 +858,7 @@ impl Session {
     }
 
     /// Takes what the bridge of the player at `index` says of them: who they are, what they
-    /// wear, or that they go.
+    /// wear, where a warp took them, or that they go.
     fn receive_about_player(&mut self, index: usize, packet: Packet, now: Instant) {
         let Some(player) = Self::id(index) else {
             return;
@@ -865,6 +880,8 @@ impl Session {
             }
             // Sent again until the roster shows it, so most of these change nothing.
             Packet::Wear(outfit) => self.people.wear_asked(player, outfit, now),
+            // Recorded only once their own state has them there (`confirm_arrivals`).
+            Packet::Reached { level, area } => self.arrivals.claim(player, (level, area), now),
             // Gone for good, or only this connection, as before a bridge joins again: their
             // name and role are then kept for them.
             Packet::Bye { returning: true } => {
@@ -960,7 +977,7 @@ impl Session {
                 self.progress = SessionProgress::default();
                 self.collected = CollectedCoins::default();
                 self.stars = StarRecord::default();
-                self.places = Places::default();
+                self.arrivals = Arrivals::default();
             }
             self.kept_for_game = Some(game);
         }

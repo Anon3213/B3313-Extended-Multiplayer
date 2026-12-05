@@ -14,14 +14,13 @@ fn told(table: &Table, port: u16) -> Option<Told> {
     }
 }
 
-/// Another area of the level the tests play in, which a player visited before the game.
+/// Another area of the level the tests play in, which a player's warp reached before the game.
 const ELSEWHERE: (i16, u8) = (HOME.0, 2);
 
-/// A table whose second player stood in `ELSEWHERE` a moment, and is home again.
+/// A table whose second player was taken to `ELSEWHERE` by a warp a moment, and is home again.
 fn table_with_a_place(names: &[&str]) -> Table {
     let mut table = Table::new(names);
-    table.put(1, Some(at(ELSEWHERE, [0.0, 0.0, 0.0])));
-    table.settle();
+    table.warp(1, ELSEWHERE);
     table.put(1, Some(home(1)));
     table.settle();
     table.heard_by_all();
@@ -62,18 +61,41 @@ fn whereami_takes_its_settings_in_any_order_and_refuses_what_is_out_of_range() {
     }
 }
 
-/// With no place known but where everyone stands, there is nowhere to take anyone.
+/// With no place known but where everyone stands, there is nowhere to take anyone. A place
+/// is known only once a bridge says a warp took its player there and the server has them
+/// there: not one walked into, nor one a bridge names while its player stands elsewhere.
 #[test]
-fn a_game_needs_a_place_known_that_nobody_stands_in() {
+fn a_game_needs_a_place_a_warp_reached_that_nobody_stands_in() {
     let mut table = Table::new(&["Mario", "Luigi"]);
     table.say(1, "/whereami");
     assert!(contains(
         &table.heard(1),
         "Only the host can start or end a game"
     ));
+    let no_place = "/warp to a few places first";
     table.say(0, "/whereami");
-    assert!(contains(&table.heard(0), "explore a little first"));
+    assert!(contains(&table.heard(0), no_place));
+
+    table.put(1, Some(at(ELSEWHERE, [0.0, 0.0, 0.0])));
+    table.settle();
+    table.put(1, Some(home(1)));
+    table.reached(1, (HOME.0, 3));
+    table.pass(Duration::from_secs(5));
+    // Too late: what the bridge said was given up before its player came.
+    table.put(1, Some(at((HOME.0, 3), [0.0, 0.0, 0.0])));
+    table.settle();
+    table.put(1, Some(home(1)));
+    table.settle();
+    table.say(0, "/whereami");
+    assert!(contains(&table.heard(0), no_place), "walked, or only said");
     assert_eq!(told(&table, 0), None);
+
+    table.warp(1, ELSEWHERE);
+    table.put(1, Some(home(1)));
+    table.settle();
+    table.say(0, "/whereami");
+    let game = told(&table, 0);
+    assert_eq!(game.and_then(|game| game.place), Some(ELSEWHERE));
 }
 
 /// A round shows everyone the place with a trip there, takes them home with another, which
@@ -147,9 +169,8 @@ fn a_round_shows_a_place_takes_everyone_back_and_scores_who_finds_it_first() {
 #[test]
 fn only_an_arrival_after_leaving_counts_and_time_up_names_the_place() {
     let mut table = table_with_a_place(&["Mario", "Luigi", "Peach"]);
-    // Peach stood in a third place before, for a second round to be at.
-    table.put(2, Some(at((HOME.0, 3), [0.0, 0.0, 0.0])));
-    table.settle();
+    // Peach's warp reached a third place before, for a second round to be at.
+    table.warp(2, (HOME.0, 3));
     table.put(2, Some(home(2)));
     table.settle();
     table.heard_by_all();

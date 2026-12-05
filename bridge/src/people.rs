@@ -904,6 +904,17 @@ impl People {
 }
 
 #[cfg(test)]
+impl People {
+    /// Whether the bridge said `words` in the game, as `say_here` says them, for the tests of
+    /// what asks it to.
+    pub(crate) fn said_here(&self, words: &str) -> bool {
+        let wanted = text::rows(&format!("- {words}"), self.size);
+        let rows: Vec<[u8; ROW_BYTES]> = self.rows.iter().map(|row| row.text).collect();
+        rows.windows(wanted.len()).any(|window| window == wanted)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{People, TYPING_RENEW_INTERVAL};
     use crate::client::Connection;

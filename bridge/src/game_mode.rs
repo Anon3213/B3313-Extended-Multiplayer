@@ -20,9 +20,10 @@
 //! moment (`may_stalk`), so the runner has a chance to see them come.
 //!
 //! "Where am I?" sends everyone on trips, to the round's place and back to the start: `Assist`
-//! takes each once by its number, as a `/warp` to its level and area, though warps are held off.
+//! takes each once by its number, as a `/warp` to its level and area, though warps are held off,
+//! and of a trip to the round's place that fails tells the player only its level.
 
-use b3313_protocol::{HuntPhase, Mode, Phase, PlayerId};
+use b3313_protocol::{HuntPhase, Mode, Phase, PlayerId, RoundPhase};
 use std::time::{Duration, Instant};
 
 /// The game played, as the server last said, and when that came.
@@ -101,6 +102,15 @@ impl GameMode {
             },
             _ => None,
         }
+    }
+
+    /// Whether the game's trip is the one that shows the player a round's place, which they
+    /// are then to find their own way back to.
+    pub(crate) const fn trip_shows_place(&self) -> bool {
+        matches!(
+            self.told,
+            Some((Mode::WhereAmI(game), _)) if matches!(game.phase, RoundPhase::Look)
+        )
     }
 
     /// Whether a game that sends the player on trips is played, whose trips' numbers count.

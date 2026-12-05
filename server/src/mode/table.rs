@@ -160,6 +160,20 @@ impl Table {
         self.games.insert(port, state);
     }
 
+    /// The bridge at `port` says a warp took its player to `place`, and the session settles.
+    pub(crate) fn reached(&mut self, port: u16, (level, area): (i16, u8)) {
+        let reached = Packet::Reached { level, area };
+        self.session.receive(client(port), reached, self.now);
+        self.settle();
+    }
+
+    /// A warp takes the player at `port` to `place`, and the session settles: they are there,
+    /// and their bridge says so.
+    pub(crate) fn warp(&mut self, port: u16, place: (i16, u8)) {
+        self.put(port, Some(at(place, [0.0, 0.0, 0.0])));
+        self.reached(port, place);
+    }
+
     /// The Mario at `port` dies, as his bridge counts it in the states it sends.
     pub(crate) fn die(&mut self, port: u16) {
         let deaths = self.deaths.entry(port).or_default();
