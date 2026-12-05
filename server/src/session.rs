@@ -539,7 +539,11 @@ impl Session {
             }
         } else {
             self.stars.take(news.sighting, star);
-            self.count_star(id, star, at);
+            // Only a star the record holds counts on the timer: the record is bounded, so a
+            // bridge reporting stars that are not there counts no more than it keeps.
+            if self.stars.known(star).is_some() {
+                self.count_star(id, star, at);
+            }
         }
         self.say(said);
         if judged == Judged::Won {
@@ -639,8 +643,11 @@ impl Session {
         if !self.has_players() {
             self.timer.emptied(now);
         }
+        // As long as a seat is held for a player lost to the session (`hold_seat`).
+        let kept_for = REJOIN_WINDOW + self.config.player_timeout;
         let people = &self.people;
-        self.timer.drop_gone(&|token| people.has_seat_for(token));
+        self.timer
+            .turn(now, kept_for, &|token| people.has_seat_for(token));
     }
 
     /// Carries out `/timer`, or the console's `timer`, as `by` asked, or with none the
@@ -1160,6 +1167,11 @@ impl Session {
             self.come_back(player, (claimed, token), introduced.outfit, knows);
             self.tell_rules_turned_off(player);
             return;
+        }
+        // No seat is kept for a player with no name of their own and no role, and the timer
+        // keeps their stars for them all the same.
+        if let (Some(shown), Some(given)) = (introduced.returning, self.people.token_of(player)) {
+            self.timer.came_back_unseated(player, shown, given);
         }
         // A bridge started anew knows no token. Asking for its player's name from where they
         // were lost, it has that back, and a role only as anyone else would have it.
