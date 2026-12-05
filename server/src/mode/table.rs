@@ -314,6 +314,11 @@ impl Table {
         self.settle();
     }
 
+    /// Whether a hit landed since what happened was last forgotten.
+    pub(crate) fn a_hit_landed(&self) -> bool {
+        (self.events.iter()).any(|event| matches!(event, Event::Hit { .. }))
+    }
+
     /// What the player at `port` was told since last asked.
     pub(crate) fn heard(&mut self, port: u16) -> Vec<String> {
         self.chat.remove(&port).unwrap_or_default()

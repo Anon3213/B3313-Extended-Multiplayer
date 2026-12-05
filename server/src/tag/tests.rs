@@ -219,6 +219,29 @@ fn a_hit_of_whoever_is_it_tags_and_a_hit_on_them_does_not() {
     ));
 }
 
+/// With the session's hits turned off, the hit of whoever is it still tags, and no other hit
+/// lands: none on whoever is it, and none between the others.
+#[test]
+fn with_hits_off_only_a_hit_of_whoever_is_it_lands() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    table.say(0, "/forbid hits");
+    start_and_tag(&mut table, "/tag Mario");
+    stand(&mut table, 0, 0.0);
+    stand(&mut table, 1, TAG_REACH + 60.0);
+    stand(&mut table, 2, TAG_REACH + 120.0);
+    table.settle();
+    for (attacker, target) in [(1, 0), (1, 2)] {
+        table.hit(attacker, target);
+        assert!(!table.a_hit_landed(), "{attacker} on {target}");
+    }
+    table.hit(0, 1);
+    assert!(table.a_hit_landed());
+    assert!(contains(
+        &table.heard(2),
+        "Mario tagged Luigi: Luigi is it!"
+    ));
+}
+
 /// When time is up whoever was it longest loses, and everyone's time it is told, least first.
 #[test]
 fn whoever_was_it_longest_loses_when_time_is_up() {

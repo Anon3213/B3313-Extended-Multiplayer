@@ -20,7 +20,7 @@ pub struct Setting {
 
 /// Every setting, in the order `Config::format` writes them. A rule of `b3313_protocol::Rule`
 /// is set by `allow_` and its word.
-pub const SETTINGS: [Setting; 16] = [
+pub const SETTINGS: [Setting; 17] = [
     Setting {
         key: "max_players",
         help: "Players admitted at once (1-16).",
@@ -120,6 +120,14 @@ pub const SETTINGS: [Setting; 16] = [
                MCP server, or\nthe panel's bot games. no turns them off, and lets go of any \
                playing. The host changes it for a\nsession with /allow bots and /forbid bots. \
                Each player's own program obeys it; one changed to ignore\nit can.",
+    },
+    Setting {
+        key: "allow_hits",
+        help: "yes lets players' punches, kicks and trips land on one another. no has the \
+               server refuse them,\nbut those a game being played counts: a hunter's on a \
+               runner, a seeker's on a hider, and the\nhit of whoever is it in tag. The host \
+               changes it for a session with /allow hits and /forbid hits.\nThe server \
+               refuses them itself, so no player's program can get around it.",
     },
 ];
 
@@ -618,7 +626,8 @@ mod tests {
             progress_folder: None,
             rules: Rules::ALLOWED
                 .with(Rule::Warps, false)
-                .with(Rule::Bots, false),
+                .with(Rule::Bots, false)
+                .with(Rule::Hits, false),
             standalone: Standalone {
                 listen: "[::]:5000".parse().unwrap_or(super::DEFAULT_LISTEN),
                 invite_address: "home.example:6000".to_owned(),

@@ -1,8 +1,10 @@
 //! What a session allows (`b3313_protocol::Rules`), as its server keeps it: begun from the
-//! settings, changed by the host or the server's owner, and sent whole to every player's bridge,
-//! which is what obeys it. The server cannot see what a bridge does in its own game: a warp
-//! there is a change of level or area like a painting's, which it cannot tell apart, so a
-//! bridge changed to ignore the rules can, and the rules bind the honest.
+//! settings, changed by the host or the server's owner, and sent whole to every player's bridge.
+//! The bridge obeys warps and bots: the server cannot see what a bridge does in its own game,
+//! where a warp is a change of level or area like a painting's, which it cannot tell apart, so
+//! a bridge changed to ignore those rules can, and they bind the honest. Hits pass through the
+//! server, which refuses them itself while they are turned off (`Session::judge_hit`), but
+//! those the game being played counts (`crate::mode::Game::counts_hit`).
 
 use crate::session::take_resend;
 use b3313_protocol::{Rule, Rules};
@@ -143,9 +145,20 @@ pub(crate) fn for_joiner(rules: Rules) -> Option<String> {
     (!off.is_empty()).then(|| {
         format!(
             "In this session, {} are turned off; /rules says what is allowed.",
-            off.join(" and ")
+            listed(&off, "and")
         )
     })
+}
+
+/// Words as a sentence lists them: "warps, bots and hits", with `and` or another word last.
+pub(crate) fn listed(words: &[&str], last_joined_by: &str) -> String {
+    match words.split_last() {
+        Some((last, before)) if !before.is_empty() => {
+            format!("{} {last_joined_by} {last}", before.join(", "))
+        }
+        Some((last, _)) => (*last).to_owned(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -221,9 +234,19 @@ mod tests {
         assert_eq!(for_joiner(Rules::ALLOWED), None, "nothing to say");
         let warps = for_joiner(Rules::ALLOWED.with(Rule::Warps, false));
         assert!(warps.is_some_and(|line| line.contains("warps are turned off")));
+        assert!(
+            for_joiner(off)
+                .is_some_and(|line| line.contains("warps, bots and hits are turned off"))
+        );
+        let two = for_joiner(
+            Rules::ALLOWED
+                .with(Rule::Bots, false)
+                .with(Rule::Hits, false),
+        );
+        assert!(two.is_some_and(|line| line.contains(" bots and hits are turned off")));
         assert_eq!(
             listing(Rules::ALLOWED.with(Rule::Bots, false)),
-            "Warps are allowed; bots are turned off."
+            "Warps are allowed; bots are turned off; hits are allowed."
         );
     }
 }

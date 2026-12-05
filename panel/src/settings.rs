@@ -92,6 +92,23 @@ const BOTS: [Choice; 2] = [
     },
 ];
 
+/// Whether players' hits land on one another: the setting `allow_hits`.
+const HITS: [Choice; 2] = [
+    Choice {
+        value: "yes",
+        label: "Allowed",
+        meaning: "Players' punches, kicks and trips land on one another. The host can turn them \
+                  off for a session with /forbid hits.",
+    },
+    Choice {
+        value: "no",
+        label: "Turned off",
+        meaning: "The server refuses players' hits on one another, but those a game being played \
+                  counts, as a hunter's on a runner, until the host allows them with /allow hits. \
+                  The server does it itself, so no player's program can get around it.",
+    },
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     /// The setting's key in a config file.
@@ -158,6 +175,11 @@ pub const GROUPS: [Group; 6] = [
         title: "Combat",
         detail: None,
         fields: &[
+            Field {
+                key: "allow_hits",
+                label: "Hits between players",
+                kind: FieldKind::Choice(&HITS),
+            },
             number("max_hit_distance", "Hit reach", "units"),
             number("min_hit_interval_ms", "Time between hits", "ms"),
         ],

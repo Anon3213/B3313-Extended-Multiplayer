@@ -608,6 +608,12 @@ impl Game for Hunt {
         }
     }
 
+    /// A hunter's hit on a runner, which costs a life; `allows_hit` keeps it to the hunting.
+    fn counts_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
+        let sides = (self.side(attacker), self.side(target));
+        sides == (Some(Side::Hunter), Some(Side::Runner))
+    }
+
     /// A hunter's hit that lands on a runner costs them a life.
     fn hit_landed(
         &mut self,
@@ -616,8 +622,7 @@ impl Game for Hunt {
         now: Instant,
         said: &mut Said,
     ) -> Going {
-        let sides = (self.side(attacker), self.side(target));
-        if sides == (Some(Side::Hunter), Some(Side::Runner)) {
+        if self.counts_hit(attacker, target) {
             let hunter = (self.entrants.of(attacker)).map_or_else(String::new, |e| e.name.clone());
             self.lose_life(target, Some(&hunter), now, said);
         }

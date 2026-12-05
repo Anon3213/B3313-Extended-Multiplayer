@@ -241,7 +241,7 @@ and you switch between them by choosing another patch.
 |---|---|---|---|
 | **Player** | Everyone who joins | — | Play and chat |
 | **Moderator** | A player the host appoints | Blue shield | Kick and ban ordinary players |
-| **Host** | The one player in charge of the session | Gold crown | Appoint moderators, remove anyone, pass on the host role, turn warps and bots off or on, start, stop and reset the timer, start and end games, end the session |
+| **Host** | The one player in charge of the session | Gold crown | Appoint moderators, remove anyone, pass on the host role, turn warps, bots and hits off or on, start, stop and reset the timer, start and end games, end the session |
 | **Server owner** | Whoever runs the server | `[Server]` in the chat | Everything, from outside the game |
 
 When you host from the panel and join your own server, you are both the server owner and the
@@ -258,7 +258,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/color [name]` | Anyone | Wears the colors you name, or lists them |
 | `/name [new name]` | Anyone | Changes your name, or shows the one you have |
 | `/ping` (or `/mark`) | Anyone | Marks where your Mario is on the minimap of everyone in your level, for five seconds, and tells them in the chat; players elsewhere are told your level and area. Once every five seconds |
-| `/rules` | Anyone | Says whether warps and bots are allowed in this session |
+| `/rules` | Anyone | Says whether warps, bots and hits are allowed in this session |
 | `/timer` | Anyone | Says what the session's timer reads, and how many stars each player collected since it was reset |
 | `/kick <player>` | Host, moderators | Removes a player from the session |
 | `/ban <player>` | Host, moderators | Removes a player and keeps them out |
@@ -267,6 +267,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/host <player>` | Host | Hands the host role to another player |
 | `/forbid warps`, `/allow warps` | Host | Turns off, or allows again, `/warp`, `/goto`, `/follow` and a bot's warps, for everyone in the session |
 | `/forbid bots`, `/allow bots` | Host | Turns off, or allows again, bots and bot games in the session; a bot playing is let go |
+| `/forbid hits`, `/allow hits` | Host | Turns off, or allows again, players' punches, kicks and trips landing on one another, but for those a game being played counts |
 | `/timer start`, `/timer stop`, `/timer reset` | Host | Starts or stops the session's timer, or sets it back to 0:00, running, with everyone's stars counted afresh |
 | `/hide [player] [30s] [3m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, with as many more chosen at random as the number of players asks; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 3 unless given) |
 | `/race [10m] [new] [many]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected; with `many`, to one star after another, the most stars winning |
@@ -297,12 +298,16 @@ the session has warps turned off: then `/warp`, `/goto` and `/follow` are refuse
 hunter's `/goto` to a runner in a [hunt](#a-hunt), and the trips of ["Where am I?"](#where-am-i).
 `/stop`, `/map`, `/health`, `/timer hide`, `/timer show` and `/track` always work.
 
-The server owner chooses whether a session allows warps and bots from the start (the settings
-`allow_warps` and `allow_bots`, on the panel's **Settings** page), and the host can change it
-during the session. Each player is told in the chat when they change, and as they join if
-either is turned off. Each player's own copy of this program obeys them: a program changed to
-ignore them could, so they keep honest players to an agreement, as the rules of any game do,
-and are no lock.
+The server owner chooses whether a session allows warps, bots and hits from the start (the
+settings `allow_warps`, `allow_bots` and `allow_hits`, on the panel's **Settings** page), and
+the host can change it during the session. Each player is told in the chat when they change,
+and as they join if any is turned off. Each player's own copy of this program obeys the rules
+on warps and bots: a program changed to ignore them could, so they keep honest players to an
+agreement, as the rules of any game do, and are no lock. Hits are another matter: every hit
+goes through the server, and with hits turned off the server itself refuses them, so nobody
+can get around it. Only the hits a game being played counts still land then: a hunter's on a
+runner in a [hunt](#a-hunt), a seeker's on a hider in [hide-and-seek](#hide-and-seek), and a
+hit of whoever is it in [tag](#tag). Players still bump into each other with hits off.
 
 ### Hide-and-seek
 

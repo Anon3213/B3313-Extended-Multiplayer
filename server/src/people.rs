@@ -59,7 +59,7 @@ pub(crate) const HOST_HELP: &[&str] = &[
     "/ping marks you on others' minimaps.",
     "/rules: what this session allows.",
     "/timer: the time, and stars this run.",
-    "/allow, /forbid warps or bots.",
+    "/allow, /forbid warps, bots or hits.",
     "/timer start, stop or reset: the timer.",
     "/kick <player>, /ban <player>.",
     "/mod, /unmod, /host <player>.",

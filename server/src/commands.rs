@@ -305,7 +305,7 @@ pub fn read(text: &str) -> Result<(ChatCommand, Rule), String> {
 /// Fails, with a line for whoever typed it, if it names none.
 pub(crate) fn rule_named(command: &str, typed: &str) -> Result<rules::Rule, String> {
     let words: Vec<&str> = rules::Rule::ALL.iter().map(|rule| rule.word()).collect();
-    let words = words.join(" or ");
+    let words = crate::rules::listed(&words, "or");
     if typed.is_empty() {
         return Err(format!("{command} needs a rule: {words}."));
     }
@@ -455,10 +455,10 @@ mod tests {
         }
         for line in ["/forbid", "/allow dancing"] {
             let why = read(line).err().unwrap_or_default();
-            assert!(why.contains("warps or bots"), "{line}: {why}");
+            assert!(why.contains("warps, bots or hits"), "{line}: {why}");
         }
         let why = Command::parse("forbid dancing").err().unwrap_or_default();
-        assert!(why.contains("warps or bots"), "{why}");
+        assert!(why.contains("warps, bots or hits"), "{why}");
         // The ping's other word means the same.
         assert_eq!(read("/mark"), read("/ping"));
     }

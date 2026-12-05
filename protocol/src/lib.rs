@@ -1925,7 +1925,8 @@ mod tests {
             Packet::Rules(
                 Rules::ALLOWED
                     .with(Rule::Warps, false)
-                    .with(Rule::Bots, false),
+                    .with(Rule::Bots, false)
+                    .with(Rule::Hits, false),
             ),
             pinged(),
             Packet::Stars(Vec::new()),

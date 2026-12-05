@@ -26,6 +26,9 @@ pub enum HitRejection {
     /// The game being played lets no hit land between these two now, as between a seeker and
     /// a hider while the hiders hide.
     Game,
+    /// The session's hits are turned off, and the game being played, if any, does not count
+    /// this one. Never logged: with hits off, a punch beside another player is ordinary play.
+    TurnedOff,
 }
 
 /// The server's ticks over one reporting period.

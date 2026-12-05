@@ -619,6 +619,14 @@ impl Game for Tag {
         !(from_it && barred)
     }
 
+    /// A hit of whoever is it on another player they may tag, as of the last tick, as
+    /// `allows_hit` judges.
+    fn counts_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
+        self.phase == TagPhase::Tagging
+            && self.is_it(attacker)
+            && self.may_tag(target, self.last_tick)
+    }
+
     /// A hit of whoever is it that lands on another player tags them, as a touch does.
     fn hit_landed(
         &mut self,

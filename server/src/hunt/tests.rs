@@ -233,6 +233,25 @@ fn a_hunters_hit_costs_a_runner_a_life_and_with_none_left_catches_them() {
     assert_eq!(hunt(&table, 0), None);
 }
 
+/// With the session's hits turned off, a hunter's hit on a runner still costs a life, and no
+/// other hit lands: not a runner's on a hunter, nor one between two hunters.
+#[test]
+fn with_hits_off_only_a_hunters_hit_on_a_runner_lands() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    table.say(0, "/forbid hits");
+    start_and_hunt(&mut table, "/hunt Luigi 2 lives", 3);
+    for (attacker, target) in [(1, 0), (0, 2)] {
+        table.hit(attacker, target);
+        assert!(!table.a_hit_landed(), "{attacker} on {target}");
+    }
+    table.hit(0, 1);
+    assert!(table.a_hit_landed());
+    assert!(contains(
+        &table.heard(2),
+        "Mario hit Luigi, who lost a life"
+    ));
+}
+
 /// A runner's death costs a life as a hit does, and with none left catches them; a hunter's
 /// deaths cost nothing.
 #[test]

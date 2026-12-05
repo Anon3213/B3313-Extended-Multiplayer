@@ -263,6 +263,28 @@ fn a_seekers_hit_that_lands_on_a_hider_finds_them() {
     assert!(game(&table, 0).is_some_and(|game| game.seekers.contains(id(1))));
 }
 
+/// With the session's hits turned off, a seeker's hit on a hider still finds them, and no
+/// other hit lands: not a hider's on a seeker, nor one between two hiders.
+#[test]
+fn with_hits_off_only_a_seekers_hit_on_a_hider_lands() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    table.say(0, "/forbid hits");
+    start_and_seek(&mut table, "/hide Mario 10s", Duration::from_secs(10));
+    // Beyond a touch of one another, within a punch's reach as the server allows it.
+    let beyond = TAG_REACH + 60.0;
+    for (port, x) in [(0, 0.0), (1, beyond), (2, -beyond)] {
+        table.put(port, Some(at(LEVEL, 1, [x, 0.0, 0.0])));
+    }
+    table.settle();
+    for (attacker, target) in [(1, 0), (1, 2)] {
+        table.hit(attacker, target);
+        assert!(!table.a_hit_landed(), "{attacker} on {target}");
+    }
+    table.hit(0, 1);
+    assert!(table.a_hit_landed());
+    assert!(game(&table, 0).is_some_and(|game| game.seekers.contains(id(1))));
+}
+
 /// A hider who dies is forgiven once, and told so; dying again, they seek. A seeker's deaths
 /// change nothing, and the last hider's ends the game.
 #[test]

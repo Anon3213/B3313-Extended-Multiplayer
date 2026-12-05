@@ -1983,11 +1983,12 @@ impl Session {
         let target = usize::from(hit.target.get());
         let outcome = self.judge_hit(attacker, target, now);
         if let Err(reason) = outcome {
-            let may_log = self
-                .players
-                .get_mut(attacker)
-                .and_then(Option::as_mut)
-                .is_some_and(|player| player.hit_rejections.allow(now));
+            let may_log = reason != HitRejection::TurnedOff
+                && self
+                    .players
+                    .get_mut(attacker)
+                    .and_then(Option::as_mut)
+                    .is_some_and(|player| player.hit_rejections.allow(now));
             if may_log {
                 self.events.push(Event::HitRejected {
                     attacker: attacker_id,
@@ -2017,15 +2018,23 @@ impl Session {
         self.tell_game_of_hit(attacker_id, hit.target, now);
     }
 
-    /// Checks a hit against what the server knows: both players present and playing, in the same
-    /// area and near each other, and not hitting faster than any attack can.
+    /// Checks a hit against the session's rules and what the server knows: hits allowed, or
+    /// this one counted by the game being played; both players present and playing, in the
+    /// same area and near each other; and not hitting faster than any attack can.
     fn judge_hit(&self, attacker: usize, target: usize, now: Instant) -> Result<(), HitRejection> {
         let player = |index: usize| self.players.get(index).and_then(Option::as_ref);
         let (Some(from), Some(to)) = (player(attacker), player(target)) else {
             return Err(HitRejection::NoSuchTarget);
         };
+        let (Some(attacker_id), Some(target_id)) = (Self::id(attacker), Self::id(target)) else {
+            return Err(HitRejection::NoSuchTarget);
+        };
         if attacker == target {
             return Err(HitRejection::NoSuchTarget);
+        }
+        // First, so that no other reason is logged for a hit that could never land.
+        if !self.rules.get().allows(Rule::Hits) && !self.mode.counts_hit(attacker_id, target_id) {
+            return Err(HitRejection::TurnedOff);
         }
         let (Some((_, from_state)), Some((_, to_state))) = (from.latest, to.latest) else {
             return Err(HitRejection::NotPlaying);
@@ -2045,10 +2054,7 @@ impl Session {
         if last.is_some_and(|last| now.saturating_duration_since(last) < interval) {
             return Err(HitRejection::TooSoon);
         }
-        let ids = (Self::id(attacker), Self::id(target));
-        if let (Some(attacker), Some(target)) = ids
-            && !self.mode.allows_hit(attacker, target)
-        {
+        if !self.mode.allows_hit(attacker_id, target_id) {
             return Err(HitRejection::Game);
         }
         Ok(())
@@ -3057,6 +3063,27 @@ mod tests {
         session.take_events();
         punch_from_0(&mut session, 1, 1, now);
         assert_eq!(rejection(&mut session), Some(HitRejection::NotPlaying));
+    }
+
+    /// With hits turned off, the server itself lets none land and fills no log with them, and
+    /// they land again once allowed.
+    #[test]
+    fn with_hits_turned_off_none_lands_until_they_are_allowed_again() {
+        use b3313_protocol::Rule;
+        let now = Instant::now();
+        let mut session = two_players(100.0, now);
+        assert_eq!(session.set_rule(Rule::Hits, false, None), Ok(()));
+        session.take_events();
+        punch_from_0(&mut session, 1, 1, now);
+        assert_eq!(hurts_for(&mut session, client(1), 3, now), [0_u16; 0]);
+        let events = session.take_events();
+        let of_hits =
+            |event: &Event| matches!(event, Event::Hit { .. } | Event::HitRejected { .. });
+        assert!(!events.iter().any(of_hits), "{events:?}");
+
+        assert_eq!(session.set_rule(Rule::Hits, true, None), Ok(()));
+        punch_from_0(&mut session, 1, 2, now);
+        assert_eq!(hurts_for(&mut session, client(1), 1, now), [0]);
     }
 
     #[test]

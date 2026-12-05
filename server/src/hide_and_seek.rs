@@ -710,6 +710,12 @@ impl Game for HideAndSeek {
         !(self.phase == Phase::Hiding && across)
     }
 
+    /// A seeker's hit on a hider while seeking, which finds them.
+    fn counts_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
+        let sides = (self.side(attacker), self.side(target));
+        self.phase == Phase::Seeking && sides == (Some(Side::Seeker), Some(Side::Hider))
+    }
+
     /// A seeker's hit that lands on a hider while seeking finds them, as a touch does.
     fn hit_landed(
         &mut self,
@@ -718,8 +724,7 @@ impl Game for HideAndSeek {
         now: Instant,
         said: &mut Said,
     ) -> Going {
-        let sides = (self.side(attacker), self.side(target));
-        if self.phase == Phase::Seeking && sides == (Some(Side::Seeker), Some(Side::Hider)) {
+        if self.counts_hit(attacker, target) {
             let seeker = (self.entrants.of(attacker)).map_or_else(String::new, |e| e.name.clone());
             self.find(target, &seeker, now, said);
         }

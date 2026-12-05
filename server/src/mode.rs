@@ -5,8 +5,9 @@
 //! A game is a `Game`: the session tells it each tick who is in the session and where, and of
 //! players lost and come back; it says what the chat is to say, and whether it is over. While
 //! it runs it may hold rules off (`holds_off`), dress players (`dress`), keep a player's place
-//! from another (`shows`), refuse a ping, a color or a hit, and judge a star a player
-//! collected (`star_collected`) or a hit that landed (`hit_landed`); each has a default that
+//! from another (`shows`), refuse a ping, a color or a hit, let the hits it counts land while
+//! hits are turned off (`counts_hit`), and judge a star a player collected (`star_collected`)
+//! or a hit that landed (`hit_landed`); each has a default that
 //! changes nothing, so a game asks only for what it needs. A mode more is a type that is a
 //! `Game`, a command that starts it (`crate::commands`), and a variant of the protocol's `Mode`.
 //!
@@ -158,6 +159,15 @@ pub(crate) trait Game: fmt::Debug {
     fn allows_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
         let _ = (attacker, target);
         true
+    }
+
+    /// Whether the game makes something of a hit of `attacker`'s on `target` now, as a
+    /// hunter's on a runner costs a life. Such a hit lands while the session's hits are turned
+    /// off (`b3313_protocol::Rule::Hits`), so that the game can be played, and no other does;
+    /// `allows_hit` still has its say.
+    fn counts_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
+        let _ = (attacker, target);
+        false
     }
 
     /// A hit of `attacker`'s landed on `target`, the server having taken it as it takes every
@@ -341,6 +351,11 @@ impl SessionMode {
     pub(crate) fn allows_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
         let game = self.game.as_ref();
         game.is_none_or(|game| game.allows_hit(attacker, target))
+    }
+
+    pub(crate) fn counts_hit(&self, attacker: PlayerId, target: PlayerId) -> bool {
+        let game = self.game.as_ref();
+        game.is_some_and(|game| game.counts_hit(attacker, target))
     }
 
     /// Tells the game being played, if one is, of a hit that landed; it is gone if that ended

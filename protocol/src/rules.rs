@@ -1,7 +1,9 @@
-//! A session's rules: what its players' bridges let them do beyond play itself, as each
-//! session's host or the server's owner decides. The server sends them whole to every bridge
-//! (`Packet::Rules`), and each player's own bridge obeys them. Nothing else enforces them: a
-//! bridge changed to ignore them can, so they bind the honest, as a rule of a game does.
+//! A session's rules: what its players may do beyond play itself, as each session's host or
+//! the server's owner decides. The server sends them whole to every bridge (`Packet::Rules`).
+//! Who enforces each is the rule's own: warps and bots happen in a player's own game, which
+//! the server cannot see, so each player's own bridge obeys them, and a bridge changed to
+//! ignore them can, so they bind the honest, as a rule of a game does; hits between players
+//! pass through the server, which refuses them itself, so they bind everyone.
 //!
 //! A rule more is a row of `Rule::ALL` and a bit of its own; what each program does to obey
 //! it is its own.
@@ -15,17 +17,22 @@ pub enum Rule {
     /// A program playing a player's game through its bridge's bot API, the MCP server's and
     /// the panel's bot games among them.
     Bots,
+    /// A player's punch, kick or trip landing on another player. Turned off, the server
+    /// refuses every hit but those a game being played makes something of, as a hunter's on a
+    /// runner.
+    Hits,
 }
 
 impl Rule {
     /// Every rule, in the order they are listed.
-    pub const ALL: [Self; 2] = [Self::Warps, Self::Bots];
+    pub const ALL: [Self; 3] = [Self::Warps, Self::Bots, Self::Hits];
 
     /// The rule's bit in `Rules`, which is set while it is turned off.
     const fn bit(self) -> u8 {
         match self {
             Self::Warps => 1,
             Self::Bots => 2,
+            Self::Hits => 4,
         }
     }
 
@@ -35,6 +42,7 @@ impl Rule {
         match self {
             Self::Warps => "warps",
             Self::Bots => "bots",
+            Self::Hits => "hits",
         }
     }
 
@@ -53,6 +61,7 @@ impl Rule {
         match self {
             Self::Warps => "/warp, /goto, /follow and bots' warps",
             Self::Bots => "programs playing a game, bot games among them",
+            Self::Hits => "players' hits on each other, but those a game counts",
         }
     }
 }
@@ -115,10 +124,18 @@ mod tests {
         assert!(!rules.allows(Rule::Warps));
         assert!(rules.allows(Rule::Bots));
         let both = rules.with(Rule::Bots, false);
-        assert_eq!(both.turned_off().collect::<Vec<_>>(), Rule::ALL);
-        let back = both.with(Rule::Warps, true);
-        assert_eq!(back.turned_off().collect::<Vec<_>>(), [Rule::Bots]);
-        assert_eq!(back.with(Rule::Bots, true), Rules::default());
+        assert_eq!(
+            both.turned_off().collect::<Vec<_>>(),
+            [Rule::Warps, Rule::Bots]
+        );
+        assert!(both.allows(Rule::Hits));
+        let back = both.with(Rule::Warps, true).with(Rule::Hits, false);
+        assert_eq!(
+            back.turned_off().collect::<Vec<_>>(),
+            [Rule::Bots, Rule::Hits]
+        );
+        let none = back.with(Rule::Bots, true).with(Rule::Hits, true);
+        assert_eq!(none, Rules::default());
     }
 
     #[test]

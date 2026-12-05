@@ -260,7 +260,7 @@ There are two roles in charge of a session, and they're easy to confuse:
 - The **server owner** runs the server and can do everything, from outside the game. They
   don't need to be playing. Their chat messages are marked `[Server]`.
 - The **host** is one of the players, marked with a gold crown. They can appoint moderators,
-  remove players, hand the host role on, turn warps and bots off or on, start and end a game of
+  remove players, hand the host role on, turn warps, bots and hits off or on, start and end a game of
   hide-and-seek or a race, and end the session, all from the chat.
 
 When you host from the panel and join your own server, you are both: you speak as `[Server]`
@@ -269,34 +269,43 @@ game.
 
 Players can move their own Mario anywhere with `/warp`, `/goto` and `/follow`, and a player may
 let a bot play their game (see [BOTS.md](BOTS.md)). Each player's own program carries these out;
-a bot is a player like any other, and can be kicked or banned like one.
+a bot is a player like any other, and can be kicked or banned like one. Players can also
+punch, kick and trip each other.
 
-### Warps and bots
+### Warps, bots and hits
 
-A session allows both unless you or its host say otherwise:
+A session allows all three unless you or its host say otherwise:
 
-- **In the settings,** `allow_warps = no` and `allow_bots = no` (on the panel's **Settings**
-  page, **Warps** and **Bots** under **Session**) turn them off in every session from its
-  start.
-- **During a session,** the host types `/forbid warps` or `/forbid bots` in the chat, and
-  `/allow warps` or `/allow bots` to allow them again; you type the same without the slash at
-  the console (`forbid bots`, or `a2ae forbid bots` for one version's session). Without a
-  version's word it is for every session, and for those begun later until the server stops;
-  the settings file is not changed. `status` says what each session allows, and anyone can
-  type `/rules` in the chat.
+- **In the settings,** `allow_warps = no`, `allow_bots = no` and `allow_hits = no` (on the
+  panel's **Settings** page, **Warps** and **Bots** under **Session**, and **Hits between
+  players** under **Combat**) turn them off in every session from its start.
+- **During a session,** the host types `/forbid warps`, `/forbid bots` or `/forbid hits` in
+  the chat, and `/allow warps`, `/allow bots` or `/allow hits` to allow them again; you type
+  the same without the slash at the console (`forbid bots`, or `a2ae forbid bots` for one
+  version's session). Without a version's word it is for every session, and for those begun
+  later until the server stops; the settings file is not changed. `status` says what each
+  session allows, and anyone can type `/rules` in the chat.
 
-Everyone in the session is told in the chat when either changes, and a player who joins is told
-if either is turned off. With warps turned off, `/warp`, `/goto` and `/follow` are refused and
+Everyone in the session is told in the chat when one changes, and a player who joins is told
+if any is turned off. With warps turned off, `/warp`, `/goto` and `/follow` are refused and
 one under way stops, and so are a bot's `warp`, `goto`, `follow`, `exit` and `teleport`; a bot
 may still walk Mario, press his buttons and heal him. With bots turned off, no bot can connect
 to any player's game, one playing is let go and told why, and the panel's bot games are not
 started, or leave.
 
-The server cannot enforce either: it sees where each player's Mario is, and a warp looks like a
-painting or a door to it. Each player's own copy of this program obeys the rules it is sent, so
+The server cannot enforce the rules on warps and bots: it sees where each player's Mario is,
+and a warp looks like a painting or a door to it. Each player's own copy of this program obeys the rules it is sent, so
 they hold for everyone who plays with the program as released. A program changed to ignore them
 could, as a cheat could move Mario anywhere before; the movement checks still flag a jump
 within an area, and a player who breaks the agreement can be kicked or banned.
+
+Hits are different, as every hit passes through the server, which already checks each one's
+reach and rate. With hits turned off the server itself refuses them, so even a changed program
+cannot hit anyone, and they are not written in the log. Only the hits a game being played
+counts still land, so that the game can be played: a hunter's on a runner in a hunt, a seeker's
+on a hider while seeking in hide-and-seek, and a hit of whoever is it in tag. Every other hit
+is refused during those games too, such as one between two hunters or a hider's on a seeker.
+Players still bump into each other, which each player's own game does without the server.
 
 ### Games
 
@@ -357,14 +366,14 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | Command | What it does |
 |---|---|
 | `list` | Lists who is in the session: numbers, names, roles, addresses, how long they've been in, and their connection |
-| `status` | Sums the session up: players, the host, the game, tick times, traffic, password, bans, and whether warps and bots are allowed |
+| `status` | Sums the session up: players, the host, the game, tick times, traffic, password, bans, and whether warps, bots and hits are allowed |
 | `kick <player>` | Removes a player |
 | `ban <player or IP>` | Removes a player and keeps their IP address out; nothing is kept for anyone whose connection dropped there |
 | `unban <IP>` | Lets a banned IP address in again |
 | `bans` | Lists the banned IP addresses |
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
-| `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
+| `forbid <rule>`, `allow <rule>` | Turns warps, bots or hits off, or allows them again (see [Warps, bots and hits](#warps-bots-and-hits)) |
 | `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `hunt [players] [2 runners] [3 stars] [1 life] [20m]`, `whereami [3 rounds] [15s] [4m]`, `tag [player] [3m]`, `endgame` | Starts a game of hide-and-seek, a race to one star, a hunt, "Where am I?" or tag, or ends the one being played (see [Games](#games)) |
 | `timer [start \| stop \| reset]` | Says what the session's timer reads and each player's stars since it was reset, or starts it, stops it, or sets it back to 0:00, running, with stars counted afresh |
 | `say <message>` | Sends a message to everyone as `[Server]` |
