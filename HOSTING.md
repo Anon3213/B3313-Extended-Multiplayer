@@ -361,6 +361,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `host <player>` | Makes a player the host |
 | `forbid <rule>`, `allow <rule>` | Turns warps or bots off, or allows them again (see [Warps and bots](#warps-and-bots)) |
 | `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `hunt [players] [2 runners] [3 stars] [1 life] [20m]`, `whereami [3 rounds] [15s] [4m]`, `endgame` | Starts a game of hide-and-seek, a race to one star, a hunt or "Where am I?", or ends the one being played (see [Games](#games)) |
+| `timer [start \| stop \| reset]` | Says what the session's timer reads and each player's stars since it was reset, or starts it, stops it, or sets it back to 0:00, running, with stars counted afresh |
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `reset` | Empties the shared progress, kept or not, and the list of stars found, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
@@ -379,8 +380,8 @@ To mean one version's session, begin the command with that version's word: `a2ae
   session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A
-  player named by name is found in whichever session they are in. `hide`, `race`, `hunt`, `whereami` and
-  `endgame` need the word as a command naming a player by number does.
+  player named by name is found in whichever session they are in. `hide`, `race`, `hunt`, `whereami`,
+  `endgame` and `timer` need the word as a command naming a player by number does.
 - With a word, `end` ends that one session: its players are told, and the next to join that
   version begins it afresh. The server goes on running.
 
