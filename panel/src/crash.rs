@@ -21,6 +21,7 @@ pub use report::{DUMP_WARNING, Noted, State, chat_note, stem_time};
 use crate::{preferences, privacy, system};
 use report::{Report, What};
 use std::backtrace::Backtrace;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
@@ -145,29 +146,39 @@ pub fn unread_reports(seen: Option<&str>) -> Vec<PathBuf> {
     let Some(folder) = FOLDER.get() else {
         return Vec::new();
     };
-    report::unread(report_stems(folder), seen)
+    report::unread(report_stems(folder, &["txt"]), seen)
         .into_iter()
         .map(|stem| folder.join(stem).with_extension("txt"))
         .collect()
 }
 
-/// The names, without extension, of the reports in `folder`.
-fn report_stems(folder: &Path) -> Vec<String> {
+/// The names, without extension, of the files in `folder` with one of `extensions` that are
+/// named as reports are, each once.
+fn report_stems(folder: &Path, extensions: &[&str]) -> Vec<String> {
     let Ok(entries) = fs::read_dir(folder) else {
         return Vec::new();
     };
-    entries
+    let mut stems: Vec<String> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "txt"))
+        .filter(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extensions.contains(&extension))
+        })
         .filter_map(|path| path.file_stem()?.to_str().map(str::to_owned))
         .filter(|stem| stem_time(stem).is_some())
-        .collect()
+        .collect();
+    stems.sort_unstable();
+    stems.dedup();
+    stems
 }
 
 /// Removes all but the newest reports, with their minidumps, which are several megabytes each.
+/// A minidump is written before its report, so one whose report never followed, as when the
+/// process ended between the two, counts as a report of its own and goes in its turn.
 fn remove_old_reports(folder: &Path) {
-    for stem in report::unread(report_stems(folder), None)
+    for stem in report::unread(report_stems(folder, &["txt", "dmp"]), None)
         .iter()
         .skip(REPORTS_KEPT)
     {
@@ -181,14 +192,37 @@ fn on_panic(info: &PanicHookInfo<'_>) {
     let message = info.payload_as_str().unwrap_or("(no message)");
     // Rust's own second panic when the first reaches the system's code, as a window's callback
     // runs in, which it cannot pass through: its trace is the first one's again.
-    let backtrace = (message != "panic in a function that cannot unwind")
-        .then(|| report::trim_backtrace(&Backtrace::force_capture().to_string()));
+    let backtrace = (message != "panic in a function that cannot unwind").then(|| {
+        let trace = while_capturing(|| Backtrace::force_capture().to_string());
+        report::trim_backtrace(&trace)
+    });
     let what = What::Panic {
         thread: thread_name(),
         message: message.to_owned(),
         location: info.location().map(ToString::to_string),
     };
     save(&what, backtrace.as_deref(), None, None);
+}
+
+thread_local! {
+    /// Whether this thread is taking a stack trace, and so holds the standard library's lock
+    /// on taking and reading them: a crash only the system catches, coming meanwhile, must not
+    /// take another on this thread.
+    static CAPTURING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `take`, which takes a stack trace, with the thread marked as taking one.
+fn while_capturing<T>(take: impl FnOnce() -> T) -> T {
+    CAPTURING.set(true);
+    let taken = take();
+    CAPTURING.set(false);
+    taken
+}
+
+/// Whether this thread is taking a stack trace (`while_capturing`).
+#[cfg(windows)]
+fn capturing() -> bool {
+    CAPTURING.get()
 }
 
 fn thread_name() -> String {
@@ -444,4 +478,41 @@ impl Test {
 fn overflow(depth: u64) -> u64 {
     let block = std::hint::black_box([depth; 512]);
     overflow(depth + 1).wrapping_add(block.iter().sum())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{REPORTS_KEPT, remove_old_reports};
+    use std::fs;
+    use std::io;
+
+    #[test]
+    fn old_reports_go_with_their_minidumps_and_so_does_a_minidump_left_alone() -> io::Result<()>
+    {
+        let folder = std::env::temp_dir().join(format!("b3313-crashes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder)?;
+        let stem = |day: usize| format!("crash-2026-11-{day:02}-120000");
+        let write = |name: String| fs::write(folder.join(name), "");
+        // A minidump whose report was never written, older than every report; the reports,
+        // the oldest with its minidump; and the newest crash, whose report is yet to come.
+        write(format!("{}.dmp", stem(1)))?;
+        for day in 2..=REPORTS_KEPT + 2 {
+            write(format!("{}.txt", stem(day)))?;
+        }
+        write(format!("{}.dmp", stem(2)))?;
+        write(format!("{}.dmp", stem(28)))?;
+        write("README.txt".to_owned())?;
+        remove_old_reports(&folder);
+        let left = |name: String| folder.join(name).exists();
+        assert!(!left(format!("{}.dmp", stem(1))), "the lone old minidump stays");
+        assert!(!left(format!("{}.txt", stem(2))) && !left(format!("{}.dmp", stem(2))));
+        assert!(left(format!("{}.dmp", stem(28))), "the newest crash's minidump goes");
+        assert!(left(format!("{}.txt", stem(REPORTS_KEPT + 2))));
+        assert!(left("README.txt".to_owned()));
+        let kept = fs::read_dir(&folder).map_or(0, Iterator::count);
+        // The newest, with README.txt beside them.
+        assert_eq!(kept, REPORTS_KEPT + 1);
+        fs::remove_dir_all(&folder)
+    }
 }
