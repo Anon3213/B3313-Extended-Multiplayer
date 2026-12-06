@@ -213,7 +213,8 @@ other of new games, so each must be this version or newer.
   password and its host password.
 - The panel no longer keeps the orange a game dresses a seeker, a hunter or whoever is it in
   as the player's own colors, nor the colors the server gives by number to a player who never
-  chose: only colors chosen on the Play page or by `/color`.
+  chose: only colors chosen on the Play page or by `/color`, orange among them when no game
+  is played.
 - The server's chat on the Players page is kept when the server is restarted, with a line
   saying where it restarted.
 - The Play page no longer says RetroArch is open while the recompiled game starts, and goes by

@@ -26,7 +26,6 @@ use b3313_bridge::session::Event;
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
 use b3313_protocol::{HitKind, Outfit, PlayerId, RosterEntry};
-use b3313_server::hide_and_seek::seekers_outfit;
 pub(super) use game_files::GAME_MEANING;
 use game_files::emulator_blocker;
 use gpui::{AnyElement, Context, Entity, Subscription, prelude::*};
@@ -568,27 +567,8 @@ impl Panel {
                 self.play.note_hit(attacker, kind, true);
             }
             Notice::Event(Event::Link(report)) => self.play.link = Some(report),
-            Notice::Event(Event::Roster(roster)) => {
-                self.play.roster = roster;
-                // An outfit the player chose by /color in the game is brought to the next
-                // session, as one chosen here is.
-                let chosen = match self.play.state {
-                    PlayState::Playing { player, .. } => {
-                        self.play.listed(player).and_then(|entry| {
-                            outfit_chosen_in_game(
-                                self.preferences.player_outfit,
-                                entry.outfit,
-                                player,
-                            )
-                        })
-                    }
-                    _ => None,
-                };
-                if let Some(chosen) = chosen {
-                    self.preferences.player_outfit = Some(chosen);
-                    self.save_preferences();
-                }
-            }
+            Notice::Event(Event::Roster(roster)) => self.play.roster = roster,
+            Notice::Event(Event::OwnOutfit(worn)) => self.keep_own_outfit(worn),
             Notice::Event(Event::Said { from, name, text }) => self.play.hear(from, name, text),
             Notice::Event(Event::Bot(notice)) => {
                 let text = notice.describe().trim_end_matches('.').to_owned();
@@ -633,6 +613,18 @@ impl Panel {
             left,
             detail,
         };
+    }
+
+    /// Brings an outfit the player chose by /color in the game to the next session, as one
+    /// chosen here is, from what the session says they wear as their own.
+    fn keep_own_outfit(&mut self, worn: Outfit) {
+        let PlayState::Playing { player, .. } = self.play.state else {
+            return;
+        };
+        if let Some(chosen) = outfit_chosen_in_game(self.preferences.player_outfit, worn, player) {
+            self.preferences.player_outfit = Some(chosen);
+            self.save_preferences();
+        }
     }
 
     /// Puts on the record that the session started the game, and with how many changes to
@@ -898,20 +890,13 @@ impl Panel {
     }
 }
 
-/// The outfit `player` chose for themself by /color in the game, if the server's list saying
-/// they wear `worn` can only mean that, `kept` being the one the preferences hold.
-///
-/// The list says what a player wears, which is not always what they chose: until they choose,
-/// the server gives them one by their number, and while a game is played it dresses one side
-/// in `seekers_outfit` and gives a player whose own outfit that is another to wear over it.
-/// The panel is not told which game is played, if any, so an outfit a game could have put on
-/// them is never taken for their choice: `seekers_outfit` itself, and any while their own is
-/// it. They can still choose either here.
+/// The outfit `player` chose for themself by /color in the game, if the session saying they
+/// wear `worn` as their own (`Event::OwnOutfit`, told only while no game dresses them) can only
+/// mean that, `kept` being the one the preferences hold: until a player chooses, the server
+/// gives them one by their number, which is not theirs to keep.
 fn outfit_chosen_in_game(kept: Option<Outfit>, worn: Outfit, player: PlayerId) -> Option<Outfit> {
-    let marked = seekers_outfit();
-    let own = kept.unwrap_or(Outfit::of_player(player));
     let given = kept.is_none() && worn == Outfit::of_player(player);
-    (kept != Some(worn) && !given && worn != marked && own != marked).then_some(worn)
+    (kept != Some(worn) && !given).then_some(worn)
 }
 
 /// What a crash report keeps of a session's end: its headline, the panel's own words, and how
@@ -995,18 +980,16 @@ mod tests {
         // What is kept already, and what the server gives by the number to one who never chose.
         assert_eq!(outfit_chosen_in_game(Some(green), green, player), None);
         assert_eq!(outfit_chosen_in_game(None, by_number, player), None);
-        // Dressed by a game: in orange as a seeker, a hunter or it, and in another color over
-        // an orange of their own, chosen or given by their number.
-        assert_eq!(outfit_chosen_in_game(Some(green), orange, player), None);
-        assert_eq!(outfit_chosen_in_game(None, orange, player), None);
-        assert_eq!(outfit_chosen_in_game(Some(orange), green, player), None);
-        let orange_by_number = Outfit::all()
-            .filter_map(|outfit| PlayerId::new(outfit.code()))
-            .find(|player| Outfit::of_player(*player) == orange);
-        let Some(orange_by_number) = orange_by_number else {
-            unreachable!("a number gives orange");
-        };
-        assert_eq!(outfit_chosen_in_game(None, green, orange_by_number), None);
+        // The seekers' orange, chosen by /color while no game is played, is the player's too;
+        // a game's dressing is never told as their own (`Event::OwnOutfit`).
+        assert_eq!(
+            outfit_chosen_in_game(Some(green), orange, player),
+            Some(orange)
+        );
+        assert_eq!(
+            outfit_chosen_in_game(Some(orange), green, player),
+            Some(green)
+        );
     }
 
     #[test]

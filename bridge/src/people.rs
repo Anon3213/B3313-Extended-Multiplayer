@@ -933,6 +933,10 @@ impl People {
             // them wear, as a seeker's orange, which is not theirs to keep after it.
             if let Some(mine) = mine.filter(|_| !self.game.dresses()) {
                 self.outfit = Some(mine.outfit);
+                // One asked for and not yet listed is the player's choice, not what was before.
+                if self.wanted.is_none() {
+                    events(Event::OwnOutfit(mine.outfit));
+                }
             }
             self.roster.clone_from(&roster);
             self.told_game = None;
@@ -1076,6 +1080,55 @@ mod tests {
             ["Mario", "Peach"],
             "a hider sees the seekers' names"
         );
+        Ok(())
+    }
+
+    /// The player's own outfit is told as the roster lists it, so that one chosen by /color in
+    /// the game is kept for the next session; not while a game may dress them in another, nor
+    /// while one asked for is still to be listed, when the list still shows the one before.
+    #[test]
+    fn the_own_outfit_is_told_only_while_no_game_dresses_and_none_is_asked_for() -> io::Result<()> {
+        let me = PlayerId::new(0).ok_or_else(|| io::Error::other("no player"))?;
+        let (Some(green), Some(orange), Some(pink), Some(name)) = (
+            Outfit::named("green"),
+            Outfit::named("orange"),
+            Outfit::named("pink"),
+            b3313_protocol::Name::new("Mario"),
+        ) else {
+            unreachable!("the test's outfits and name");
+        };
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let told = |people: &mut People, mode, outfit| {
+            let entry = RosterEntry {
+                player: me,
+                role: b3313_protocol::Role::Player,
+                outfit,
+                name: name.clone(),
+            };
+            let mut received = crate::client::Received {
+                mode,
+                roster: Some(vec![entry]),
+                ..Default::default()
+            };
+            let mut own = Vec::new();
+            people.receive(me, &mut received, &mut |event| {
+                if let super::Event::OwnOutfit(outfit) = event {
+                    own.push(outfit);
+                }
+            });
+            own
+        };
+        assert_eq!(told(&mut people, None, green), [green], "/color green");
+        let seeking = Some(Some(hide_and_seek()));
+        assert_eq!(told(&mut people, seeking, orange), [], "a seeker's orange");
+        assert_eq!(
+            told(&mut people, Some(None), green),
+            [green],
+            "the game over"
+        );
+        people.wanted = Some((pink, Instant::now()));
+        assert_eq!(told(&mut people, None, green), [], "pink asked for");
+        assert_eq!(told(&mut people, None, pink), [pink], "and listed");
         Ok(())
     }
 
