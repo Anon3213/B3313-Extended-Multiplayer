@@ -5,12 +5,12 @@ use super::api::{End, Event, Options};
 use super::finding::{Lookout, see_to_game};
 use super::{Session, is_other_game};
 use crate::client::{
-    Connection, JOIN_TIMEOUT, clear_all, is_no_network, is_session_full, is_unproven_refusal,
-    resolve_within,
+    Connection, JOIN_TIMEOUT, is_no_network, is_session_full, is_unproven_refusal, resolve_within,
 };
 use crate::mailbox::Mailbox;
 use crate::people::People;
 use crate::ram::ProcessMemory;
+use crate::shown::clear_all;
 use b3313_protocol::PlayerId;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};

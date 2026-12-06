@@ -1,7 +1,7 @@
 //! Joining the server again: only the one joined, after it started again, over a slow link,
 //! into a full session, and with the game kept going meanwhile.
 
-use crate::client::{Connection, apply_snapshot, wrong_server};
+use crate::client::{Connection, wrong_server};
 use crate::layout;
 use crate::mailbox::Mailbox;
 use crate::mailbox::testing::{game, make_ready, raw};
@@ -11,6 +11,7 @@ use crate::session::finding::Lookout;
 use crate::session::rejoin::{Link, rejoin};
 use crate::session::testing::{CHAT_ROWS, options};
 use crate::session::{End, Event, Options, Session};
+use crate::shown::apply_snapshot;
 use crate::text;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{PLAYER_STATE_SIZE, PlayerId, RemoveReason, Role, WORLD_INPUTS_SIZE};

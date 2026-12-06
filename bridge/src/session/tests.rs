@@ -10,12 +10,13 @@ use super::api::HOST_PASSWORD_UNSENDABLE;
 use super::rejoin::{Faults, play_alone};
 use super::testing::{CHAT_DRAFT, CHAT_ROWS, CHAT_SHOWN, options, text_at};
 use super::{End, Event, Session, is_other_game, leave_game, place_if_new, run};
-use crate::client::{Connection, ShownPlayers, apply_snapshot};
+use crate::client::Connection;
 use crate::layout::{self, len};
 use crate::mailbox::testing::{game, make_ready, raw};
 use crate::mailbox::{Mailbox, Person};
 use crate::people::People;
 use crate::ram::N64Ram;
+use crate::shown::{ShownPlayers, apply_snapshot};
 use crate::text::{self, ChatSize};
 use b3313_protocol::{
     ObjectSet, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, PlayerId, Progress, Role, TICK_INTERVAL,

@@ -46,6 +46,7 @@ mod recomp;
 pub mod recomp_download;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod session;
+pub mod shown;
 #[cfg(any(windows, target_os = "linux"))]
 mod stars;
 pub mod text;
