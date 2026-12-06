@@ -88,6 +88,13 @@ other of new games, so each must be this version or newer.
   lasts, and when it is saved again. Before, a server that keeps the save its players play
   stopped asking for it, so players coming back were refused. The stars kept beside it are
   saved the same way.
+- **A ban of an IPv6 address keeps out its network of 64 bits**, from any address of which one
+  machine can join; `bans` shows the network, and `unban` with any address of it lifts the
+  ban. The ban file is written as before. Shared progress and coins are limited for that
+  network as one player too.
+- **A host's or moderator's `/ban` no longer reaches other versions' sessions:** it is refused,
+  and they are told, when a player of another version plays from that address. `/kick` works
+  as before, and the server owner can still ban the address.
 
 ## 0.5.2
 

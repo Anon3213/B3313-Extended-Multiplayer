@@ -5,7 +5,7 @@ use crate::coins::{CoinAllowance, CollectedCoins};
 use crate::commands;
 use crate::hide_and_seek::{HideAndSeek, Start};
 use crate::hunt::{self, Hunt};
-use crate::limits::LogLimit;
+use crate::limits::{LogLimit, holder_of};
 use crate::mode::{Collected, Judged, Present as InGame, Said, SessionMode};
 use crate::movement::{Movement, Verdict};
 use crate::objects::{self, Objects, Present, Report};
@@ -219,7 +219,9 @@ pub struct Session {
     progress: SessionProgress,
     /// The progress and coin allowances of each address players play from, shared by all of
     /// them and kept after they leave, the one used last last: leaving and joining again, or
-    /// joining twice, is no way to full ones, and what is shared can never be taken back.
+    /// joining twice, is no way to full ones, and what is shared can never be taken back. By
+    /// who holds the address (`holder_of`), or another address of one machine's IPv6 network
+    /// would be fresh ones.
     allowances: Vec<(IpAddr, Allowances)>,
     people: People,
     /// Removals the host or a moderator asked for in the chat, for `serve` to carry out: it
@@ -1306,14 +1308,14 @@ impl Session {
         }
     }
 
-    /// Whether `actor` may ban `target` in the chat. A ban is of an address, and removes
-    /// everyone who plays from it: not the actor themself, then, nor anyone the actor could
-    /// not remove alone.
+    /// Whether `actor` may ban `target` in the chat. A ban is of an address, or for IPv6 of
+    /// its network (`holder_of`), and removes everyone who plays from it: not the actor
+    /// themself, then, nor anyone the actor could not remove alone.
     fn may_ban_address_of(&self, actor: PlayerId, target: PlayerId) -> Result<(), String> {
         let ip_of = |player: PlayerId| {
             let slot = self.players.get(usize::from(player.get()));
             slot.and_then(Option::as_ref)
-                .map(|player| player.address.ip().to_canonical())
+                .map(|player| holder_of(player.address.ip()))
         };
         let banned = ip_of(target);
         let name = self.people.name_of(target);
@@ -1490,15 +1492,22 @@ impl Session {
     /// Not one of a player who has left since: whoever has their number now was not meant,
     /// and who asked is told that nobody was removed.
     pub fn take_orders(&mut self) -> Vec<Command> {
+        let asked = self.take_orders_asked().into_iter();
+        asked.map(|(order, _)| order).collect()
+    }
+
+    /// As `take_orders`, each with who asked for it, if it was a removal: to be told if it is
+    /// refused after all.
+    pub fn take_orders_asked(&mut self) -> Vec<(Command, Option<PlayerId>)> {
         let mut carried_out = Vec::new();
         for (order, meant) in std::mem::take(&mut self.orders) {
             let (Command::Kick(player) | Command::Ban(player)) = order else {
-                carried_out.push(order);
+                carried_out.push((order, None));
                 continue;
             };
             match meant {
-                Some((joined, _)) if self.joined_of(player) == Some(joined) => {
-                    carried_out.push(order);
+                Some((joined, actor)) if self.joined_of(player) == Some(joined) => {
+                    carried_out.push((order, Some(actor)));
                 }
                 Some((_, actor)) => self
                     .people
@@ -1507,6 +1516,17 @@ impl Session {
             }
         }
         carried_out
+    }
+
+    /// Tells `asker` that their ban of `target` is refused: a ban is the whole server's, and
+    /// someone in another game's session plays from that address, whom only the server's
+    /// owner may shut out with them.
+    pub fn refuse_ban_of_shared_address(&mut self, asker: PlayerId, target: PlayerId) {
+        let name = self.people.name_of(target);
+        let why = format!(
+            "{name} shares an address with another version's player: /kick, or ask the server owner."
+        );
+        self.people.tell(asker, &why);
     }
 
     /// Everyone listed, with their roles and names.
@@ -1815,7 +1835,7 @@ impl Session {
     /// passes it to every other player in that level, within the allowance of the collector's
     /// address.
     fn take_coin(&mut self, from: usize, coin: Coin, now: Instant) {
-        let address_of = |player: &Player| player.address.ip().to_canonical();
+        let address_of = |player: &Player| holder_of(player.address.ip());
         let collector = self.players.get(from).and_then(Option::as_ref);
         let Some(address) = collector.map(address_of) else {
             return;
@@ -2141,14 +2161,16 @@ fn states_present(players: &[Option<Player>]) -> u16 {
         .fold(0, |mask, id| mask | id.bit())
 }
 
-/// The allowances of address `ip`, from `allowances`, where they are made full if they are not
-/// there yet, and moved last as the ones used last; those used longest ago go to make room.
+/// The allowances of whoever holds address `ip` (`holder_of`: for IPv6 its network of 64
+/// bits, from any address of which one machine can join), from `allowances`, where they are
+/// made full if they are not there yet, and moved last as the ones used last; those used
+/// longest ago go to make room.
 fn shared_allowances(
     allowances: &mut Vec<(IpAddr, Allowances)>,
     ip: IpAddr,
     now: Instant,
 ) -> &mut Allowances {
-    let ip = ip.to_canonical();
+    let ip = holder_of(ip);
     let kept = if let Some(index) = allowances.iter().position(|&(kept, _)| kept == ip) {
         allowances.remove(index).1
     } else {
@@ -3378,6 +3400,20 @@ mod tests {
         session.take_events();
         send(&mut session, also, &everything, now);
         assert_eq!(added(&mut session), 0);
+
+        // Nor by another address of the IPv6 network one machine holds.
+        let of_network = |host: u16| {
+            let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, host);
+            SocketAddr::from((ip, 4000))
+        };
+        let mut fresh = Session::new();
+        send(&mut fresh, of_network(1), &hello(), now);
+        send(&mut fresh, of_network(1), &everything, now);
+        assert!(added(&mut fresh) > 0);
+        send(&mut fresh, of_network(2), &hello(), now);
+        fresh.take_events();
+        send(&mut fresh, of_network(2), &everything, now);
+        assert_eq!(added(&mut fresh), 0);
     }
 
     /// Coins shared count for everyone at once, so leaving and joining again is no way to a

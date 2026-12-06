@@ -23,6 +23,7 @@ use crate::config::Keeping;
 use crate::console::{Command, Order};
 use crate::event::{Event, Report, Trouble};
 use crate::gate::Door;
+use crate::limits::holder_of;
 use crate::progress::{KeptSave, kept_file_name, read_kept, write_kept};
 use crate::stars::{StarRecord, read_record, record_file_name, write_record};
 use crate::{Config, Session};
@@ -441,13 +442,49 @@ impl Sessions {
 
     /// What the hosts and moderators asked for in the chat since the last call, each for the
     /// session it was asked in.
+    ///
+    /// A ban asked in the chat is refused, and its asker told, if anyone in another session
+    /// plays from that address: a ban is the whole server's, and a host or moderator of one
+    /// game's session has no say over another's players. The server's owner may still ban it.
     pub fn take_orders(&mut self) -> Vec<Order> {
-        let orders = |run: &mut Running| {
+        let mut orders = Vec::new();
+        for index in 0..self.running.len() {
+            let Some(run) = self.running.get_mut(index) else {
+                continue;
+            };
             let game = run.game;
-            let asked = run.session.take_orders().into_iter();
-            asked.map(move |command| Order::of_game(game, command))
+            for (command, asker) in run.session.take_orders_asked() {
+                if let (Command::Ban(target), Some(asker)) = (&command, asker)
+                    && self.address_shared_elsewhere(index, *target)
+                    && let Some(run) = self.running.get_mut(index)
+                {
+                    run.session.refuse_ban_of_shared_address(asker, *target);
+                    continue;
+                }
+                orders.push(Order::of_game(game, command));
+            }
+        }
+        orders
+    }
+
+    /// Whether someone in a session other than the one at `index` plays from the address of
+    /// its player `target`, as a ban would take it: by who holds it (`holder_of`).
+    fn address_shared_elsewhere(&self, index: usize, target: PlayerId) -> bool {
+        let players = self.running.get(index).map(|run| run.session.players());
+        let found = players.and_then(|players| {
+            let found = players.into_iter().find(|&(player, _)| player == target);
+            found.map(|(_, address)| holder_of(address.ip()))
+        });
+        let Some(holder) = found else {
+            return false;
         };
-        self.running.iter_mut().flat_map(orders).collect()
+        let others = self
+            .running
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| at != index);
+        let mut elsewhere = others.flat_map(|(_, other)| other.session.players());
+        elsewhere.any(|(_, other)| holder_of(other.ip()) == holder)
     }
 
     /// Ends the session of `game`: its save is written and the session forgotten, so the next
@@ -1449,6 +1486,76 @@ mod tests {
                 .count()
         };
         assert_eq!((lines_to(1), lines_to(2)), (1, 2), "{sent:?}");
+    }
+
+    /// A ban is the whole server's: a host may ban in the chat only an address nobody in
+    /// another game's session plays from, and is told why not. A kick is theirs as ever.
+    #[test]
+    fn a_ban_in_the_chat_is_refused_for_an_address_another_session_plays_from() {
+        let now = Instant::now();
+        let mut sessions = Sessions::new(Config {
+            host_password: "crown".to_owned(),
+            ..Config::default()
+        });
+        let mario = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 3), 1));
+        let shared = |port| SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), port));
+        let enter = |sessions: &mut Sessions, at, game, name: &str, host_password: &str| {
+            let hello = Packet::Hello {
+                cookie: 0,
+                game,
+                handshake: Vec::new(),
+            };
+            sessions.receive(at, hello, now);
+            let introduce = Packet::Introduce {
+                name: b3313_protocol::Name::new(name),
+                outfit: None,
+                host_password: host_password.to_owned(),
+                returning: None,
+            };
+            sessions.receive(at, introduce, now);
+        };
+        enter(&mut sessions, mario, 1, "Mario", "crown");
+        enter(&mut sessions, shared(1), 1, "Luigi", "");
+        enter(&mut sessions, shared(2), 2, "Peach", "");
+        let say = |sessions: &mut Sessions, id, text: &str| {
+            let text = b3313_protocol::Message::new(text).unwrap_or_else(|| unreachable!());
+            sessions.receive(mario, Packet::Say { id, text }, now);
+        };
+        let told_mario = |sessions: &mut Sessions| -> Vec<String> {
+            let sent = sessions.tick(now).into_iter();
+            let to_mario = sent.filter(|(to, _)| *to == mario);
+            let lines = to_mario.filter_map(|(_, packet)| match packet {
+                Packet::Said(lines) => Some(lines),
+                _ => None,
+            });
+            let lines = lines.flatten();
+            lines.map(|line| line.text.as_str().to_owned()).collect()
+        };
+        told_mario(&mut sessions);
+
+        say(&mut sessions, 1, "/ban Luigi");
+        assert_eq!(sessions.take_orders(), []);
+        let told = told_mario(&mut sessions);
+        assert!(
+            told.iter()
+                .any(|line| line.contains("another version's player")),
+            "{told:?}"
+        );
+        assert!(sessions.is_player(shared(1)) && sessions.is_player(shared(2)));
+
+        say(&mut sessions, 2, "/kick Luigi");
+        let luigi = PlayerId::new(1).unwrap_or_else(|| unreachable!());
+        assert_eq!(
+            sessions.take_orders(),
+            [crate::Order::of_game(1, Command::Kick(luigi))]
+        );
+        // With nobody else there, the ban goes on to be carried out.
+        sessions.end(2, now);
+        say(&mut sessions, 3, "/ban Luigi");
+        assert_eq!(
+            sessions.take_orders(),
+            [crate::Order::of_game(1, Command::Ban(luigi))]
+        );
     }
 
     #[test]

@@ -93,7 +93,8 @@ pub struct Gate {
     peers: HashMap<SocketAddr, Peer>,
     failures: HashMap<IpAddr, Failures>,
     rate_limited: u64,
-    /// Banned IP addresses, which get no answer at all.
+    /// Banned IP addresses, as they were banned, which get no answer at all; an IPv6 one with
+    /// its network (`is_banned`).
     bans: HashSet<IpAddr>,
 }
 
@@ -214,7 +215,7 @@ impl Gate {
         handshake: &[u8],
         now: Instant,
     ) -> Option<Vec<u8>> {
-        if self.bans.contains(&from.ip().to_canonical()) {
+        if self.is_banned(from.ip()) {
             return None;
         }
         // Nothing is kept for a stranger until it proves it receives at its address, not even
@@ -300,20 +301,36 @@ impl Gate {
         self.peers.remove(&address);
     }
 
-    /// Refuses `ip` from now on, and drops the channels of everyone joined from it.
+    /// Whether `ip` is banned: by a ban of who holds it (`holder_of`), so a ban of an IPv6
+    /// address keeps out its whole network of 64 bits, any address of which one machine can
+    /// send from. Without that, a banned player would join again from the next address.
+    fn is_banned(&self, ip: IpAddr) -> bool {
+        let holder = holder_of(ip);
+        self.bans.iter().any(|banned| holder_of(*banned) == holder)
+    }
+
+    /// Refuses `ip` from now on, and drops the channels of everyone joined from it. A ban of
+    /// another address of a network banned already changes nothing.
     ///
     /// Bans are kept in one form: a socket that hears both kinds of address gives an IPv4
     /// sender's as an IPv6 one, which a ban of the IPv4 address must still match.
     pub fn ban(&mut self, ip: IpAddr) {
         let ip = ip.to_canonical();
-        self.bans.insert(ip);
+        if !self.is_banned(ip) {
+            self.bans.insert(ip);
+        }
+        let holder = holder_of(ip);
         self.peers
-            .retain(|address, _| address.ip().to_canonical() != ip);
+            .retain(|address, _| holder_of(address.ip()) != holder);
     }
 
-    /// Lets `ip` join again, returning whether it was banned.
+    /// Lets `ip` join again, returning whether it was banned: any address of a banned IPv6
+    /// network lifts the ban of it.
     pub fn unban(&mut self, ip: IpAddr) -> bool {
-        self.bans.remove(&ip.to_canonical())
+        let holder = holder_of(ip);
+        let before = self.bans.len();
+        self.bans.retain(|banned| holder_of(*banned) != holder);
+        self.bans.len() != before
     }
 
     /// The addresses banned, in order.
@@ -884,6 +901,43 @@ mod tests {
         let as_ipv6 = SocketAddr::from((Ipv4Addr::LOCALHOST.to_ipv6_mapped(), 5));
         let refused = join(&mut gate, &mut session, as_ipv6, "", now).err();
         assert_eq!(refused, Some(None));
+        Ok(())
+    }
+
+    /// A machine commonly holds a whole IPv6 network of 64 bits and can send from any address
+    /// of it: a ban of one of them keeps out the rest, and an unban of any of them lifts it.
+    #[test]
+    fn a_ban_of_an_ipv6_address_is_of_its_network() -> TestResult {
+        let now = Instant::now();
+        let of_network = |host: u16| {
+            let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, host);
+            SocketAddr::from((ip, 4000))
+        };
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut session = Session::new();
+        let (_, mut channel) = join(&mut gate, &mut session, of_network(1), "", now)
+            .map_err(|reply| format!("refused: {reply:?}"))?;
+        gate.ban(of_network(2).ip());
+        let (nonce, sealed) = channel.seal(&Packet::Ping { id: 1 }.encode())?;
+        let ping = Packet::Sealed { nonce, sealed }.encode();
+        assert_eq!(
+            gate.receive(&mut session, of_network(1), &ping, now),
+            None,
+            "dropped with the network"
+        );
+        let refused = join(&mut gate, &mut session, of_network(3), "", now).err();
+        assert_eq!(refused, Some(None));
+        // Another ban in it is the same ban, and the list shows one.
+        gate.ban(of_network(4).ip());
+        assert_eq!(gate.bans(), [of_network(2).ip()]);
+        // Another network is another machine.
+        let next_door = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 8, 0, 0, 0, 1);
+        let next_door = SocketAddr::from((next_door, 4000));
+        assert!(join(&mut gate, &mut session, next_door, "", now).is_ok());
+
+        assert!(gate.unban(of_network(9).ip()), "any address of it");
+        assert_eq!(gate.bans(), Vec::<std::net::IpAddr>::new());
+        assert!(join(&mut gate, &mut session, of_network(3), "", now).is_ok());
         Ok(())
     }
 

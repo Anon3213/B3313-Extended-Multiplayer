@@ -2,6 +2,7 @@
 //! reads for it.
 
 use crate::health::{self, Health};
+use crate::limits::holder_of;
 use crate::movement::{MovementReport, Verdict};
 use b3313_protocol::metrics::{LinkReport, Timings};
 use b3313_protocol::{HitKind, Message, Name, PlayerId, Role, Rule, Rules, game};
@@ -309,7 +310,7 @@ impl fmt::Display for Event {
             Self::Status(status) => write!(f, "{status}"),
             Self::Bans(bans) if bans.is_empty() => write!(f, "Nobody is banned"),
             Self::Bans(bans) => {
-                let listed: Vec<String> = bans.iter().map(IpAddr::to_string).collect();
+                let listed: Vec<String> = bans.iter().map(banned_address).collect();
                 write!(f, "Banned: {}", listed.join(", "))
             }
             Self::CommandFailed(message) => write!(f, "{message}"),
@@ -561,6 +562,15 @@ pub fn span(time: Duration) -> String {
     }
 }
 
+/// A banned address as `bans` lists it: an IPv6 one with the network of 64 bits its ban keeps
+/// out (`holder_of`), so the server's owner knows that `unban` of any address in it lifts it.
+fn banned_address(ip: &IpAddr) -> String {
+    match holder_of(*ip) {
+        IpAddr::V6(network) => format!("{ip} (all of {network}/64)"),
+        IpAddr::V4(_) => ip.to_string(),
+    }
+}
+
 fn millis(time: Duration) -> f64 {
     time.as_secs_f64() * 1000.0
 }
@@ -661,7 +671,7 @@ fn columns<const N: usize>(rows: &[[String; N]]) -> String {
 mod tests {
     use super::{Event, Listed, Status, TickReport, span};
     use b3313_protocol::{PlayerId, Role};
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::time::Duration;
 
     #[test]
@@ -700,6 +710,17 @@ mod tests {
         let twelve_at = lines.get(2).and_then(|line| column(line, "Player 12"));
         assert_eq!(twelve_at, name_at);
         assert!(text.contains("host") && text.contains("1m 30s"));
+    }
+
+    #[test]
+    fn the_bans_listed_say_an_ipv6_ban_is_of_its_network() {
+        let ipv4 = IpAddr::from(Ipv4Addr::new(203, 0, 113, 9));
+        let ipv6 = IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, 5));
+        let text = Event::Bans(vec![ipv4, ipv6]).to_string();
+        assert_eq!(
+            text,
+            "Banned: 203.0.113.9, 2001:db8:0:7::5 (all of 2001:db8:0:7::/64)"
+        );
     }
 
     #[test]

@@ -183,7 +183,9 @@ one for their game. Each is made when its first player joins.
 - **Player limit** is each session's: with the three versions and a limit of 16, up to 48
   players.
 - The password, the host password, the bans and the server's key are the whole server's. A
-  ban keeps an address out of every session.
+  ban keeps an address out of every session. So a host or moderator can't `/ban` a player
+  whose address a player of another version plays from too; they are told so, and can
+  `/kick` them, and you can still ban the address.
 - A game whose version the server doesn't know (a version added in a newer release) joins one
   more session, shared by all such games, which plays one of them at a time.
 
@@ -386,6 +388,11 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 the command fail and say so. A number is given to the next player who joins after its holder
 leaves, so look at `list` again before acting on an old one. Bans last until the server stops, unless
 the **Ban file** setting names a file to keep them in.
+
+A ban of an IPv6 address keeps out its whole network of 64 bits (`2001:db8:0:7::/64` for
+`2001:db8:0:7::5`), since one machine is commonly given all of it and can join from any of its
+addresses. `bans` shows each such network beside its address, and `unban` with any address of
+it lets the network in again.
 
 To mean one version's session, begin the command with that version's word: `a2ae kick 3`,
 `v102h3 list`, `v102h3ua say back in five`, `a2ae end`.
