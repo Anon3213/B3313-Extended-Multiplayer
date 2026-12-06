@@ -38,6 +38,14 @@ const PINGS_IN_FLIGHT: usize = 8;
 const POLL_STEP: Duration = Duration::from_millis(1);
 /// The server sends a snapshot every tick, so this much silence means it is gone.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a join waits on, once refused outside the handshake (`is_unproven_refusal`), for
+/// an Accept that says otherwise: nobody seals such a refusal, and anyone who can send from the
+/// server's address could have sent one. The server's own answer comes within a round trip,
+/// and a refusal it means is told when the wait is over.
+const REFUSAL_SETTLES: Duration = Duration::from_millis(1500);
+/// How often, at most, the bridge tells the server how far it has taken the events it sends
+/// again until told: as often as the server sends them again, once a tick.
+const ACK_INTERVAL: Duration = b3313_protocol::TICK_INTERVAL;
 
 /// The game slot that shows player `other`, as seen by player `me`, who has no slot of their own.
 ///
@@ -350,6 +358,37 @@ pub struct Connection {
     said: Inbox,
     /// Stars this game came to know of, each sent until the server has it.
     stars: Outbox<StarNews>,
+    /// The streams of events from the server taken since they were last acknowledged.
+    acks_due: AcksDue,
+}
+
+/// The streams whose events the bridge has taken and has yet to tell the server of, and when
+/// it last told it: one `Acks` names them all, at most once an `ACK_INTERVAL`. One for each
+/// packet the server sends again would cost a packet for every one, many a tick in a busy
+/// session, beyond what the server takes from a bridge.
+#[derive(Debug, Default)]
+struct AcksDue {
+    streams: Vec<Stream>,
+    last: Option<Instant>,
+}
+
+impl AcksDue {
+    fn note(&mut self, stream: Stream) {
+        if !self.streams.contains(&stream) {
+            self.streams.push(stream);
+        }
+    }
+
+    /// The streams to acknowledge `now`, if any are and it is time to.
+    fn take(&mut self, now: Instant) -> Vec<Stream> {
+        let is_soon =
+            (self.last).is_some_and(|last| now.saturating_duration_since(last) < ACK_INTERVAL);
+        if self.streams.is_empty() || is_soon {
+            return Vec::new();
+        }
+        self.last = Some(now);
+        std::mem::take(&mut self.streams)
+    }
 }
 
 /// Which of a name's `addresses` to join at: the first IPv4 one, if it has any. A server
@@ -438,6 +477,69 @@ pub fn is_wrong_password(error: &io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(<dyn std::error::Error + Send + Sync>::is::<WrongPassword>)
+}
+
+/// Why a join was refused by the server: it runs another version of the protocol, newer than
+/// this bridge's or older.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OtherVersion {
+    newer: bool,
+}
+
+impl fmt::Display for OtherVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.newer {
+            "the server runs a newer version of B3313 Extended Multiplayer than yours; update \
+             yours to join"
+        } else {
+            "the server runs an older version of B3313 Extended Multiplayer than yours; its \
+             owner needs to update it"
+        })
+    }
+}
+
+impl std::error::Error for OtherVersion {}
+
+/// Whether `error` is a refusal the server says outside the handshake, of the password or of
+/// the protocol's version: sealed by nobody, so anyone who can send from the server's address
+/// could have said it in its place.
+#[must_use]
+pub fn is_unproven_refusal(error: &io::Error) -> bool {
+    is_wrong_password(error)
+        || error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<OtherVersion>)
+}
+
+/// Why a join was refused by the server: its session has every place taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SessionFull;
+
+impl fmt::Display for SessionFull {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the session is full")
+    }
+}
+
+impl std::error::Error for SessionFull {}
+
+/// Whether `error` is the server refusing a player for a session with every place taken.
+#[must_use]
+pub fn is_session_full(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<SessionFull>)
+}
+
+/// Whether `error` says this PC has no network to reach the server over just now.
+pub(crate) fn is_no_network(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkDown
+            | io::ErrorKind::AddrNotAvailable
+    )
 }
 
 /// What a player is told whose game is the version of B3313 numbered `own`, on being refused
@@ -544,6 +646,11 @@ impl FirstMessages {
         }
     }
 
+    /// Whether a Hello has carried a first message, and with it a proof of the password.
+    fn has_shown(&self) -> bool {
+        !self.made.is_empty()
+    }
+
     /// Takes a Challenge: the newest first message is then the one made for its cookie, which
     /// is made now unless it was before.
     fn challenged(
@@ -612,7 +719,7 @@ impl FirstMessages {
 /// Why the server's reply did not let a player of `game` in, as the join's error.
 fn refusal(reason: RejectReason, game: u8) -> io::Error {
     match reason {
-        RejectReason::Full => io::Error::other("the session is full"),
+        RejectReason::Full => io::Error::other(SessionFull),
         RejectReason::WrongGame(session) => io::Error::other(wrong_game(session, game)),
         RejectReason::OtherSave => io::Error::other(OtherSave),
         // Said outside the handshake, never in its reply.
@@ -634,6 +741,14 @@ fn is_quiet(error: &io::Error) -> bool {
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::ConnectionRefused
     ) || is_oversized_datagram(error)
+}
+
+/// Whether `error`, from sending a packet in a session, is one more packet lost, as the network
+/// loses some, and no reason to leave: as well as what `is_quiet` takes, a network gone for a
+/// moment, as while Wi-Fi moves to another access point. One gone for longer leaves the server
+/// unheard from, which `is_server_alive` tells.
+fn is_lost_in_sending(error: &io::Error) -> bool {
+    is_quiet(error) || is_no_network(error)
 }
 
 impl Connection {
@@ -770,18 +885,30 @@ impl Connection {
         let deadline = Instant::now() + limit;
         let mut buffer = [0; MAX_DATAGRAM_SIZE + 1];
         let mut first = FirstMessages::default();
+        // A refusal said outside the handshake, and when it came: see `REFUSAL_SETTLES`.
+        let mut refused: Option<(io::Error, Instant)> = None;
         while Instant::now() < deadline {
             // Asked every `HELLO_INTERVAL`, which is as long as a receive waits.
             if !go_on() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let hello = first.hello(game);
-            let asked = Instant::now();
-            // An error kept from an earlier send to a closed port may come back here as well.
-            if let Err(error) = socket.send(&hello.encode())
-                && !is_quiet(&error)
+            if refused
+                .as_ref()
+                .is_some_and(|(_, since)| since.elapsed() >= REFUSAL_SETTLES)
             {
-                return Err(error);
+                break;
+            }
+            let asked = Instant::now();
+            // Not asked again once refused: a server counts each wrong password it is shown,
+            // and stops answering an address that showed it a few.
+            if refused.is_none() {
+                let hello = first.hello(game);
+                // An error kept from an earlier send to a closed port may come back here too.
+                if let Err(error) = socket.send(&hello.encode())
+                    && !is_quiet(&error)
+                {
+                    return Err(error);
+                }
             }
             let length = match socket.recv(&mut buffer) {
                 Ok(length) => length,
@@ -810,30 +937,25 @@ impl Connection {
                         });
                     }
                 }
-                Ok(Packet::Rejected(RejectReason::WrongPassword)) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        WrongPassword,
-                    ));
+                // Only once a password was shown: no server refuses one before.
+                Ok(Packet::Rejected(RejectReason::WrongPassword)) if first.has_shown() => {
+                    let wrong = io::Error::new(io::ErrorKind::PermissionDenied, WrongPassword);
+                    refused.get_or_insert((wrong, Instant::now()));
                 }
                 // A server of another version rejects in its own version's packets, which do
                 // not decode here; their version number is what says so.
                 Err(DecodeError::WrongVersion(theirs)) => {
-                    return Err(io::Error::other(if theirs > PROTOCOL_VERSION {
-                        "the server runs a newer version of B3313 Extended Multiplayer than \
-                         yours; update yours to join"
-                    } else {
-                        "the server runs an older version of B3313 Extended Multiplayer than \
-                         yours; its owner needs to update it"
-                    }));
+                    let newer = theirs > PROTOCOL_VERSION;
+                    let other = io::Error::other(OtherVersion { newer });
+                    refused.get_or_insert((other, Instant::now()));
                 }
                 // Noise, or a late answer to an earlier Hello; keep asking.
                 Ok(_) | Err(_) => {}
             }
         }
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the server did not answer",
+        Err(refused.map_or_else(
+            || io::Error::new(io::ErrorKind::TimedOut, "the server did not answer"),
+            |(error, _)| error,
         ))
     }
 
@@ -868,6 +990,7 @@ impl Connection {
             says: Outbox::default(),
             said: Inbox::default(),
             stars: Outbox::default(),
+            acks_due: AcksDue::default(),
         })
     }
 
@@ -955,21 +1078,32 @@ impl Connection {
         }
     }
 
-    /// Tells the server how far this bridge has taken the events of `stream`, so it stops
-    /// sending those again. The server repeats what is not acknowledged, so a lost one costs
-    /// nothing.
+    /// Notes that this bridge has taken events of `stream`, which `send_acks` tells the server
+    /// of, so it stops sending those again.
     fn acknowledge(&mut self, stream: Stream) {
-        let inbox = match stream {
-            Stream::Attacks => self.hurts,
-            // The server sends none of these: it answers a claim with who owns what, and a
-            // star with nothing.
-            Stream::Interactions | Stream::Stars => return,
-            Stream::Coins => self.coins_collected,
-            Stream::Chat => self.said,
-        };
-        if let Some(ack) = inbox.ack(stream) {
+        self.acks_due.note(stream);
+    }
+
+    /// Tells the server how far this bridge has taken the events of each stream it took some
+    /// of since it last did, if it is time to (`AcksDue`). The server repeats what is not
+    /// acknowledged, so a lost one costs nothing.
+    fn send_acks(&mut self, now: Instant) {
+        let acks: Vec<Ack> = (self.acks_due.take(now).into_iter())
+            .filter_map(|stream| {
+                let inbox = match stream {
+                    Stream::Attacks => self.hurts,
+                    // The server sends none of these: it answers a claim with who owns what,
+                    // and a star with nothing.
+                    Stream::Interactions | Stream::Stars => return None,
+                    Stream::Coins => self.coins_collected,
+                    Stream::Chat => self.said,
+                };
+                inbox.ack(stream)
+            })
+            .collect();
+        if !acks.is_empty() {
             // A socket that fails here fails the next send too, which reports it.
-            let _ = self.send(&Packet::Acks(vec![ack]));
+            let _ = self.send(&Packet::Acks(acks));
         }
     }
 
@@ -1056,7 +1190,8 @@ impl Connection {
             .map_err(io::Error::other)?;
         let encoded = Packet::Sealed { nonce, sealed }.encode();
         match self.socket.send(&encoded) {
-            Err(error) if !is_quiet(&error) => Err(error),
+            Err(error) if !is_lost_in_sending(&error) => Err(error),
+            // A packet not sent is counted as one lost on the way.
             _ => {
                 self.meter.sent(encoded.len());
                 Ok(())
@@ -1122,6 +1257,7 @@ impl Connection {
             }
             let remaining = until.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                self.send_acks(Instant::now());
                 return Ok(received);
             }
             thread::sleep(remaining.min(POLL_STEP));
@@ -1317,6 +1453,12 @@ impl Connection {
         for &coin in before.coins.waiting() {
             self.coins.push(|id| Coin { id, ..coin });
         }
+    }
+
+    /// How many coins this Mario collected the server has yet to acknowledge.
+    #[cfg(test)]
+    pub(crate) fn coins_waiting(&self) -> usize {
+        self.coins.len()
     }
 
     /// Sends the coins the server has not acknowledged, if any. Call it once per send slot.
@@ -1817,6 +1959,121 @@ mod tests {
         );
         assert!(started.elapsed() >= limit);
         Ok(())
+    }
+
+    /// Acknowledgements taken over many packets go to the server as one, naming every stream,
+    /// and no more often than the server sends again what it has not had acknowledged.
+    #[test]
+    fn acknowledgements_go_together_once_a_tick() {
+        use b3313_protocol::Stream;
+        let start = Instant::now();
+        let mut due = super::AcksDue::default();
+        for stream in [Stream::Chat, Stream::Coins, Stream::Chat, Stream::Attacks] {
+            due.note(stream);
+        }
+        assert_eq!(
+            due.take(start),
+            [Stream::Chat, Stream::Coins, Stream::Attacks]
+        );
+        assert_eq!(due.take(start), []);
+        // More, a moment later: kept until a tick has passed since the last.
+        due.note(Stream::Chat);
+        let soon = start + super::ACK_INTERVAL / 2;
+        assert_eq!(due.take(soon), []);
+        assert_eq!(due.take(start + super::ACK_INTERVAL), [Stream::Chat]);
+    }
+
+    /// A network gone for a moment, as while Wi-Fi moves to another access point, loses the
+    /// packets sent meanwhile and is no reason to leave the session; whatever else a send says
+    /// is.
+    #[test]
+    fn a_network_gone_for_a_moment_only_loses_what_is_sent() {
+        for kind in [
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::HostUnreachable,
+            io::ErrorKind::NetworkDown,
+            io::ErrorKind::AddrNotAvailable,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::ConnectionReset,
+        ] {
+            assert!(super::is_lost_in_sending(&kind.into()), "{kind:?}");
+        }
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::InvalidInput] {
+            assert!(!super::is_lost_in_sending(&kind.into()), "{kind:?}");
+        }
+    }
+
+    /// A link to `server` on which someone sends the bridge a refusal of its password, as from
+    /// the server, at once each of the first two times it asks: before it has a cookie, and as
+    /// it shows its password, ahead of the server's answer. Its threads run until the test
+    /// ends.
+    fn link_with_a_forged_refusal(
+        server: std::net::SocketAddr,
+    ) -> io::Result<std::net::SocketAddr> {
+        use std::net::{Ipv4Addr, UdpSocket};
+        use std::sync::{Arc, Mutex};
+        let near = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
+        let far = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
+        far.connect(server)?;
+        let address = near.local_addr()?;
+        let bridge = Arc::new(Mutex::new(None));
+        let (out_near, out_far, out_bridge) = (near.clone(), far.clone(), bridge.clone());
+        std::thread::spawn(move || {
+            let mut buffer = [0; 2048];
+            let forged = Packet::Rejected(RejectReason::WrongPassword).encode();
+            let mut asked = 0;
+            while let Ok((length, from)) = out_near.recv_from(&mut buffer) {
+                if let Ok(mut bridge) = out_bridge.lock() {
+                    *bridge = Some(from);
+                }
+                let shows_password = Packet::decode(buffer.get(..length).unwrap_or_default())
+                    .is_ok_and(
+                        |hello| matches!(hello, Packet::Hello { cookie, .. } if cookie != 0),
+                    );
+                if asked == 0 || (asked == 1 && shows_password) {
+                    asked += 1;
+                    let _ = out_near.send_to(&forged, from);
+                }
+                let _ = out_far.send(buffer.get(..length).unwrap_or_default());
+            }
+        });
+        std::thread::spawn(move || {
+            let mut buffer = [0; 2048];
+            while let Ok(length) = far.recv(&mut buffer) {
+                if let Some(to) = bridge.lock().ok().and_then(|bridge| *bridge) {
+                    let _ = near.send_to(buffer.get(..length).unwrap_or_default(), to);
+                }
+            }
+        });
+        Ok(address)
+    }
+
+    /// A refusal outside the handshake proves nothing: one forged does not keep a player out
+    /// of a server that lets them in, and one the server means is still told within seconds.
+    #[test]
+    fn a_forged_refusal_is_outlasted_and_a_real_one_still_told_at_once() -> io::Result<()> {
+        use b3313_server::{Config, StopOnDrop, serve};
+        let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let config = Config {
+            password: "right".to_owned(),
+            ..Config::default()
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, config, &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let forging = link_with_a_forged_refusal(server)?;
+            let joined = Connection::join_within(forging, "right", 0, Duration::from_secs(5));
+            assert!(joined.is_ok(), "{:?}", joined.err());
+
+            let started = Instant::now();
+            let refused = Connection::join_within(server, "wrong", 0, Duration::from_secs(10));
+            let error = refused.err().ok_or_else(|| io::Error::other("joined"))?;
+            assert!(super::is_wrong_password(&error), "{error}");
+            assert!(started.elapsed() < Duration::from_millis(2500));
+            Ok(())
+        })
     }
 
     #[test]

@@ -170,11 +170,30 @@ impl<'a, M: ProcessMemory> N64Ram<'a, M> {
     /// Fails if the range is not whole words inside RAM, or cannot be written.
     pub fn write(&self, address: u32, data: &[u8]) -> io::Result<()> {
         let host = self.host_address(address, data.len())?;
-        let mut swapped = data.to_vec();
-        swap_words_in_place(&mut swapped);
-        self.memory.write(host, &swapped)
+        // Swapped on the stack: the session writes many times a frame, nearly all of them a
+        // word or a record of a few dozen bytes.
+        let mut small = [0; SMALL_WRITE];
+        let mut large = Vec::new();
+        let swapped = if let Some(swapped) = small.get_mut(..data.len()) {
+            swapped
+        } else {
+            large.resize(data.len(), 0);
+            large.as_mut_slice()
+        };
+        swapped.copy_from_slice(data);
+        swap_words_in_place(swapped);
+        self.memory.write(host, swapped)
+    }
+
+    /// The other process, whose memory this view reads and writes.
+    #[must_use]
+    pub const fn memory(&self) -> &'a M {
+        self.memory
     }
 }
+
+/// The most bytes a write swaps on the stack; longer ones take a buffer of their own.
+const SMALL_WRITE: usize = 512;
 
 /// Returns every RAM base whose code matches `rom`, searching `regions`.
 fn find_signature_bases<M: ProcessMemory>(
@@ -266,9 +285,19 @@ fn is_marked<M: ProcessMemory>(memory: &M, base: usize) -> bool {
         .is_ok_and(|mark| mark == crate::layout::MAILBOX_MAGIC)
 }
 
+/// What one look for a moved game read of the timer of each copy the game marked, for the next
+/// look to tell by whether it runs.
+#[derive(Debug, Default)]
+pub struct TimersSeen(Vec<(usize, u32)>);
+
 /// Looks for the game's RAM somewhere other than at `left`, where it no longer runs: the
 /// emulator may load the game again while it runs, and keep it elsewhere in its memory. The
 /// place where a copy the game marked runs, if there is one.
+///
+/// A copy runs if its timer moved on since the look before, as `seen` holds it: a look never
+/// waits for a timer to move, as it holds the session up, and an emulator that keeps a marked
+/// copy that never runs, as a save state, would have each look wait. So a copy is found at
+/// the second look that sees it.
 ///
 /// Only the memory the emulator has in use is searched, never all of it (`Search`): a game
 /// just started again is in use, and a whole search would leave the emulator holding memory
@@ -280,15 +309,26 @@ pub fn find_moved<M: ProcessMemory>(
     memory: &M,
     rom: &[u8],
     left: usize,
+    seen: &mut TimersSeen,
 ) -> io::Result<Option<usize>> {
     let bases = find_signature_bases(memory, rom, &memory.regions_in_use())?;
-    // Only copies the game marked are waited on to run: the emulator's copy of the ROM is
-    // always found, and the wait would hold the session up at every look.
-    let marked: Vec<usize> = bases
+    // Only copies the game marked can be its RAM: the emulator's copy of the ROM holds the
+    // code too, and never runs.
+    let timers: Vec<(usize, u32)> = bases
         .into_iter()
         .filter(|&base| base != left && is_marked(memory, base))
+        .filter_map(|base| {
+            let timer = N64Ram::new(memory, base).read_u32(GLOBAL_TIMER_ADDRESS);
+            timer.ok().map(|timer| (base, timer))
+        })
         .collect();
-    Ok(choose_live_base(memory, &marked, LIVE_CHECK_DELAY).ok())
+    let running = timers.iter().find(|&&(base, timer)| {
+        let before = seen.0.iter().find(|&&(was, _)| was == base);
+        before.is_some_and(|&(_, before)| before != timer)
+    });
+    let found = running.map(|&(base, _)| base);
+    seen.0 = timers;
+    Ok(found)
 }
 
 /// The game's RAM was found, in a place the game marked, but none of it runs: it is paused, or
@@ -349,6 +389,9 @@ pub mod testing {
         /// Where each write went, in the order they were made: the game reads the same
         /// memory at any moment, so the order of a record's writes is part of what is right.
         pub written: RefCell<Vec<usize>>,
+        /// Where each read began and how long it was, in the order they were made: as for the
+        /// writes, the order of a record's reads is part of what is right.
+        pub reads: RefCell<Vec<(usize, usize)>>,
         /// The parts of the region the process has in use, if it is not all of it.
         pub in_use: RefCell<Option<Vec<Region>>>,
         /// A part of the region the process has given back: no longer mapped, so neither
@@ -368,6 +411,7 @@ pub mod testing {
                 start,
                 bytes: RefCell::new(vec![0; size]),
                 written: RefCell::new(Vec::new()),
+                reads: RefCell::new(Vec::new()),
                 in_use: RefCell::new(None),
                 freed: Cell::new(None),
                 ticking: RefCell::new(Vec::new()),
@@ -417,6 +461,7 @@ pub mod testing {
                     .ok_or(io::ErrorKind::PermissionDenied)?;
                 buffer.copy_from_slice(source);
             }
+            self.reads.borrow_mut().push((offset, buffer.len()));
             self.tick(address, buffer.len());
             Ok(())
         }
@@ -505,7 +550,7 @@ pub mod testing {
 mod tests {
     use super::testing::FakeProcess;
     use super::{
-        CODE_SIGNATURE_ROM_RANGE, N64Ram, ProcessMemory, RAM_SIZE, Region, SCAN_CHUNK,
+        CODE_SIGNATURE_ROM_RANGE, N64Ram, ProcessMemory, RAM_SIZE, Region, SCAN_CHUNK, TimersSeen,
         choose_live_base, find_signature_bases, ram_offset, swap_words_in_place,
     };
     use std::io;
@@ -549,6 +594,25 @@ mod tests {
 
         assert_eq!(process.bytes.borrow().get(4..8), Some(&[4, 3, 2, 1][..]));
         assert_eq!(ram.read_u32(0x8000_0004).ok(), Some(0x0102_0304));
+    }
+
+    /// Short writes are swapped on the stack and long ones apart: both land whole.
+    #[test]
+    fn writes_of_any_length_land_whole_in_host_order() -> io::Result<()> {
+        let process = FakeProcess::new(0, 0x1000);
+        let ram = N64Ram::new(&process, 0);
+        for length in [4, super::SMALL_WRITE, super::SMALL_WRITE + 4, 0x800] {
+            let data: Vec<u8> = (0..length)
+                .map(|at| u8::try_from(at % 251).unwrap_or(0))
+                .collect();
+            ram.write(0x8000_0100, &data)?;
+            let mut back = vec![0; length];
+            ram.read(0x8000_0100, &mut back)?;
+            assert_eq!(back, data, "{length} bytes");
+            let stored = process.bytes.borrow().get(0x100..0x104).map(<[u8]>::to_vec);
+            assert_eq!(stored, Some(vec![3, 2, 1, 0]), "{length} bytes");
+        }
+        Ok(())
     }
 
     #[test]
@@ -683,14 +747,24 @@ mod tests {
         stop_game(&process, first)?;
         run_game(&process, 0x0010_0000, &rom)?;
         stop_game(&process, 0x0010_0000)?;
-        assert_eq!(super::find_moved(&process, &rom, first)?, None);
+        let mut seen = TimersSeen::default();
+        assert_eq!(super::find_moved(&process, &rom, first, &mut seen)?, None);
 
-        // The game started again, which marks itself as it boots.
+        // The game started again, which marks itself as it boots: running, as the next look
+        // sees by its timer, which has moved on since this one.
         run_game(&process, again, &rom)?;
         mark(again)?;
-        assert_eq!(super::find_moved(&process, &rom, first)?, Some(again));
+        assert_eq!(super::find_moved(&process, &rom, first, &mut seen)?, None);
+        assert_eq!(
+            super::find_moved(&process, &rom, first, &mut seen)?,
+            Some(again)
+        );
         // Where it runs is not where it moved to.
-        assert_eq!(super::find_moved(&process, &rom, again)?, None);
+        let mut from_again = TimersSeen::default();
+        for _ in 0..2 {
+            let found = super::find_moved(&process, &rom, again, &mut from_again)?;
+            assert_eq!(found, None);
+        }
 
         // Only memory in use is read: a game in memory the emulator only set aside is none
         // it runs.
@@ -698,7 +772,29 @@ mod tests {
             address: 0,
             size: again,
         }]);
-        assert_eq!(super::find_moved(&process, &rom, first)?, None);
+        assert_eq!(super::find_moved(&process, &rom, first, &mut seen)?, None);
+        Ok(())
+    }
+
+    /// A copy the game marked that stands still, as a save state the emulator keeps, is never
+    /// taken for the game, and no look waits on it.
+    #[test]
+    fn a_marked_copy_standing_still_is_not_found_and_no_look_waits_on_it() -> io::Result<()> {
+        use super::testing::{rom, run_game, stop_game};
+        let rom = rom();
+        let (first, kept) = (0, 0x0080_0000);
+        let process = FakeProcess::new(0, 2 * kept);
+        let mark = crate::layout::MAILBOX_MAGIC.to_be_bytes();
+        run_game(&process, kept, &rom)?;
+        N64Ram::new(&process, kept).write(crate::layout::MAILBOX_ADDR, &mark)?;
+        stop_game(&process, kept)?;
+
+        let mut seen = TimersSeen::default();
+        let started = std::time::Instant::now();
+        for _ in 0..3 {
+            assert_eq!(super::find_moved(&process, &rom, first, &mut seen)?, None);
+        }
+        assert!(started.elapsed() < super::LIVE_CHECK_DELAY);
         Ok(())
     }
 

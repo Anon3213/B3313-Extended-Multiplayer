@@ -5,7 +5,8 @@
 use crate::assist::{Assist, BotNotice};
 use crate::client::{
     Connection, JOIN_TIMEOUT, NamesTold, PingTold, Playing, Received, ShownPlayers, apply_snapshot,
-    clear_all, name_order, player_for, resolve_within, slot_for,
+    clear_all, is_no_network, is_session_full, is_unproven_refusal, name_order, player_for,
+    resolve_within, slot_for,
 };
 use crate::interpolation::Interpolator;
 use crate::keyboard::{Keyboard, SystemKeys};
@@ -17,7 +18,7 @@ use crate::people::People;
 use crate::pointer::SystemPointer;
 use crate::process::Process;
 use crate::progress::ProgressSync;
-use crate::ram::{N64Ram, ProcessMemory, Search, attach};
+use crate::ram::{N64Ram, ProcessMemory, Search, TimersSeen, attach};
 use crate::stars::StarWatch;
 use crate::text::{self, ChatSize};
 use crate::vitals::OwnVitals;
@@ -77,8 +78,11 @@ const FULL_SEARCH_EVERY: Duration = Duration::from_secs(20);
 const LOOK_ELSEWHERE_AFTER: Duration = Duration::from_secs(2);
 /// How often it is looked for meanwhile, as long as it is not running: each look reads all
 /// the memory the emulator has in use, which holds the session up for a moment, and the
-/// emulator's menu may be open for minutes.
+/// emulator's menu may be open for minutes. While the game is still where it was, marked and
+/// standing still, as behind that menu, each wait is twice the last, up to `LOOK_AGAIN_MOST`;
+/// and that is the wait for a game the player was told is the wrong ROM.
 const LOOK_AGAIN_EVERY: Duration = Duration::from_secs(5);
+const LOOK_AGAIN_MOST: Duration = Duration::from_secs(60);
 /// How long a game whose memory cannot be read is looked for, in an emulator that runs on,
 /// before the session ends as for a game closed: as long as a server is waited for, and long
 /// enough to load the game again from the emulator's menu.
@@ -148,7 +152,29 @@ pub struct Options {
     pub save: Option<u64>,
 }
 
+/// What the player is told of a host password the server could never be given.
+const HOST_PASSWORD_UNSENDABLE: &str = "The host password may hold only plain characters \
+    (letters, digits, punctuation and spaces), up to 64 of them";
+const _: () = assert!(b3313_protocol::MAX_HOST_PASSWORD_LENGTH == 64);
+
 impl Options {
+    /// Refuses options the session could not be played with, before anything is started.
+    ///
+    /// # Errors
+    /// Fails for a host password the server can never be told, which would make this player
+    /// the host of nothing: one of characters other than printable ASCII, or too long.
+    fn check(&self) -> io::Result<()> {
+        let password = &self.host_password;
+        let is_printable = password.bytes().all(|byte| (0x20..=0x7E).contains(&byte));
+        if password.len() > b3313_protocol::MAX_HOST_PASSWORD_LENGTH || !is_printable {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                HOST_PASSWORD_UNSENDABLE,
+            ));
+        }
+        Ok(())
+    }
+
     /// What the bridge joins with, its game being the version numbered `game`.
     const fn playing(&self, game: u8) -> Playing {
         Playing {
@@ -349,14 +375,15 @@ pub enum Input {
 /// player types for the chat, and the outfits they choose, come in on `input`.
 ///
 /// # Errors
-/// Fails before joining: the emulator cannot be opened, the game is not found in it in time,
-/// or the server cannot be joined, as with a wrong password.
+/// Fails before joining: the options cannot be played with, the emulator cannot be opened, the
+/// game is not found in it in time, or the server cannot be joined, as with a wrong password.
 pub fn run(
     options: &Options,
     stop: &AtomicBool,
     input: &Receiver<Input>,
     mut events: impl FnMut(Event),
 ) -> io::Result<End> {
+    options.check()?;
     let process = Process::open(options.pid)?;
     let Some(ram) = attach_when_running(&process, &options.rom, stop, &mut events)? else {
         return Ok(End::Left);
@@ -365,12 +392,11 @@ pub fn run(
     events(Event::Joining);
     // The version the session plays, which a game found again must be.
     let game = mailbox.game()?;
-    let Some(mut connection) = join_first(options, stop, game)? else {
+    let Some(mut connection) = join_first(options, stop, game, &mut events)? else {
         return Ok(End::Left);
     };
-    events(Event::Joined(connection.player()));
-    events(Event::Server(connection.server_key()));
     let mut session = Session::new(Instant::now());
+    session.game = game;
     let mut people = People::new(options);
     let (mut keyboard, mut pointer) = player_devices(options);
     let mut assist = assist_for(options, &mut events);
@@ -410,6 +436,7 @@ pub fn run(
                 Ok(removed)
             });
         let is_lost = match stepped {
+            Err(error) if is_other_game(&error) => break End::OtherGame,
             // The game's memory or the network failed. With the game still there to read, it
             // was the network, as when Wi-Fi drops: the way back is to join again. With the
             // game gone from where it was, `see_to_game` sees to it.
@@ -421,15 +448,14 @@ pub fn run(
             Ok(Some(reason)) => break End::Removed(reason),
             Ok(None) => !connection.is_server_alive(now),
         };
-        let looked = see_to_game(
+        if let Err(end) = see_to_game(
             &process,
             (&options.rom, game),
             &mut mailbox,
             (&mut session, &mut lookout),
             now,
             &mut events,
-        );
-        if let Err(end) = looked {
+        ) {
             break end;
         }
         if is_lost {
@@ -438,16 +464,15 @@ pub fn run(
                 session: &mut session,
                 people: &mut people,
             };
-            match rejoin(options, stop, &mailbox, &mut link, &mut events) {
-                Ok(()) => {
-                    // A key tapped meanwhile must not open the chat now.
-                    if let Some(keyboard) = &mut keyboard {
-                        keyboard.look_afresh();
-                    }
-                    continue;
-                }
-                Err(end) => break end,
+            let game_kept = (&mut mailbox, &mut lookout);
+            if let Err(end) = rejoin(options, stop, game_kept, &mut link, &mut events) {
+                break end;
             }
+            // A key tapped meanwhile must not open the chat now.
+            if let Some(keyboard) = &mut keyboard {
+                keyboard.look_afresh();
+            }
+            continue;
         }
         if let Some(report) = connection.report_if_due(now) {
             events(Event::Link(Box::new(report)));
@@ -469,9 +494,14 @@ pub fn run(
     Ok(end)
 }
 
-/// Joins the server as at first, with the game the version numbered `game`. None if asked to
-/// stop before it answered.
-fn join_first(options: &Options, stop: &AtomicBool, game: u8) -> io::Result<Option<Connection>> {
+/// Joins the server as at first, with the game the version numbered `game`, and says who the
+/// player is there and which server it is. None if asked to stop before it answered.
+fn join_first(
+    options: &Options,
+    stop: &AtomicBool,
+    game: u8,
+    events: &mut impl FnMut(Event),
+) -> io::Result<Option<Connection>> {
     let joined = Connection::join_unless(
         (options.server, options.server_key),
         &options.password,
@@ -480,15 +510,16 @@ fn join_first(options: &Options, stop: &AtomicBool, game: u8) -> io::Result<Opti
         &mut || !stop.load(Ordering::Relaxed),
     );
     match joined {
-        Ok(connection) => Ok(Some(connection)),
+        Ok(connection) => {
+            events(Event::Joined(connection.player()));
+            events(Event::Server(connection.server_key()));
+            Ok(Some(connection))
+        }
         Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-/// What the session reads of the player at the PC: the keyboard, for a player who types in the
-/// game or has a key for the minimap, and the mouse, for one who asked for the chat to show
-/// under it.
 /// The player's travels and bot, with the bot API open if they let one play, and a bot's
 /// pictures refused where the game's program keeps none to read.
 fn assist_for(options: &Options, events: &mut impl FnMut(Event)) -> Assist {
@@ -496,6 +527,9 @@ fn assist_for(options: &Options, events: &mut impl FnMut(Event)) -> Assist {
         .keeping_no_picture(crate::recomp::runs_as(options.pid))
 }
 
+/// What the session reads of the player at the PC: the keyboard, for a player who types in the
+/// game or has a key for the minimap, and the mouse, for one who asked for the chat to show
+/// under it.
 fn player_devices(options: &Options) -> (Option<Keyboard<SystemKeys>>, Option<SystemPointer>) {
     // On Linux, none without an X server to ask, as on a Wayland desktop without XWayland:
     // the panel's or the console's chat is all there is then.
@@ -569,15 +603,28 @@ impl Faults {
     }
 }
 
-/// Whether `error` says this PC has no network to reach the server over just now.
-fn is_no_network(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::NetworkUnreachable
-            | io::ErrorKind::HostUnreachable
-            | io::ErrorKind::NetworkDown
-            | io::ErrorKind::AddrNotAvailable
-    )
+/// Why a session's step stopped short: the game was started again where it was as another
+/// version of B3313 than the session plays, as from the emulator's menu, and nothing of the
+/// session is to be written into it.
+#[derive(Debug)]
+struct OtherGameStarted;
+
+impl std::fmt::Display for OtherGameStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the emulator started another version of B3313 than the session plays")
+    }
+}
+
+impl std::error::Error for OtherGameStarted {}
+
+fn other_game_started() -> io::Error {
+    io::Error::other(OtherGameStarted)
+}
+
+fn is_other_game(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<OtherGameStarted>)
 }
 
 /// A session's hold on its server, and what it keeps of it, for `rejoin` to make anew.
@@ -595,11 +642,14 @@ struct Link<'a> {
 /// nothing of the session: so the bridge introduces its player again, and offers the world
 /// the session had, which every game in it was made with.
 ///
+/// The game is the session's, where `mailbox` was last found, and `lookout` what is kept of it
+/// while it is looked for elsewhere: the emulator may load it again while the server is away.
+///
 /// Fails with how the session ended instead, if it did.
 fn rejoin<M: ProcessMemory>(
     options: &Options,
     stop: &AtomicBool,
-    mailbox: &Mailbox<M>,
+    (mailbox, lookout): (&mut Mailbox<'_, M>, &mut Lookout),
     link: &mut Link<'_>,
     events: &mut impl FnMut(Event),
 ) -> Result<(), End> {
@@ -609,30 +659,33 @@ fn rejoin<M: ProcessMemory>(
     // Only the server that was joined is joined again: what answers at its address now may
     // be another, and the session's world and progress would not be this one's.
     let server_key = link.connection.server_key();
+    // And as the version the session plays: a game started again as another ends it.
+    let game = link.session.game;
     let mut server = options.server;
     link.people.lose_link();
     let deadline = Instant::now() + REJOIN_FOR;
+    // The last refusal that may not last, to say why if the time runs out.
+    let mut refused = None;
+    let mut said_full = false;
     let joined = loop {
         if stop.load(Ordering::Relaxed) {
             return Err(End::Left);
         }
         let now = Instant::now();
-        play_alone(mailbox, link, me, time_left(deadline, now), now).map_err(End::GameClosed)?;
+        tend_alone(&options.rom, (mailbox, lookout), link, me, deadline, events)?;
         // To a server that is there again but still has this player down as here: so their
         // place is free, and their name and role kept for them, when they ask again. One that
         // started again ignores it.
         link.connection.leave_to_return();
-        // Read again each time: the player may have started another game meanwhile.
-        let game = mailbox.game().map_err(End::GameClosed)?;
         // The name may lead elsewhere by now, as when the server's router started again
         // with a new address. Following it unasked is safe because the key is checked. A
         // lookup that fails or takes too long leaves the address last known.
         if let Some(name) = &options.server_name {
             server = resolve_within(name, REJOIN_PAUSE).unwrap_or(server);
         }
-        // The game goes on alone while the server is waited for, and a game that can no
-        // longer be reached ends the session as it does between two tries.
-        let mut game_lost = None;
+        // The game goes on alone while the server is waited for, and is seen to as it is
+        // between two tries.
+        let mut ended = None;
         let attempt = Connection::join_unless(
             (server, Some(server_key)),
             &options.password,
@@ -642,38 +695,50 @@ fn rejoin<M: ProcessMemory>(
                 if stop.load(Ordering::Relaxed) {
                     return false;
                 }
-                let now = Instant::now();
-                match play_alone(mailbox, link, me, time_left(deadline, now), now) {
+                let game_kept = (&mut *mailbox, &mut *lookout);
+                match tend_alone(&options.rom, game_kept, link, me, deadline, events) {
                     Ok(()) => true,
-                    Err(error) => {
-                        game_lost = Some(error);
+                    Err(end) => {
+                        ended = Some(end);
                         false
                     }
                 }
             },
         );
-        if let Some(error) = game_lost {
-            return Err(End::GameClosed(error));
+        if let Some(end) = ended {
+            return Err(end);
         }
         match attempt {
             Ok(joined) => break joined,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(End::Left),
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                if Instant::now() >= deadline {
-                    return Err(End::ServerSilent);
-                }
-            }
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
             // No network to ask over, which may come back: said at once, where a silent
             // server is waited out, so the wait between two tries is made here.
             Err(error) if is_no_network(&error) => {
-                if Instant::now() >= deadline {
-                    return Err(End::ServerSilent);
-                }
                 thread::sleep(REJOIN_PAUSE.saturating_sub(now.elapsed()));
             }
-            // A password that is no longer right, a session now full, another version, or a
+            // Most often the player's own place, still taken until the server hears they have
+            // gone, which the next try tells it.
+            Err(error) if is_session_full(&error) => {
+                if !std::mem::replace(&mut said_full, true) {
+                    link.people
+                        .say_here("The session is full for now: trying to join again.");
+                }
+                refused = Some(error);
+                thread::sleep(REJOIN_PAUSE.saturating_sub(now.elapsed()));
+            }
+            // Said outside the handshake, by the server or by anyone who can send from its
+            // address: not believed until the time runs out.
+            Err(error) if is_unproven_refusal(&error) => {
+                refused = Some(error);
+                thread::sleep(REJOIN_PAUSE.saturating_sub(now.elapsed()));
+            }
+            // Another server at the address, one that now wants another save played, or a
             // session that now plays another game.
             Err(error) => return Err(End::Refused(error)),
+        }
+        if Instant::now() >= deadline {
+            return Err(refused.map_or(End::ServerSilent, End::Refused));
         }
     };
     let mut joined = joined;
@@ -697,9 +762,40 @@ fn time_left(deadline: Instant, now: Instant) -> u64 {
     left.div_ceil(COUNTDOWN_STEP) * COUNTDOWN_STEP
 }
 
+/// Keeps the game going alone while its server is joined again (`play_alone`), and sees to it
+/// as the session's own loop does when it is no longer where it was (`see_to_game`): the
+/// emulator may be loading it again, which may take longer than a try to join.
+fn tend_alone<M: ProcessMemory>(
+    rom: &[u8],
+    (mailbox, lookout): (&mut Mailbox<'_, M>, &mut Lookout),
+    link: &mut Link<'_>,
+    me: PlayerId,
+    deadline: Instant,
+    events: &mut impl FnMut(Event),
+) -> Result<(), End> {
+    let now = Instant::now();
+    match play_alone(mailbox, link, me, time_left(deadline, now), now) {
+        Err(error) if is_other_game(&error) => return Err(End::OtherGame),
+        // Memory that can no longer be read or written is seen to next, as an emulator that
+        // closed, or a game to look for elsewhere.
+        Ok(()) | Err(_) => {}
+    }
+    let memory = mailbox.ram().memory();
+    let game = link.session.game;
+    see_to_game(
+        memory,
+        (rom, game),
+        mailbox,
+        (link.session, lookout),
+        now,
+        events,
+    )
+}
+
 /// Keeps a game going with no server: nobody else in it, every object its own to run, the
-/// bridge's lease kept up, and the chat's rows shown, among them the one that says why and
-/// the one that says how many seconds are `left` to join again in.
+/// coins its Mario collects kept for the server, the bridge's lease kept up, and the chat's
+/// rows shown, among them the one that says why and the one that says how many seconds are
+/// `left` to join again in.
 fn play_alone<M: ProcessMemory>(
     mailbox: &Mailbox<M>,
     link: &mut Link<'_>,
@@ -707,12 +803,25 @@ fn play_alone<M: ProcessMemory>(
     left: u64,
     now: Instant,
 ) -> io::Result<()> {
-    if !mailbox.is_ready()? {
-        return Ok(());
+    let ready = mailbox.is_ready();
+    if !ready.as_ref().is_ok_and(|&ready| ready) {
+        // Started again, or gone from where it was: once it is back, the session's next step
+        // takes it for a game started again.
+        link.session.unready_since.get_or_insert(now);
+        return ready.map(|_| ());
     }
+    link.session.refuse_other_game(mailbox)?;
+    // Noted as the session's step notes them, so that a game that runs on is not looked for
+    // elsewhere (`Session::may_have_moved`).
+    link.session.is_game_stopped(mailbox, now)?;
     link.people.tell_time_left(mailbox, left, now)?;
     clear_all(mailbox, &mut link.session.shown)?;
     mailbox.run_every_object()?;
+    // The game's ring holds only its last few coins: those beyond would be lost by the time
+    // the server is back (`Connection::carry_coins_from`).
+    link.session
+        .objects
+        .collect_coins(mailbox, link.connection)?;
     mailbox.renew_lease()?;
     link.people.show(mailbox, me, now, false)
 }
@@ -801,12 +910,44 @@ struct Lookout {
     unreadable: Option<(Instant, io::Error)>,
     /// Whether the player was told it is being looked for.
     told: bool,
+    /// What the last look read of each copy elsewhere, for the next to tell which runs.
+    timers: TimersSeen,
+    /// The wait after the last look, while the game it looked for stood still where it was.
+    backed_off: Option<Duration>,
+}
+
+/// How a game looked for elsewhere was left where it was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// Its memory cannot be read: the emulator closed it, or is loading it again.
+    Unreadable,
+    /// Not marked as a game of this mailbox: started again, and soon marked again, or
+    /// another game in its place.
+    Unmarked,
+    /// Not marked, for so long that the player was told it is the wrong ROM.
+    WrongRom,
+    /// Marked, and not running: paused, or behind the emulator's menu.
+    StandingStill,
 }
 
 impl Lookout {
     /// Whether the game's memory could be read where it was found, when last tried.
     const fn can_read_game(&self) -> bool {
         self.unreadable.is_none()
+    }
+
+    /// How long to wait after a look made now for a game `left` as it is: see
+    /// `LOOK_AGAIN_EVERY`.
+    fn wait_after_look(&mut self, left: Left) -> Duration {
+        let wait = match left {
+            Left::StandingStill => {
+                (self.backed_off).map_or(LOOK_AGAIN_EVERY, |wait| (wait * 2).min(LOOK_AGAIN_MOST))
+            }
+            Left::WrongRom => LOOK_AGAIN_MOST,
+            Left::Unreadable | Left::Unmarked => LOOK_AGAIN_EVERY,
+        };
+        self.backed_off = (left == Left::StandingStill).then_some(wait);
+        wait
     }
 }
 
@@ -823,22 +964,36 @@ fn see_to_game<M: ProcessMemory>(
     now: Instant,
     events: &mut impl FnMut(Event),
 ) -> Result<(), End> {
-    if let Err(error) = mailbox.is_ready() {
-        if memory.has_exited() {
-            return Err(End::GameClosed(error));
+    // As the session's step read it this turn, if it did.
+    let left = match session
+        .readiness
+        .take()
+        .unwrap_or_else(|| mailbox.is_ready())
+    {
+        Err(error) => {
+            if memory.has_exited() {
+                return Err(End::GameClosed(error));
+            }
+            let (since, first) = lookout.unreadable.take().unwrap_or((now, error));
+            if now.saturating_duration_since(since) >= FIND_AGAIN_FOR {
+                return Err(End::GameClosed(first));
+            }
+            lookout.unreadable = Some((since, first));
+            if !lookout.told {
+                lookout.told = true;
+                events(Event::LookingForGame);
+            }
+            Left::Unreadable
         }
-        let (since, first) = lookout.unreadable.take().unwrap_or((now, error));
-        if now.saturating_duration_since(since) >= FIND_AGAIN_FOR {
-            return Err(End::GameClosed(first));
+        Ok(ready) => {
+            lookout.unreadable = None;
+            match (ready, session.said_wrong_rom) {
+                (true, _) => Left::StandingStill,
+                (false, false) => Left::Unmarked,
+                (false, true) => Left::WrongRom,
+            }
         }
-        lookout.unreadable = Some((since, first));
-        if !lookout.told {
-            lookout.told = true;
-            events(Event::LookingForGame);
-        }
-    } else {
-        lookout.unreadable = None;
-    }
+    };
     // Back where it was, as after a reset, or never gone.
     if lookout.can_read_game() && !session.may_have_moved(now) {
         if lookout.told {
@@ -850,9 +1005,10 @@ fn see_to_game<M: ProcessMemory>(
     if lookout.next.is_some_and(|next| now < next) {
         return Ok(());
     }
-    lookout.next = Some(now + LOOK_AGAIN_EVERY);
+    lookout.next = Some(now + lookout.wait_after_look(left));
     // The ROM was searched for once already, so it is long enough to be searched for again.
-    let found = crate::ram::find_moved(memory, rom, mailbox.ram().base());
+    let left_at = mailbox.ram().base();
+    let found = crate::ram::find_moved(memory, rom, left_at, &mut lookout.timers);
     let Some(base) = found.ok().flatten() else {
         return Ok(());
     };
@@ -898,6 +1054,12 @@ impl Play {
 
 /// What a session keeps from one step to the next.
 struct Session {
+    /// The version of B3313 the session plays, as `b3313_protocol::game` numbers them, or 0
+    /// if it is not known: a game started again as another is none of the session's.
+    game: u8,
+    /// Whether the game was ready to be written into, as this turn's step read it, for
+    /// `see_to_game` to take rather than read it again.
+    readiness: Option<io::Result<bool>>,
     shown: ShownPlayers,
     interpolator: Interpolator,
     has_session_world: bool,
@@ -949,6 +1111,8 @@ fn place_if_new(said: &mut Option<(i16, u8)>, state: &PlayerState) -> Option<(i1
 impl Session {
     fn new(now: Instant) -> Self {
         Self {
+            game: 0,
+            readiness: None,
             world: None,
             play: Play::Away,
             published: None,
@@ -975,7 +1139,7 @@ impl Session {
     }
 
     /// Draws the other players and their objects in the game as they are `now`, the order of
-    /// the names over them, and the player's round trip, renewing the bridge's lease.
+    /// the names over them, and the player's round trip.
     fn draw<M: ProcessMemory>(
         &mut self,
         mailbox: &Mailbox<M>,
@@ -983,7 +1147,6 @@ impl Session {
         now: Instant,
     ) -> io::Result<()> {
         let me = connection.player();
-        mailbox.renew_lease()?;
         let players = self.interpolator.sample(now);
         apply_snapshot(mailbox, me, &players, &mut self.shown)?;
         let order = name_order(me, self.here.as_ref(), &players);
@@ -1005,22 +1168,39 @@ impl Session {
     }
 
     /// Begins anew with a server joined again, which may know nothing of what went before:
-    /// all is as at first, but for who is drawn in the game, the world the session had,
-    /// whether the game is in play, whether the player was told it is the wrong game, and
-    /// what the player had before the session, which is what its progress is told apart from,
-    /// and which coins the game was told were collected before it came.
+    /// all is as at first, but for the version the session plays, who is drawn in the game,
+    /// the world the session had, whether the game is in play, since when it has not been
+    /// ready, so that one started again meanwhile is taken for that, whether the player was
+    /// told it is the wrong game, what the player had before the session, which is what its
+    /// progress is told apart from, which coins the game was told were collected before it
+    /// came, and the lives its Mario had, so that a death meanwhile is counted.
     fn start_again(&mut self, now: Instant) {
         let mut progress = std::mem::take(&mut self.progress);
         progress.start_again();
         *self = Self {
+            game: self.game,
             objects: self.objects.for_server_joined_again(),
             shown: std::mem::take(&mut self.shown),
             world: self.world.take(),
             play: self.play,
+            unready_since: self.unready_since,
             said_wrong_rom: self.said_wrong_rom,
             progress,
+            vitals: std::mem::take(&mut self.vitals),
             ..Self::new(now)
         };
+    }
+
+    /// Fails, as `is_other_game` tells, if the game, ready, is another version of B3313 than
+    /// the session plays.
+    ///
+    /// # Errors
+    /// Fails so, or if the game's memory cannot be read.
+    fn refuse_other_game<M: ProcessMemory>(&self, mailbox: &Mailbox<M>) -> io::Result<()> {
+        if self.game != 0 && mailbox.game()? != self.game {
+            return Err(other_game_started());
+        }
+        Ok(())
     }
 
     /// Whether the game has not run a frame for `STOPPED_AFTER`: it crashed, or its emulator
@@ -1154,17 +1334,21 @@ impl Session {
         // Memory that cannot be read is no game's to write into either: the emulator closed
         // the game, or loaded it again elsewhere. The session goes on as with a game not
         // ready, and `see_to_game` sees to it.
-        let readable = mailbox.is_ready();
+        let readable = self.readiness.insert(mailbox.is_ready());
         let ready = readable.as_ref().is_ok_and(|&ready| ready);
+        let can_read = readable.is_ok();
         if !ready {
             let since = *self.unready_since.get_or_insert(now);
             let is_long = now.saturating_duration_since(since) >= WRONG_ROM_AFTER;
-            if readable.is_ok() && !self.said_wrong_rom && is_long {
+            if can_read && !self.said_wrong_rom && is_long {
                 // Without this the player is in the session, sees nobody, and is told nothing.
                 self.said_wrong_rom = true;
                 events(Event::WrongRom(mailbox.mailbox_version()?));
             }
         } else if self.unready_since.take().is_some() {
+            // Started again as another version, as from the emulator's menu, with the same
+            // mailbox: nothing of this session is to be written into it.
+            self.refuse_other_game(mailbox)?;
             // Marked now and not at the last step: the game was reset and has started again.
             // Its rings count from nothing and nobody is shown in it, so what is kept of the
             // game that was would be wrong for this one.
@@ -1185,7 +1369,9 @@ impl Session {
             }
         }
         if self.sends.is_due(now) {
+            // Once a slot is far more often than the lease, of seconds of the game, needs.
             let published = if ready {
+                mailbox.renew_lease()?;
                 mailbox.read_local_published()?
             } else {
                 None
@@ -1384,8 +1570,9 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{CHAT_DRAFT, CHAT_ROWS, CHAT_SHOWN, options, text_at};
     use super::{
-        End, Event, FIND_AGAIN_FOR, HEADLINE_MOST, LOOK_AGAIN_EVERY, LOOK_ELSEWHERE_AFTER, Link,
-        Lookout, Options, STOPPED_AFTER, Session, leave_game, place_if_new, rejoin, see_to_game,
+        End, Event, FIND_AGAIN_FOR, HEADLINE_MOST, LOOK_AGAIN_EVERY, LOOK_AGAIN_MOST,
+        LOOK_ELSEWHERE_AFTER, Left, Link, Lookout, Options, STOPPED_AFTER, Session, leave_game,
+        place_if_new, rejoin, see_to_game,
     };
 
     /// A report of a problem gives where the session went: each place once, as the player
@@ -1506,7 +1693,7 @@ mod tests {
             let first = scope.spawn(move || serve(socket, Config::default(), stop, |_| {}));
             let process = game();
             make_ready(&process)?;
-            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
             let options = options(server);
             let mut people = People::new(&options);
             let mut connection = Connection::join(server, "", 0)?;
@@ -1529,7 +1716,8 @@ mod tests {
             let _stopping = StopOnDrop(stop);
 
             let never = AtomicBool::new(false);
-            let ended = rejoin(&options, &never, &mailbox, &mut link, &mut |_| {});
+            let game_kept = (&mut mailbox, &mut Lookout::default());
+            let ended = rejoin(&options, &never, game_kept, &mut link, &mut |_| {});
 
             let Err(End::Refused(error)) = ended else {
                 return Err(io::Error::other(format!("joined or ended as {ended:?}")));
@@ -1556,7 +1744,7 @@ mod tests {
             let _stopping = StopOnDrop(stop);
             let process = game();
             make_ready(&process)?;
-            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
             let options = Options {
                 name: "Luigi".to_owned(),
                 ..options(server)
@@ -1590,7 +1778,7 @@ mod tests {
             let rejoined = rejoin(
                 &options,
                 &never,
-                &mailbox,
+                (&mut mailbox, &mut Lookout::default()),
                 &mut link,
                 &mut |event| match event {
                     Event::Reconnecting(_) => said.push("reconnecting"),
@@ -1640,7 +1828,7 @@ mod tests {
             let _stopping = StopOnDrop(&stop);
             let process = game();
             make_ready(&process)?;
-            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
             let options = Options {
                 name: "Mario".to_owned(),
                 host_password: "my own".to_owned(),
@@ -1659,7 +1847,8 @@ mod tests {
             other.introduce(b3313_protocol::Name::new("Mario").as_ref(), None, "my own")?;
 
             let never = AtomicBool::new(false);
-            let rejoined = rejoin(&options, &never, &mailbox, &mut link, &mut |_| {});
+            let game_kept = (&mut mailbox, &mut Lookout::default());
+            let rejoined = rejoin(&options, &never, game_kept, &mut link, &mut |_| {});
             assert!(rejoined.is_ok(), "{rejoined:?}");
             let me = link.connection.player();
             let is_back = |people: &People| {
@@ -1681,7 +1870,7 @@ mod tests {
         let server = crate::client::testing::server_whose_cookie_period_turns(1)?;
         let process = game();
         make_ready(&process)?;
-        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
         let options = options(server);
         let mut people = People::new(&options);
         let mut connection = Connection::join_within(server, "", 0, Duration::from_secs(5))?;
@@ -1702,7 +1891,8 @@ mod tests {
                     leaving.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             });
-            let rejoined = rejoin(&options, leaving, &mailbox, &mut link, &mut |_| {});
+            let game_kept = (&mut mailbox, &mut Lookout::default());
+            let rejoined = rejoin(&options, leaving, game_kept, &mut link, &mut |_| {});
             let _ = joined.send(());
             rejoined
         });
@@ -1771,7 +1961,7 @@ mod tests {
             let slow = slow_link(server, Duration::from_millis(300))?;
             let process = game();
             make_ready(&process)?;
-            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
             let options = options(slow);
             let mut people = People::new(&options);
             let mut connection = Connection::join(server, "", 0)?;
@@ -1792,7 +1982,8 @@ mod tests {
                         leaving.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 });
-                let rejoined = rejoin(&options, leaving, &mailbox, &mut link, &mut |_| {});
+                let game_kept = (&mut mailbox, &mut Lookout::default());
+                let rejoined = rejoin(&options, leaving, game_kept, &mut link, &mut |_| {});
                 let _ = joined.send(());
                 rejoined
             });
@@ -1811,7 +2002,7 @@ mod tests {
             scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
             let process = game();
             make_ready(&process)?;
-            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
             let options = options(server);
             let mut people = People::new(&options);
             let mut connection = Connection::join(server, "", 0)?;
@@ -1829,7 +2020,8 @@ mod tests {
                 people: &mut people,
             };
 
-            let ended = rejoin(&options, &leaving, &mailbox, &mut link, &mut |_| {});
+            let game_kept = (&mut mailbox, &mut Lookout::default());
+            let ended = rejoin(&options, &leaving, game_kept, &mut link, &mut |_| {});
 
             assert!(matches!(ended, Err(End::Left)), "{ended:?}");
             Ok(())
@@ -1917,17 +2109,20 @@ mod tests {
             assert!(seen.is_ok(), "{seen:?}");
             assert_eq!(told, ["looking"]);
 
-            // It loads the game again, elsewhere in its memory.
+            // It loads the game again, elsewhere in its memory: found at the second look that
+            // sees it, which tells that it runs.
             start_game(&process, ELSEWHERE, &rom, 1)?;
-            let seen = see_to_game(
-                &process,
-                (&rom, 1),
-                &mut mailbox,
-                (&mut session, &mut lookout),
-                now + LOOK_AGAIN_EVERY,
-                &mut |event| told_of_the_game(&event, &mut told),
-            );
-            assert!(seen.is_ok(), "{seen:?}");
+            for looks in 1..=2 {
+                let seen = see_to_game(
+                    &process,
+                    (&rom, 1),
+                    &mut mailbox,
+                    (&mut session, &mut lookout),
+                    now + LOOK_AGAIN_EVERY * looks,
+                    &mut |event| told_of_the_game(&event, &mut told),
+                );
+                assert!(seen.is_ok(), "{seen:?}");
+            }
             assert_eq!(told, ["looking", "found"]);
             assert_eq!(mailbox.ram().base(), ELSEWHERE);
 
@@ -2000,14 +2195,20 @@ mod tests {
             assert!(look(&mut mailbox, &mut session, later).is_ok());
             assert_eq!(mailbox.ram().base(), 0);
 
-            // The game is running elsewhere: found at the next look, and not before, as each
-            // look reads all the memory the emulator has in use.
+            // The game is running elsewhere: seen at the next look, and not before, as each
+            // look reads all the memory the emulator has in use; and found to run at the look
+            // after, which, with the game standing still where it was, waits twice as long.
             start_game(&process, ELSEWHERE, &rom, 1)?;
             let too_soon = later + LOOK_AGAIN_EVERY / 2;
             assert!(look(&mut mailbox, &mut session, too_soon).is_ok());
             assert_eq!(mailbox.ram().base(), 0);
             let later = later + LOOK_AGAIN_EVERY;
             assert!(look(&mut mailbox, &mut session, later).is_ok());
+            assert_eq!(mailbox.ram().base(), 0);
+            let too_soon = later + LOOK_AGAIN_EVERY;
+            assert!(look(&mut mailbox, &mut session, too_soon).is_ok());
+            assert_eq!(mailbox.ram().base(), 0);
+            assert!(look(&mut mailbox, &mut session, later + LOOK_AGAIN_EVERY * 2).is_ok());
             assert_eq!(mailbox.ram().base(), ELSEWHERE);
             assert_eq!(told, ["found"]);
 
@@ -2058,17 +2259,20 @@ mod tests {
                 &mut |_| {},
                 false,
             )?;
-            // Looked for once it has been unmarked for longer than a reset leaves it so.
-            let seen = see_to_game(
-                &process,
-                (&rom, 1),
-                &mut mailbox,
-                (&mut session, &mut lookout),
-                start + LOOK_ELSEWHERE_AFTER,
-                &mut |_| {},
-            );
+            // Looked for once it has been unmarked for longer than a reset leaves it so, and
+            // found at the second look, which sees it has run since the first.
+            for looks in 0..2 {
+                let seen = see_to_game(
+                    &process,
+                    (&rom, 1),
+                    &mut mailbox,
+                    (&mut session, &mut lookout),
+                    start + LOOK_ELSEWHERE_AFTER + LOOK_AGAIN_EVERY * looks,
+                    &mut |_| {},
+                );
+                assert!(seen.is_ok(), "{seen:?}");
+            }
 
-            assert!(seen.is_ok(), "{seen:?}");
             assert_eq!(mailbox.ram().base(), ELSEWHERE);
             Ok(())
         })
@@ -2138,18 +2342,267 @@ mod tests {
         free_first_game(&process);
         start_game(&process, ELSEWHERE, &rom, 2)?;
         process.written.take();
-        let seen = see_to_game(
-            &process,
-            (&rom, 1),
-            &mut mailbox,
-            (&mut session, &mut lookout),
-            Instant::now(),
-            &mut |_| {},
-        );
+        let now = Instant::now();
+        let mut look = |now| {
+            see_to_game(
+                &process,
+                (&rom, 1),
+                &mut mailbox,
+                (&mut session, &mut lookout),
+                now,
+                &mut |_| {},
+            )
+        };
+        assert!(look(now).is_ok());
+        let seen = look(now + LOOK_AGAIN_EVERY);
 
         assert!(matches!(seen, Err(End::OtherGame)), "{seen:?}");
         // Nothing is written into a game the session does not play.
         assert_eq!(process.written.take(), Vec::<usize>::new());
+        Ok(())
+    }
+
+    /// A game left standing still where it was, as behind the emulator's menu for minutes, is
+    /// looked for elsewhere less and less often, as each look reads all the memory the emulator
+    /// has in use; one the player was told is the wrong ROM once a minute; any other at the
+    /// usual pace, as it may be loading again.
+    #[test]
+    fn a_game_standing_still_is_looked_for_less_and_less_often() {
+        let mut lookout = Lookout::default();
+        let waits: Vec<u64> = (0..6)
+            .map(|_| lookout.wait_after_look(Left::StandingStill).as_secs())
+            .collect();
+        assert_eq!(waits, [5, 10, 20, 40, 60, 60]);
+        assert_eq!(lookout.wait_after_look(Left::Unmarked), LOOK_AGAIN_EVERY);
+        assert_eq!(
+            lookout.wait_after_look(Left::StandingStill),
+            LOOK_AGAIN_EVERY
+        );
+        assert_eq!(lookout.wait_after_look(Left::Unreadable), LOOK_AGAIN_EVERY);
+        assert_eq!(lookout.wait_after_look(Left::WrongRom), LOOK_AGAIN_MOST);
+        assert_eq!(LOOK_AGAIN_MOST, Duration::from_mins(1));
+    }
+
+    /// A game reset in place as another version, as from the emulator's menu, is no game of
+    /// the session's: nothing of it is written there, and the session ends.
+    #[test]
+    fn a_game_started_again_in_place_as_another_version_is_given_nothing() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let rom = crate::ram::testing::rom();
+            let process = emulator_with_game(&rom, 1)?;
+            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let mut people = People::new(&options(server));
+            let mut connection = Connection::join(server, "", 0)?;
+            let mut session = Session::new(Instant::now());
+            session.game = 1;
+            session.world = Some(Box::new([7; WORLD_INPUTS_SIZE]));
+            let mut take_turn = |session: &mut Session| {
+                let now = Instant::now();
+                session.step(
+                    &mailbox,
+                    &mut connection,
+                    now,
+                    &mut people,
+                    &mut |_| {},
+                    false,
+                )
+            };
+            take_turn(&mut session)?;
+
+            // Reset, which unmarks the mailbox, and booted as version 2, which marks it again.
+            N64Ram::new(&process, 0).write(layout::MAILBOX_ADDR, &[0; 4])?;
+            take_turn(&mut session)?;
+            start_game(&process, 0, &rom, 2)?;
+            process.written.take();
+            let stepped = take_turn(&mut session);
+
+            assert!(
+                stepped.as_ref().is_err_and(super::is_other_game),
+                "{stepped:?}"
+            );
+            assert_eq!(process.written.take(), Vec::<usize>::new());
+            Ok(())
+        })
+    }
+
+    /// A game that cannot be read while the server is joined again may be one the emulator is
+    /// loading again: it is looked for, and the session goes on. One whose emulator closed ends
+    /// it as closed.
+    #[test]
+    fn a_game_unreadable_while_joining_again_is_looked_for_unless_its_emulator_closed()
+    -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let rom = crate::ram::testing::rom();
+            let process = emulator_with_game(&rom, 1)?;
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let options = Options {
+                rom: rom.clone(),
+                ..options(server)
+            };
+            let mut people = People::new(&options);
+            let mut connection = Connection::join(server, "", 0)?;
+            let mut session = Session::new(Instant::now());
+            session.game = 1;
+            let mut lookout = Lookout::default();
+            let mut link = Link {
+                connection: &mut connection,
+                session: &mut session,
+                people: &mut people,
+            };
+            let never = AtomicBool::new(false);
+            let mut told = Vec::new();
+
+            free_first_game(&process);
+            let rejoined = rejoin(
+                &options,
+                &never,
+                (&mut mailbox, &mut lookout),
+                &mut link,
+                &mut |event| told_of_the_game(&event, &mut told),
+            );
+            assert!(rejoined.is_ok(), "{rejoined:?}");
+            assert_eq!(told, ["looking"]);
+
+            process.exited.set(true);
+            let game_kept = (&mut mailbox, &mut lookout);
+            let ended = rejoin(&options, &never, game_kept, &mut link, &mut |_| {});
+            assert!(matches!(ended, Err(End::GameClosed(_))), "{ended:?}");
+            Ok(())
+        })
+    }
+
+    /// A session full as the bridge joins again, most often with its own place not yet freed,
+    /// is tried again, and the player told so once, until there is room.
+    #[test]
+    fn a_session_full_as_the_bridge_joins_again_is_waited_out() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        let config = Config {
+            max_players: 1,
+            ..Config::default()
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, config, &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let process = game();
+            make_ready(&process)?;
+            let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let options = options(server);
+            let mut people = People::new(&options);
+            let mut connection = Connection::join(server, "", 0)?;
+            let mut session = Session::new(Instant::now());
+            // Someone else takes the one place while this player is away, for two seconds.
+            connection.leave();
+            let mut other = Connection::join(server, "", 0)?;
+            scope.spawn(move || {
+                thread::sleep(Duration::from_secs(2));
+                other.leave();
+            });
+            let mut link = Link {
+                connection: &mut connection,
+                session: &mut session,
+                people: &mut people,
+            };
+
+            let never = AtomicBool::new(false);
+            let game_kept = (&mut mailbox, &mut Lookout::default());
+            let rejoined = rejoin(&options, &never, game_kept, &mut link, &mut |_| {});
+
+            assert!(rejoined.is_ok(), "{rejoined:?}");
+            let rows = raw(&process, CHAT_ROWS, 8 * text::ROW_BYTES)?;
+            let rows = String::from_utf8_lossy(&rows).into_owned();
+            assert_eq!(rows.matches("is full").count(), 1, "{rows}");
+            Ok(())
+        })
+    }
+
+    /// The coins the game's Mario collects while the server is away are kept for it as they
+    /// come, beyond the few the game's ring holds.
+    #[test]
+    fn coins_collected_while_the_server_is_away_are_all_kept() -> io::Result<()> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let server = socket.local_addr()?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+            let _stopping = StopOnDrop(&stop);
+            let process = game();
+            make_ready(&process)?;
+            let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+            let options = options(server);
+            let mut people = People::new(&options);
+            let mut connection = Connection::join(server, "", 0)?;
+            let me = connection.player();
+            let mut session = Session::new(Instant::now());
+            let mut link = Link {
+                connection: &mut connection,
+                session: &mut session,
+                people: &mut people,
+            };
+            let ram = N64Ram::new(&process, 0);
+            let ring = layout::MAILBOX_ADDR + layout::MAILBOX_COINS_OUT_OFFSET;
+            let collect = |from: u32, to: u32| -> io::Result<()> {
+                for count in from..to {
+                    let [n0, n1] = u16::try_from(count).unwrap_or(0).to_be_bytes();
+                    let entry = ring + 4 + count % layout::COIN_ENTRIES * 8;
+                    ram.write(entry, &[0, 9, 1, 1, n0, n1, 0, 0])?;
+                    ram.write(ring, &(count + 1).to_be_bytes())?;
+                }
+                Ok(())
+            };
+
+            super::play_alone(&mailbox, &mut link, me, 120, Instant::now())?;
+            collect(0, 10)?;
+            super::play_alone(&mailbox, &mut link, me, 120, Instant::now())?;
+            collect(10, 20)?;
+            super::play_alone(&mailbox, &mut link, me, 120, Instant::now())?;
+
+            assert_eq!(link.connection.coins_waiting(), 20);
+            Ok(())
+        })
+    }
+
+    /// Lives lost before the server went and after it came back are counted as one run of
+    /// deaths: the count goes on, as the server's games judge by it.
+    #[test]
+    fn deaths_are_counted_on_across_joining_again() {
+        let mut session = Session::new(Instant::now());
+        session.vitals.note(4, 0x880);
+        session.start_again(Instant::now());
+        assert_eq!(session.vitals.note(3, 0x480).deaths, 1);
+    }
+
+    /// A host password the server could never take is refused before the game is looked for,
+    /// in words the player can act on.
+    #[test]
+    fn a_host_password_that_cannot_be_sent_is_refused_before_joining() -> io::Result<()> {
+        let server = (Ipv4Addr::LOCALHOST, 9).into();
+        let (_input, inputs) = mpsc::channel();
+        let with = |host_password: String| Options {
+            host_password,
+            ..options(server)
+        };
+        for password in ["x".repeat(65), "tab\there".to_owned(), "é".to_owned()] {
+            let ran = super::run(&with(password), &AtomicBool::new(false), &inputs, |_| {});
+            let Err(error) = ran else {
+                return Err(io::Error::other(format!("ran as {ran:?}")));
+            };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), super::HOST_PASSWORD_UNSENDABLE);
+        }
+        assert!(with("x".repeat(64)).check().is_ok());
+        assert!(with(String::new()).check().is_ok(), "none at all");
         Ok(())
     }
 

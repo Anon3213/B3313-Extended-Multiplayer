@@ -387,8 +387,12 @@ impl ObjectSync {
         Ok(())
     }
 
-    /// Queues the coins the game's Mario collected since the last call.
-    fn collect_coins<M: ProcessMemory>(
+    /// Queues the coins the game's Mario collected since the last call: in each send slot, and
+    /// while the server is joined again, as the game's ring holds only its last few.
+    ///
+    /// # Errors
+    /// Fails if the game's memory cannot be read.
+    pub(crate) fn collect_coins<M: ProcessMemory>(
         &mut self,
         mailbox: &Mailbox<M>,
         connection: &mut Connection,
