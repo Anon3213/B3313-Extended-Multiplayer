@@ -220,6 +220,13 @@ impl Panel {
                 );
                 self.show_toast(ToastTone::Success, stopped);
             }
+            Downloaded::DoneBeforeStopping => {
+                let done = format!(
+                    "B3313 Recompiled {} was already downloaded; the game chosen stays as it was",
+                    RELEASE.version
+                );
+                self.show_toast(ToastTone::Success, done);
+            }
             Downloaded::Chosen(program) => {
                 self.preferences.recomp = Some(program);
                 self.save_preferences();
@@ -790,9 +797,11 @@ fn recomp_offer(
 #[cfg(windows)]
 #[derive(Debug, PartialEq, Eq)]
 enum Downloaded {
-    /// The player stopped it: nothing is chosen for it, even if it was done before it could
-    /// stop, as the player asked for no change.
+    /// The player stopped it: nothing is chosen for it, as the player asked for no change.
     Stopped,
+    /// The player asked it to stop once it could no longer, as while it was unpacked: it is
+    /// downloaded, and still not chosen.
+    DoneBeforeStopping,
     /// The program, to choose.
     Chosen(std::path::PathBuf),
     /// The program, left beside the one the player chose by hand while it downloaded.
@@ -808,6 +817,7 @@ impl Downloaded {
         chosen_since: bool,
     ) -> Self {
         match installed {
+            Ok(_) if cancelled => Self::DoneBeforeStopping,
             _ if cancelled => Self::Stopped,
             Ok(program) if chosen_since => Self::Beside(program),
             Ok(program) => Self::Chosen(program),
@@ -881,8 +891,8 @@ mod tests {
         assert_eq!(recomp_offer(Some(&own), Some(folder), None), None);
     }
 
-    /// A download the player stopped chooses nothing, done or not; one done chooses its program
-    /// unless the player chose another by hand meanwhile.
+    /// A download the player stopped chooses nothing, done or not, and says which it was; one
+    /// done chooses its program unless the player chose another by hand meanwhile.
     #[cfg(windows)]
     #[test]
     fn a_stopped_download_changes_nothing_and_a_finished_one_respects_a_choice_since() {
@@ -891,9 +901,10 @@ mod tests {
         let program = PathBuf::from("Game.exe");
         let stopped = || Err("The download was stopped.".to_owned());
         assert_eq!(Downloaded::of(stopped(), true, false), Downloaded::Stopped);
+        // Asked to stop while it was unpacked, which runs to its end.
         assert_eq!(
             Downloaded::of(Ok(program.clone()), true, false),
-            Downloaded::Stopped
+            Downloaded::DoneBeforeStopping
         );
         assert_eq!(
             Downloaded::of(Ok(program.clone()), false, false),
