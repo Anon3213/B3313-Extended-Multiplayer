@@ -96,9 +96,9 @@ holds none of the game and recompiles your own multiplayer ROM as it starts. On 
 very file, keeps it in the panel's folder and chooses it (**Cancel** stops it, changing
 nothing); **Choose…** picks one you built yourself. When a newer version of this program
 comes with a newer release of it, **Update to B3313 Recompiled …** there downloads that one and
-plays it in place of the one you had, with its saves and settings. Neither is offered for a
-version of B3313 the release does not play, and Join refuses that version with the release
-chosen. Join then starts it with your multiplayer ROM, which must be the one it was made
+plays it in place of the one you had, with its saves and settings. For a version of B3313 the
+release does not play, **Download** is turned off and its tip says why, no update is offered,
+and Join refuses that version with the release chosen. Join then starts it with your multiplayer ROM, which must be the one it was made
 from; **Use the emulator** goes back. Its players and the emulator's play together. A bot can't take its picture, and it
 can't join a server that keeps the save its players play.
 
