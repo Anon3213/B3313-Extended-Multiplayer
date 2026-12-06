@@ -67,9 +67,12 @@ struct MpPrivate {
     // The camera's field of view, in degrees, as of the last Mario drawn; Multiplayer/people.c
     // places names with it.
     f32 fov;
-    // The game's frame count when another player's punch last made the local Mario flinch;
-    // see take_hit.
+    // The game's frame count when another player's punch last opened a combo on the local
+    // Mario, and that player's remote slot, in punchedBy; see take_hit.
     u32 punchedAt;
+    // The game's frame count when take_hits last ran; see there.
+    u32 hitsTakenAt;
+    u8 punchedBy;
 };
 
 // In RAM the survey found zeroed, so this needs no initialization at boot.
@@ -312,23 +315,19 @@ static struct Animation *anim_cache_get(s32 animID) {
     return anim;
 }
 
-// Copies the fields the game uses. Every access is volatile, so none moves across the sequence reads.
+// The fields the game uses, from `active` to the end of `platformOffset`, are these halfwords.
+#define SLOT_FIELD_HALVES ((u32) & ((struct MpPlayerSlot *) 0)->health / sizeof(u16))
+
+// Copies the fields the game uses, a halfword at a time. Every access is volatile, so none moves
+// across the sequence reads.
 static void copy_slot_fields(volatile struct MpPlayerSlot *to, volatile struct MpPlayerSlot *from) {
-    to->active = from->active;
-    to->areaIndex = from->areaIndex;
-    to->levelNum = from->levelNum;
-    to->pos[0] = from->pos[0];
-    to->pos[1] = from->pos[1];
-    to->pos[2] = from->pos[2];
-    to->angle[0] = from->angle[0];
-    to->angle[1] = from->angle[1];
-    to->angle[2] = from->angle[2];
-    to->animID = from->animID;
-    to->animFrame = from->animFrame;
-    to->platform = from->platform;
-    to->platformOffset[0] = from->platformOffset[0];
-    to->platformOffset[1] = from->platformOffset[1];
-    to->platformOffset[2] = from->platformOffset[2];
+    volatile u16 *source = (volatile u16 *) from;
+    volatile u16 *destination = (volatile u16 *) to;
+    u32 i;
+
+    for (i = 0; i < SLOT_FIELD_HALVES; i++) {
+        destination[i] = source[i];
+    }
 }
 
 // How `platform` is turned, tilt and all, as the game turns its model and its floors
@@ -798,10 +797,12 @@ static void land_hits(void) {
 // take_damage_and_knock_back does for an enemy, unless he cannot be hurt right now. A kick or a
 // trip does all of that. A punch, which the first and second swings of the game's
 // punch-punch-kick are, takes no health and knocks him back a short way, still within the
-// next swing's reach; and for PUNCH_COMBO_FRAMES after it, swings land through the
-// invulnerability the game gives a knockback, so the combo's next punch and its kick land too.
-// So a whole combo costs the one wedge its kick takes, as a single punch did when each one
-// knocked him out of reach.
+// next swing's reach; and for PUNCH_COMBO_FRAMES after it, the same player's swings land
+// through the invulnerability the game gives a knockback, so the combo's next punch and its
+// kick land too. So a whole combo costs the one wedge its kick takes, as a single punch did
+// when each one knocked him out of reach. Only the punch that opened the combo starts that
+// time: one that landed through it does not, or a string of punches would never let him go,
+// and nobody else's swings land through it.
 static void take_hit(u32 slot, u32 kind) {
     struct MarioState *m = gMarioState;
     struct Object *attacker;
@@ -817,9 +818,15 @@ static void take_hit(u32 slot, u32 kind) {
     if (attacker == NULL || (m->action & ACT_FLAG_INTANGIBLE) || (m->flags & MARIO_VANISH_CAP)) {
         return;
     }
-    if ((m->invincTimer != 0 || (m->action & ACT_FLAG_INVULNERABLE))
-        && gGlobalTimer - sPrivate->punchedAt > PUNCH_COMBO_FRAMES) {
-        return;
+    if (m->invincTimer != 0 || (m->action & ACT_FLAG_INVULNERABLE)) {
+        if (attacker->oBehParams2ndByte != sPrivate->punchedBy
+            || gGlobalTimer - sPrivate->punchedAt > PUNCH_COMBO_FRAMES) {
+            return;
+        }
+    } else if (punched) {
+        // It opens a combo.
+        sPrivate->punchedAt = gGlobalTimer;
+        sPrivate->punchedBy = attacker->oBehParams2ndByte;
     }
     // The knockback reads the damage and the direction from the object that hit Mario.
     attacker->oDamageOrCoinValue = punched ? 0 : HIT_DAMAGE;
@@ -831,22 +838,28 @@ static void take_hit(u32 slot, u32 kind) {
     action = determine_knockback_action(m, attacker->oDamageOrCoinValue);
     if (punched) {
         m->forwardVel *= PUNCH_KNOCKBACK;
-        sPrivate->punchedAt = gGlobalTimer;
     }
     drop_and_set_mario_action(m, action, damage);
 }
 
-// Takes the hits the bridge added to `hitsIn` since the last frame.
+// Takes the hits the bridge added to `hitsIn` since the last frame. Only those of the frame
+// just gone: Mario's update, which this runs in, stops while the game is paused or a dialog
+// holds him, and the bridge goes on adding hits meanwhile, which would then all land in one
+// frame, the kicks of a whole string through the first punch's combo time. So when a frame
+// or more went by without it, what was added is let go, as is all of it when older entries
+// were overwritten, or the count went backwards. The frame count is the game's own, which goes
+// on through a pause; Mario's update may run up to three times in one of its frames, as B3313
+// catches up a slow frame (AI/frameskip_engine.c).
 static void take_hits(void) {
     volatile struct MpHitRing *in = &gMpMailbox->hitsIn;
     u32 count = in->count;
-    u32 behind = count - sPrivate->hitsInTaken;
     u32 index;
 
-    if (behind > MP_HIT_ENTRIES) {
-        // Older entries were overwritten; or the count went backwards, so start again from it.
-        sPrivate->hitsInTaken = behind < 0x80000000 ? count - MP_HIT_ENTRIES : count;
+    if (count - sPrivate->hitsInTaken > MP_HIT_ENTRIES
+        || gGlobalTimer - sPrivate->hitsTakenAt > 1) {
+        sPrivate->hitsInTaken = count;
     }
+    sPrivate->hitsTakenAt = gGlobalTimer;
     while (sPrivate->hitsInTaken != count) {
         index = sPrivate->hitsInTaken % MP_HIT_ENTRIES;
         sPrivate->hitsInTaken++;

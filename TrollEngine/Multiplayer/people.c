@@ -464,10 +464,14 @@ void mp_render_hud(void) {
 // controller is let go, and every object runs as it would alone.
 void mp_read_pads(OSContPad *pads) {
     volatile struct MpPadIn *held = &gMpMailbox->padIn;
+    u16 frames;
 
     osContGetReadData(pads);
-    if (held->frames != 0) {
-        held->frames--;
+    // Read once: a bridge that let go, writing 0, between a second read and the write back
+    // would have it count down from 65535, a hold of some eighteen minutes.
+    frames = held->frames;
+    if (frames != 0) {
+        held->frames = frames - 1;
         pads->button = held->buttons;
         pads->stick_x = held->stickX;
         pads->stick_y = held->stickY;

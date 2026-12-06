@@ -6,7 +6,8 @@
 // B3313 personalizes each level from its player's trackers, seed, stars and clock. Between
 // mp_world_begin and mp_world_end the session's values are swapped in, so every player
 // generates the same level. Multiplayer/hooks.asm points each of the game's calls to a
-// generation step at the function here that runs it that way.
+// generation step at the function here that runs it that way, which Multiplayer/segment.asm
+// defines (mp_world_step).
 
 // How much of the swap's own state, where it begins (MP_WORLD_STASH_ADDR), mp_setup empties
 // at boot: how deep in generation steps the game is, and whether the session's world is in.

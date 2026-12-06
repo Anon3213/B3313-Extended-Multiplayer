@@ -119,7 +119,7 @@ struct MpObjectIds {
     u8 areaIndex;
     u8 pad;
     u16 count; // Objects numbered when the area loaded.
-    u16 pad2;
+    u16 owedCount; // How many of owedCoins are in use.
     u32 objectsInTaken; // Entries of the mailbox's `objectsIn` ring taken so far.
     // Whether the area was loaded since the server's word on what is gone from it was last
     // acted on; see remove_gone_objects.
@@ -131,7 +131,7 @@ struct MpObjectIds {
     u8 lootSpawner[OBJECT_POOL_CAPACITY];
     // Names of coins collected in this area before this game came that it had no coin for
     // when it was told, each once for each such coin, and 0 for a place not in use: a ring of
-    // coins has none until a player comes near it. See take_owed_coins.
+    // coins has none until a player comes near it. See take_coins.
     u16 owedCoins[OWED_COINS];
 };
 
@@ -276,6 +276,7 @@ void mp_number_area_objects(void) {
     for (i = 0; i < OWED_COINS; i++) {
         sIds->owedCoins[i] = 0;
     }
+    sIds->owedCount = 0;
     // The area's coins are all back, the ones others collected among them: the bridge has the
     // game told again which those are.
     gMpMailbox->areaLoads++;
@@ -625,6 +626,21 @@ static void name_children(void) {
     }
 }
 
+// Copies `count` words. Each read is volatile, so none moves across the sequence reads.
+static void copy_words(void *to, volatile void *from, u32 count) {
+    volatile u32 *source = from;
+    u32 *destination = to;
+    u32 i;
+
+    for (i = 0; i < count; i++) {
+        destination[i] = source[i];
+    }
+}
+
+// The words of struct MpObjectsOwned that hold its place and its masks, and of a state.
+#define OWNED_WORDS ((u32) & ((struct MpObjectsOwned *) 0)->reserved / sizeof(u32))
+#define STATE_WORDS (sizeof(struct MpObjectState) / sizeof(u32))
+
 // Takes the bridge's last consistent word on ownership into `kept`, and says whether what is
 // kept is about the current area. A read the bridge was writing through leaves the word from
 // before: for that one frame every copy would otherwise run on its own toward this game's
@@ -633,7 +649,6 @@ static s32 read_owned(struct MpObjectsOwned *kept) {
     volatile struct MpObjectsOwned *owned = &gMpMailbox->objectsOwned;
     struct MpObjectsOwned read;
     u32 sequence = owned->sequence;
-    s32 i;
 
     if (gMpMailbox->bridgeLease == 0) {
         // No bridge: nothing kept from one is believed, even from one that was killed half
@@ -642,19 +657,9 @@ static s32 read_owned(struct MpObjectsOwned *kept) {
         return FALSE;
     }
     if (!(sequence & 1)) {
-        read.levelNum = owned->levelNum;
-        read.areaIndex = owned->areaIndex;
-        for (i = 0; i < MP_OBJECT_MASK_BYTES; i++) {
-            read.owned[i] = owned->owned[i];
-            read.gone[i] = owned->gone[i];
-        }
+        copy_words(&read, owned, OWNED_WORDS);
         if (owned->sequence == sequence) {
-            kept->levelNum = read.levelNum;
-            kept->areaIndex = read.areaIndex;
-            for (i = 0; i < MP_OBJECT_MASK_BYTES; i++) {
-                kept->owned[i] = read.owned[i];
-                kept->gone[i] = read.gone[i];
-            }
+            copy_words(kept, &read, OWNED_WORDS);
         }
     }
     return kept->levelNum == gCurrLevelNum && kept->areaIndex == gCurrAreaIndex;
@@ -715,16 +720,6 @@ static s32 is_anim_index(struct Object *obj, s32 index) {
 // Where the object's current animation is in its own list, or -1.
 static s8 anim_index_of(struct Object *obj) {
     return walk_anims(obj, obj->header.gfx.animInfo.curAnim, -1);
-}
-
-static void copy_state(struct MpObjectState *to, volatile struct MpObjectState *from) {
-    volatile u32 *source = (volatile u32 *) from;
-    u32 *destination = (u32 *) to;
-    u32 i;
-
-    for (i = 0; i < sizeof(struct MpObjectState) / sizeof(u32); i++) {
-        destination[i] = source[i];
-    }
 }
 
 // The object's record as a copy, if another game runs it and a state came lately, whether or
@@ -1000,7 +995,7 @@ static void take_spawner_state(volatile struct MpObjectState *state) {
         obj->oBehParams |= state->behParams;
         // Kept for mirrored_spawner, which says whether this copy is to run.
         copy = &sCopies->slots[slot_of(obj)];
-        copy_state(&copy->target, state);
+        copy_words(&copy->target, state, STATE_WORDS);
         copy->id = state->id;
         copy->framesSinceState = 0;
     }
@@ -1023,7 +1018,8 @@ static void take_object_states(void) {
     while (sIds->objectsInTaken != count) {
         // Taken out of the mailbox once, and only the copy looked at: the bridge may write
         // the entry again meanwhile, and what was checked must be what is used.
-        copy_state(state, &in->entries[sIds->objectsInTaken % MP_OBJECTS_IN_ENTRIES]);
+        copy_words(state, &in->entries[sIds->objectsInTaken % MP_OBJECTS_IN_ENTRIES],
+                   STATE_WORDS);
         sIds->objectsInTaken++;
         if (state->levelNum != gCurrLevelNum || state->areaIndex != gCurrAreaIndex
             || !is_others(state->id) || !is_valid_state(state)) {
@@ -1042,7 +1038,7 @@ static void take_object_states(void) {
         if (copy->claim != 0 || state->check != behavior_check(&gObjectPool[slot])) {
             continue;
         }
-        copy_state(&copy->target, state);
+        copy_words(&copy->target, state, STATE_WORDS);
         copy->id = state->id;
         copy->framesSinceState = 0;
     }
@@ -1241,7 +1237,9 @@ static void post_coin(u16 name, s32 value) {
 }
 
 // Reports each coin Mario collected this frame. His interaction marks it, and the coin's own
-// behavior removes it later in the frame.
+// behavior removes it later in the frame. B3313's green, orange, purple and white coins are worth
+// nothing or less: their value goes as its low byte, which the bridge sends on as a coin that only
+// goes from the other games, as what it did is its collector's alone.
 void mp_report_coins(void) {
     struct Object *obj;
     s32 slot;
@@ -1254,34 +1252,40 @@ void mp_report_coins(void) {
         }
         if (!(sCopies->slotFlags[slot] & SLOT_COIN_TOLD)) {
             sCopies->slotFlags[slot] |= SLOT_COIN_TOLD;
-            if (obj->oDamageOrCoinValue > 0 && obj->oDamageOrCoinValue <= MP_MAX_COIN_VALUE) {
+            if (obj->oDamageOrCoinValue <= MP_MAX_COIN_VALUE) {
                 post_coin(coin_name(obj), obj->oDamageOrCoinValue);
             }
         }
     }
 }
 
-// The coin named `name` in this area that nobody has collected here yet, if there is one.
-static struct Object *uncollected_coin(u16 name) {
+// Collects here, as another player collected it there, the first coin in the pool that nobody
+// has collected here yet and that has one of the `count` names at `names`, and empties that name
+// there: so its own behavior removes it with its sparkle, and a red coin still counts toward its
+// star. Says whether there was one. 0 is no name, and matches nothing.
+static s32 take_named_coin(u16 *names, s32 count) {
     struct Object *obj;
+    u16 name;
     s32 slot;
+    s32 i;
 
     for (slot = 0; slot < OBJECT_POOL_CAPACITY; slot++) {
         obj = &gObjectPool[slot];
-        if (is_coin(obj) && !(obj->oInteractStatus & INT_STATUS_INTERACTED)
-            && coin_name(obj) == name) {
-            return obj;
+        if (!is_coin(obj) || (obj->oInteractStatus & INT_STATUS_INTERACTED)
+            || (name = coin_name(obj)) == 0) {
+            continue;
+        }
+        for (i = 0; i < count; i++) {
+            if (names[i] == name) {
+                names[i] = 0;
+                // Taken here, not collected by this game's Mario, so it is not reported back.
+                sCopies->slotFlags[slot] |= SLOT_COIN_TOLD;
+                obj->oInteractStatus |= INT_STATUS_INTERACTED;
+                return TRUE;
+            }
         }
     }
-    return NULL;
-}
-
-// Collects `coin` here as another player collected it there, so its own behavior removes it
-// with its sparkle, and a red coin still counts toward its star.
-static void take_coin(struct Object *coin) {
-    // Taken here, not collected by this game's Mario, so it is not reported back.
-    sCopies->slotFlags[slot_of(coin)] |= SLOT_COIN_TOLD;
-    coin->oInteractStatus |= INT_STATUS_INTERACTED;
+    return FALSE;
 }
 
 // Counts the coins other players in this level collected, and collects the same coin here; and
@@ -1289,10 +1293,10 @@ static void take_coin(struct Object *coin) {
 static void take_coins(void) {
     volatile struct MpCoinRing *in = &gMpMailbox->coinsIn;
     volatile struct MpCoin *entry;
-    struct Object *coin;
     u32 count = in->count;
     u32 behind = count - sCopies->coinsInTaken;
     u32 value;
+    u16 name;
     s32 i;
 
     if (behind > MP_COIN_ENTRIES) {
@@ -1302,37 +1306,39 @@ static void take_coins(void) {
         entry = &in->entries[sCopies->coinsInTaken % MP_COIN_ENTRIES];
         sCopies->coinsInTaken++;
         value = entry->value;
-        if (entry->levelNum != gCurrLevelNum || value > MP_MAX_COIN_VALUE) {
+        if (entry->levelNum != gCurrLevelNum) {
             continue;
         }
-        // Worth nothing: one collected before this game came to the area, which only goes.
-        gMarioState->numCoins += value;
-        if (gMarioState->numCoins > MAX_COINS) {
-            gMarioState->numCoins = MAX_COINS;
+        // Worth nothing: one collected before this game came to the area, which only goes. Worth
+        // more than any coin: one whose effect was its collector's alone, which also only goes.
+        if (value <= MP_MAX_COIN_VALUE) {
+            gMarioState->numCoins += value;
+            if (gMarioState->numCoins > MAX_COINS) {
+                gMarioState->numCoins = MAX_COINS;
+            }
         }
-        if (entry->areaIndex != gCurrAreaIndex || entry->name == 0) {
+        name = entry->name;
+        if (entry->areaIndex != gCurrAreaIndex || name == 0) {
             continue;
         }
-        if ((coin = uncollected_coin(entry->name)) != NULL) {
-            take_coin(coin);
-        } else if (value == 0) {
+        if (!take_named_coin(&name, 1) && value == 0) {
             // One collected before this game came, of a ring or a line that has no coins
             // here yet: owed until it has. Only of those: a coin another player collects now
             // and that is not here was this game's Mario's too, and is gone.
             for (i = 0; i < OWED_COINS && sIds->owedCoins[i] != 0; i++) {
             }
             if (i < OWED_COINS) {
-                sIds->owedCoins[i] = entry->name;
+                sIds->owedCoins[i] = name;
+                sIds->owedCount++;
             }
         }
     }
     // The bridge holds back what would not fit the ring until these have been taken.
     gMpMailbox->coinsInTaken = sCopies->coinsInTaken;
-    for (i = 0; i < OWED_COINS; i++) {
-        if (sIds->owedCoins[i] != 0 && (coin = uncollected_coin(sIds->owedCoins[i])) != NULL) {
-            take_coin(coin);
-            sIds->owedCoins[i] = 0;
-        }
+    // One pass over the pool looks for all the names owed at once, naming each coin once: they
+    // can stay for a whole visit to the area.
+    while (sIds->owedCount != 0 && take_named_coin(sIds->owedCoins, OWED_COINS)) {
+        sIds->owedCount--;
     }
 }
 

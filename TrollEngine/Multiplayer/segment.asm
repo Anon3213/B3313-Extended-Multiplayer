@@ -71,12 +71,72 @@
     .word mp_update_rtc_second
     J       updateRTC + 8
     NOP
+
+    ; The game calls each generation step through these, where it called the step itself
+    ; (Multiplayer/hooks.asm), so that the step runs with the session's world in place of the
+    ; player's (mp_world_begin and mp_world_end, Multiplayer/world.c). Each puts its step in T9
+    ; and goes on to mp_world_step, which runs it with the arguments the game gave, two at most,
+    ; in A0 and A1; none of the steps returns anything the game reads. One shared body, as a C
+    ; function for each step took twice the room.
+    mp_world_step:
+    ADDIU   SP, SP, -0x20
+    SW      RA, 0x1C (SP)
+    SW      T9, 0x18 (SP)
+    SW      A1, 0x14 (SP)
+    JAL     mp_world_begin
+    SW      A0, 0x10 (SP)
+    LW      T9, 0x18 (SP)
+    LW      A0, 0x10 (SP)
+    JALR    T9
+    LW      A1, 0x14 (SP)
+    JAL     mp_world_end
+    NOP
+    LW      RA, 0x1C (SP)
+    JR      RA
+    ADDIU   SP, SP, 0x20
+
+    .macro mp_world_step_of, step
+        LUI     T9, hi(step)
+        J       mp_world_step
+        ADDIU   T9, T9, lo(step)
+    .endmacro
+    mp_intercept_bg_seg_load:
+    mp_world_step_of interceptBgSegLoad
+    mp_level_init_intercept:
+    mp_world_step_of level_init_intercept
+    mp_area_geo_load_intercept:
+    mp_world_step_of area_geo_load_intercept
+    mp_add_more_objects:
+    mp_world_step_of addMoreObjects
+    mp_load_stuff_in_level_pool:
+    mp_world_step_of load_stuff_in_level_pool
+    ; And once the area's objects are placed and personalized, they are numbered for object
+    ; sync (Multiplayer/objects.c), with the player's own world back.
+    mp_post_object_load_pass:
+    ADDIU   SP, SP, -0x18
+    SW      RA, 0x14 (SP)
+    LUI     T9, hi(postObjectLoadPass)
+    JAL     mp_world_step
+    ADDIU   T9, T9, lo(postObjectLoadPass)
+    JAL     mp_number_area_objects
+    NOP
+    LW      RA, 0x14 (SP)
+    JR      RA
+    ADDIU   SP, SP, 0x18
 .endarea
 
 ; The second segment: the font names and chat are drawn in (Multiplayer/font.txt, packed into
 ; font.bin by scripts/make_font.py), then the display lists text is drawn between
 ; (Multiplayer/font.c) and the one that shows the minimap (Multiplayer/map.c). The font is
 ; first, so that it sits at MP_FONT_ADDR.
+;
+; It is full: font.bin's 2176 bytes, then 192 for gMpTextBegin, 32 for gMpTextEnd and 224 for
+; gMpMapDraw, are 0xA40, the whole of it (as built on 2026-12-06). The first and the last of
+; those three are 184 and 216 bytes of display list, each rounded up to 16 with zeros, so all
+; there is to spare is one command more in either. Of the 15 zero bytes at the segment's end in
+; a built ROM, 7 are the minimap's last command. Anything more stops the build at this area,
+; and room for it is taken from the animation cache by moving MP_CODE2_END and MP_MAP_ADDR in
+; Multiplayer/mailbox.h.
 .headersize mpseg2_start - mpseg2_romstart
 .org mpseg2_start
 .area mpseg2_end - mpseg2_start, 0x00

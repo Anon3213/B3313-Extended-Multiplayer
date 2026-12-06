@@ -111,9 +111,6 @@ typedef char WorldStashResetCheck[sizeof(sStash->depth) + sizeof(sStash->active)
                                       : -1];
 
 extern u16 gRandomSeed16;
-extern void addMoreObjects(void);
-// A function only the engine's own file can name; each version's file says where it is.
-extern void interceptBgSegLoad(u8 **segStart, u8 **segEnd);
 
 // Copies every tracker between the game's variables and `saved`, MP_TRACKER_FLOATS floats.
 static void copy_trackers(f32 *saved, s32 toGame) {
@@ -135,21 +132,17 @@ static void copy_trackers(f32 *saved, s32 toGame) {
 #define read_trackers(out) copy_trackers(out, FALSE)
 #define write_trackers(in) copy_trackers(in, TRUE)
 
-// Copies every field. Each access is volatile, so none moves across the sequence reads or writes.
+// Copies every field, a word at a time, up to the end of the trackers, and with them the
+// padding after the clock, which publish_local_world sets to 0. Each access is volatile, so none
+// moves across the sequence reads or writes.
+#define WORLD_WORDS ((u32) & ((struct MpWorld *) 0)->reserved / sizeof(u32))
 static void copy_world(volatile struct MpWorld *to, volatile struct MpWorld *from) {
-    s32 i;
+    volatile u32 *source = (volatile u32 *) from;
+    volatile u32 *destination = (volatile u32 *) to;
+    u32 i;
 
-    to->valid = from->valid;
-    to->nightModeSetting = from->nightModeSetting;
-    to->personalizationRandSeed = from->personalizationRandSeed;
-    to->trackerFlags = from->trackerFlags;
-    to->totalStars = from->totalStars;
-    to->redStars = from->redStars;
-    to->rtcHour = from->rtcHour;
-    to->rtcMinute = from->rtcMinute;
-    to->rtcSecond = from->rtcSecond;
-    for (i = 0; i < MP_TRACKER_FLOATS; i++) {
-        to->trackers[i] = from->trackers[i];
+    for (i = 0; i < WORLD_WORDS; i++) {
+        destination[i] = source[i];
     }
 }
 
@@ -191,6 +184,7 @@ static void publish_local_world(void) {
     fresh.rtcHour = rtcHour;
     fresh.rtcMinute = rtcMinute;
     fresh.rtcSecond = rtcSecond;
+    fresh.pad[0] = fresh.pad[1] = fresh.pad[2] = 0;
     read_trackers(fresh.trackers);
 
     local->sequence = local->sequence | 1;
@@ -296,38 +290,4 @@ s32 mp_get_red_star_count(s32 fileIndex) {
 // troll_geo_layout calls this where it called save_file_get_total_star_count.
 s32 mp_geo_total_stars(s32 fileIndex, s32 minCourse, s32 maxCourse) {
     return mp_world_total_stars(save_file_get_total_star_count(fileIndex, minCourse, maxCourse));
-}
-
-// Each generation step, run with the session's world. The game calls these where it called
-// the steps themselves (Multiplayer/hooks.asm).
-#define MP_WORLD_CALL(call) \
-    do {                    \
-        mp_world_begin();   \
-        call;               \
-        mp_world_end();     \
-    } while (0)
-
-void mp_intercept_bg_seg_load(u8 **segStart, u8 **segEnd) {
-    MP_WORLD_CALL(interceptBgSegLoad(segStart, segEnd));
-}
-
-void mp_post_object_load_pass(void) {
-    MP_WORLD_CALL(postObjectLoadPass());
-    mp_number_area_objects();
-}
-
-void mp_level_init_intercept(void) {
-    MP_WORLD_CALL(level_init_intercept());
-}
-
-void mp_area_geo_load_intercept(u8 areaId, u32 *areaGeoLayout) {
-    MP_WORLD_CALL(area_geo_load_intercept(areaId, areaGeoLayout));
-}
-
-void mp_add_more_objects(void) {
-    MP_WORLD_CALL(addMoreObjects());
-}
-
-void mp_load_stuff_in_level_pool(void) {
-    MP_WORLD_CALL(load_stuff_in_level_pool());
 }

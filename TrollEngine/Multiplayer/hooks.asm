@@ -66,16 +66,37 @@ mp_call mp_site_bg_seg_load, interceptBgSegLoad, mp_intercept_bg_seg_load    ; i
 mp_call mp_site_geo_total_stars, save_file_get_total_star_count, mp_geo_total_stars ; troll_geo_layout
 
 ; get_red_star_count gives the session's count while a level generates: the whole function is
-; replaced by mp_get_red_star_count. The check is of its first instruction, which makes room on
-; the stack, and of its first call; the second instruction, which the jump's NOP covers, is not
-; checked.
+; replaced by mp_get_red_star_count, which counts as it does, from the same courses and masks.
+; So its whole body is checked first, word for word, as found in every version so far: one that
+; counts from other courses or masks stops the build, where only its first instruction and first
+; call were checked before.
+.macro mp_expect, word
+    .if MP_WORD_HERE != (word)
+        .error "get_red_star_count is not the function mp_get_red_star_count rewrites, at " + tohex(org()) + ": the version file does not fit the ROM"
+    .endif
+    .skip 4
+.endmacro
+MP_CALL_MASKED_COUNT equ (0x0C000000 | ((save_file_masked_get_course_star_count & 0x0FFFFFFF) >> 2))
 mp_at get_red_star_count
-.if MP_WORD_HERE != 0x27BDFFE0
-    .error "get_red_star_count does not begin as expected: the version file does not fit the ROM"
-.endif
+mp_expect 0x27BDFFE0 ; ADDIU SP, SP, -0x20
+mp_expect 0xAFBF0014 ; SW    RA, 0x14 (SP)
+mp_expect 0xAFA40020 ; SW    A0, 0x20 (SP)
+mp_expect 0x24050026 ; ADDIU A1, R0, 0x26      the course: (COURSE_MAX - 1) + 15 - 1
+mp_expect MP_CALL_MASKED_COUNT
+mp_expect 0x240600F8 ; ADDIU A2, R0, 0xF8      its mask
+mp_expect 0xAFA2001C ; SW    V0, 0x1C (SP)
+mp_expect 0x8FA40020 ; LW    A0, 0x20 (SP)
+mp_expect 0x24050027 ; ADDIU A1, R0, 0x27      the course: (COURSE_MAX - 1) + 15
+mp_expect MP_CALL_MASKED_COUNT
+mp_expect 0x240600FF ; ADDIU A2, R0, 0xFF      its mask
+mp_expect 0x8FBF0014 ; LW    RA, 0x14 (SP)
+mp_expect 0x8FAE001C ; LW    T6, 0x1C (SP)
+mp_expect 0x27BD0020 ; ADDIU SP, SP, 0x20
+mp_expect 0x03E00008 ; JR    RA
+mp_expect 0x004E1021 ; ADDU  V0, V0, T6         the two counts' sum
+mp_at get_red_star_count
 J       mp_get_red_star_count
 NOP
-mp_call get_red_star_count + 0x10, save_file_masked_get_course_star_count, save_file_masked_get_course_star_count
 
 ; updateRTC reads the session's clock while a session has one: it begins with a jump to
 ; mp_update_rtc_entry (Multiplayer/segment.asm), which either returns for it or runs the two
