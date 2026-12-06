@@ -100,14 +100,19 @@ fn game_rom(flags: &Flags, saved: &PlayerSettings) -> Result<PathBuf, String> {
     }
 }
 
-/// The emulator to join with: the one given, or the only one running, or none, for the
-/// session to start one.
-fn emulator(flags: &Flags) -> Result<Option<u32>, String> {
-    if flags.pid.is_some() {
+/// The emulator to join with: the one given, or the only one of those `running`, or none, for
+/// the session to start one. A player who chose the recompiled game (`recomp`) plays that,
+/// whatever `RetroArch` runs, as on the panel's Play page; only a `RetroArch` named with `--pid`
+/// is joined in its place.
+fn emulator(
+    flags: &Flags,
+    recomp: bool,
+    running: impl FnOnce() -> Vec<u32>,
+) -> Result<Option<u32>, String> {
+    if flags.pid.is_some() || recomp {
         return Ok(flags.pid);
     }
-    let running = find_processes(EMULATOR).unwrap_or_default();
-    match running.as_slice() {
+    match running().as_slice() {
         [] => Ok(None),
         [pid] => {
             println!("Joining with the RetroArch already running (process {pid}).");
@@ -172,15 +177,22 @@ pub fn player_request(
     let rom = game_rom(flags, saved)?;
     // The ROM is built again from these when it is older than this program, as the panel does.
     let sources = saved.sources.clone();
+    let recomp = flags
+        .recomp
+        .clone()
+        .or_else(|| {
+            std::env::var_os("B3313_RECOMP")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| saved.recomp.clone());
     Ok(Request {
         rom,
         sources,
-        pid: emulator(flags)?,
-        recomp: flags
-            .recomp
-            .clone()
-            .or_else(|| std::env::var_os("B3313_RECOMP").map(PathBuf::from))
-            .or_else(|| saved.recomp.clone()),
+        pid: emulator(flags, recomp.is_some(), || {
+            find_processes(EMULATOR).unwrap_or_default()
+        })?,
+        recomp,
         server,
         password: String::new(),
         host_password: String::new(),
@@ -548,9 +560,30 @@ fn console(host: &Host, typed: &str, reporter: &Reporter) {
 
 #[cfg(test)]
 mod tests {
-    use super::known_server;
+    use super::{emulator, known_server};
+    use crate::args::Flags;
     use b3313_bridge::player::LastServer;
     use b3313_protocol::secure::{SecureError, ServerKey, join_code};
+
+    #[test]
+    fn the_recompiled_game_is_played_whatever_retroarch_runs_unless_one_is_named() {
+        let unnamed = Flags::default();
+        // Without the recompiled game: the one RetroArch running, a new one with none, and
+        // with several, the player is asked which.
+        assert_eq!(emulator(&unnamed, false, || vec![7]), Ok(Some(7)));
+        assert_eq!(emulator(&unnamed, false, Vec::new), Ok(None));
+        assert!(emulator(&unnamed, false, || vec![7, 8]).is_err());
+        // With it, the session starts it, whatever runs.
+        assert_eq!(emulator(&unnamed, true, || vec![7]), Ok(None));
+        assert_eq!(emulator(&unnamed, true, || vec![7, 8]), Ok(None));
+        // A RetroArch named with --pid is joined, the recompiled game chosen or not.
+        let named = Flags {
+            pid: Some(8),
+            ..Flags::default()
+        };
+        assert_eq!(emulator(&named, true, || vec![7, 8]), Ok(Some(8)));
+        assert_eq!(emulator(&named, false, || vec![7, 8]), Ok(Some(8)));
+    }
 
     #[test]
     fn saved_passwords_go_only_to_the_server_they_were_saved_with() -> Result<(), SecureError> {

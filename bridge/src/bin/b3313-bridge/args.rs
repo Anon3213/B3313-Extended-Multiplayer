@@ -33,7 +33,7 @@ Usage:
 Options for play and host, each also an environment variable, and else the panel's setting:
   --rom <file>            the multiplayer game (B3313_ROM); else the panel's, or the one built
   --pid <number>          the emulator running it; else the only RetroArch running, or a new one
-  --recomp <program>      start the recompiled game in place of RetroArch (B3313_RECOMP)
+  --recomp <program>      start the recompiled game, not RetroArch, unless --pid (B3313_RECOMP)
   --invite <file>         an invite's text, with the server's address and password
   --name <name>           the name others see (B3313_NAME)
   --color <colors>        your outfit, as /color lists them (B3313_COLOR)

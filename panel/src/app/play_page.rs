@@ -695,10 +695,13 @@ impl Panel {
             Some("The game is still being built")
         } else if self.preferences.rom.is_none() {
             Some("Set up the game first: choose your Super Mario 64 ROM and a B3313 patch")
-        } else if self.play.emulators.is_empty() && self.play.launcher.is_none() {
-            Some(START_IT_YOURSELF.0)
-        } else if !self.play.emulators.is_empty() && self.play.emulator().is_none() {
-            Some("Choose which RetroArch to join with")
+        } else if let Some(blocker) = emulator_blocker(
+            self.preferences.recomp.is_some(),
+            &self.play.emulators,
+            self.play.emulator(),
+            self.play.launcher.is_some(),
+        ) {
+            Some(blocker)
         } else if self.play.address.read(cx).text().trim().is_empty() {
             Some("Paste an invite, or type the server's address")
         } else {
@@ -2173,6 +2176,27 @@ fn saved_server_tip(saved: &SavedServer, key_known: bool) -> String {
     }
 }
 
+/// Why Join cannot go ahead with what is to run the game, if it cannot: of the `RetroArch`
+/// `running`, the one `picked`, else Parallel Launcher's, found or not (`launcher`), to start
+/// one. A player who chose the recompiled game (`recomp`) plays that, started by the session
+/// whatever `RetroArch` runs, so none of these keep them from joining.
+fn emulator_blocker(
+    recomp: bool,
+    running: &[u32],
+    picked: Option<u32>,
+    launcher: bool,
+) -> Option<&'static str> {
+    if recomp {
+        None
+    } else if running.is_empty() && !launcher {
+        Some(START_IT_YOURSELF.0)
+    } else if !running.is_empty() && picked.is_none() {
+        Some("Choose which RetroArch to join with")
+    } else {
+        None
+    }
+}
+
 /// Why the chat cannot carry `typed`, trimmed, as it is, if it cannot: it takes plain letters,
 /// digits and signs only, which the game's font draws, and lines of `MAX_MESSAGE_LENGTH`
 /// characters at most. Sent anyway, the line would arrive cut, or not at all.
@@ -2271,7 +2295,7 @@ impl Page {
 
 #[cfg(test)]
 mod tests {
-    use super::{FieldsChange, Filled, chat_refusal, playing_headline};
+    use super::{FieldsChange, Filled, chat_refusal, emulator_blocker, playing_headline};
     use b3313_bridge::session::HEADLINE_MOST;
     use b3313_protocol::MAX_MESSAGE_LENGTH;
 
@@ -2291,6 +2315,21 @@ mod tests {
             let why = chat_refusal(not_plain);
             assert!(why.is_some() && why != long, "{not_plain}: {why:?}");
         }
+    }
+
+    #[test]
+    fn join_needs_a_retroarch_or_parallel_launcher_unless_the_recompiled_game_is_chosen() {
+        // The emulator: the one RetroArch running, the one picked of several, or Parallel
+        // Launcher's to start with none running.
+        assert_eq!(emulator_blocker(false, &[7], Some(7), false), None);
+        assert_eq!(emulator_blocker(false, &[7, 8], Some(8), false), None);
+        assert_eq!(emulator_blocker(false, &[], None, true), None);
+        assert!(emulator_blocker(false, &[], None, false).is_some());
+        assert!(emulator_blocker(false, &[7, 8], None, true).is_some());
+        // The recompiled game is started by the session, with or without RetroArch running
+        // and Parallel Launcher installed.
+        assert_eq!(emulator_blocker(true, &[], None, false), None);
+        assert_eq!(emulator_blocker(true, &[7, 8], None, false), None);
     }
 
     #[test]

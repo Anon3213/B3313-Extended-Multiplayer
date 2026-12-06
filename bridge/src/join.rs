@@ -61,11 +61,12 @@ mod headline {
     pub const LEFT: &str = "Left";
     pub const SAVE_NOT_COPIED: &str = "Save not copied";
     pub const EMULATOR_NOT_STARTED: &str = "Emulator not started";
+    pub const RECOMP_NOT_STARTED: &str = "Recomp not started";
     pub const CLOSE_THE_GAME: &str = "Close the game first";
     pub const NOT_WITH_THE_RECOMP: &str = "Not with the recomp";
 
     #[cfg(test)]
-    pub const ALL: [&str; 12] = [
+    pub const ALL: [&str; 13] = [
         CLOSE_THE_GAME,
         NOT_WITH_THE_RECOMP,
         PANEL_FAULT,
@@ -78,6 +79,7 @@ mod headline {
         LEFT,
         SAVE_NOT_COPIED,
         EMULATOR_NOT_STARTED,
+        RECOMP_NOT_STARTED,
     ];
 }
 
@@ -610,9 +612,12 @@ impl Request {
         if stop.load(Ordering::SeqCst) {
             return Err(left());
         }
-        let (pid, started) = self
-            .emulator(server_save)
-            .map_err(failed(headline::EMULATOR_NOT_STARTED))?;
+        let not_started = if self.chosen_recomp().is_some() {
+            headline::RECOMP_NOT_STARTED
+        } else {
+            headline::EMULATOR_NOT_STARTED
+        };
+        let (pid, started) = self.emulator(server_save).map_err(failed(not_started))?;
         // Closed when the session is over, if it holds a server's save.
         let close = (started && server_save).then_some(pid);
         if started {
