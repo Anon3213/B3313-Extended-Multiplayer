@@ -478,6 +478,7 @@ impl Panel {
             None => {}
         }
         self.mask_fields(cx);
+        self.refresh_recomp_refusal();
         self.find_crash_reports(false);
         self.share_state();
         window.focus(&self.focus);
@@ -704,8 +705,11 @@ impl Panel {
         // What the Play page lists as changed in the emulator is what a join would change,
         // which a preference set on another page meanwhile, as the chat's key, alters.
         // The Overview's Game panel shows the same list.
+        // Whether the recompiled game plays the player's game is read from their files, which
+        // may have changed since.
         if matches!(page, Page::Play | Page::Overview) {
             self.refresh_emulator_changes();
+            self.refresh_recomp_refusal();
         }
         self.share_state();
         cx.notify();

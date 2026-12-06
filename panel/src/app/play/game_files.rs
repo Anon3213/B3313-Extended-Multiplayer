@@ -78,6 +78,7 @@ impl Panel {
                         GameFile::Recomp => this.preferences.recomp = Some(path),
                     }
                     this.save_preferences();
+                    this.refresh_recomp_refusal();
                     if matches!(file, GameFile::Sm64Rom | GameFile::B3313Patch) {
                         this.build_game(cx);
                     }
@@ -126,6 +127,7 @@ impl Panel {
                     Ok(built) => {
                         this.preferences.rom = Some(built.rom);
                         this.save_preferences();
+                        this.refresh_recomp_refusal();
                         // Which version it is decides who the player can share a session with.
                         let ready = format!("The game is ready: B3313 {}", built.game.name);
                         this.show_toast(ToastTone::Success, ready);
@@ -221,6 +223,7 @@ impl Panel {
             Downloaded::Chosen(program) => {
                 self.preferences.recomp = Some(program);
                 self.save_preferences();
+                self.refresh_recomp_refusal();
                 let ready = format!("B3313 Recompiled {} is ready", RELEASE.version);
                 self.show_toast(ToastTone::Success, ready);
             }
@@ -362,12 +365,17 @@ impl Panel {
         })
     }
 
-    /// Why the recompiled game chosen cannot play the player's game, if it is the release this
-    /// panel downloads and does not play that version, in the bridge's words: said beside the
-    /// choice, and by Join, which starts nothing for it.
-    pub(super) fn recomp_refusal(&self) -> Option<String> {
-        let program = self.preferences.recomp.as_deref()?;
-        crate::join::recomp_cannot_play(program, self.preferences.rom.as_deref()?)
+    /// Works out again why the recompiled game chosen cannot play the player's game, if it is
+    /// the release this panel downloads and does not play that version, in the bridge's words:
+    /// said beside the choice, and by Join, which starts nothing for it. Done when either is
+    /// chosen and when a page that says it comes into view, as it reads their files, and not
+    /// each time it is drawn.
+    pub(in crate::app) fn refresh_recomp_refusal(&mut self) {
+        let (recomp, rom) = (&self.preferences.recomp, &self.preferences.rom);
+        self.play.recomp_refusal = recomp
+            .as_deref()
+            .zip(rom.as_deref())
+            .and_then(|(program, rom)| crate::join::recomp_cannot_play(program, rom));
     }
 
     /// The name other players see, which the next Join uses.
@@ -492,6 +500,7 @@ impl Panel {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.preferences.recomp = None;
                     this.save_preferences();
+                    this.refresh_recomp_refusal();
                     cx.notify();
                 }))
         });
@@ -505,7 +514,7 @@ impl Panel {
         };
         // A recompiled game that cannot play the player's game says so where it is named.
         let refusal = (file == GameFile::Recomp)
-            .then(|| self.recomp_refusal())
+            .then(|| self.play.recomp_refusal.clone())
             .flatten();
         let tip = match (refusal, path) {
             (Some(refusal), _) => refusal,
@@ -713,8 +722,8 @@ impl Panel {
             .child(self.game_file_row(theme, GameFile::Recomp, cx))
             .when(self.preferences.recomp.is_some(), |fields| {
                 // Join refuses it with the same words, starting nothing.
-                fields.child(match self.recomp_refusal() {
-                    Some(refusal) => hint(theme, &refusal).text_color(theme.danger),
+                fields.child(match &self.play.recomp_refusal {
+                    Some(refusal) => hint(theme, refusal).text_color(theme.danger),
                     None => hint(theme, RECOMP_MEANING),
                 })
             })

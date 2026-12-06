@@ -187,6 +187,9 @@ pub(super) struct Play {
     /// The recompiled game's download, while it is under way.
     #[cfg(windows)]
     downloading: Option<RecompDownload>,
+    /// Why the recompiled game chosen cannot play the player's game, if it cannot: worked out
+    /// as either is chosen, as it reads their files, and read wherever it is drawn.
+    recomp_refusal: Option<String>,
     bridge: Option<Bridge>,
     /// Games beside the player's for bots to play in the same session (the Bots page).
     pub(super) bots: BotGames,
@@ -291,6 +294,7 @@ impl Play {
             building: false,
             #[cfg(windows)]
             downloading: None,
+            recomp_refusal: None,
             bridge: None,
             bots: BotGames::default(),
             state: PlayState::Idle,
@@ -693,10 +697,10 @@ impl Panel {
             "The game is still being built"
         } else if self.preferences.rom.is_none() {
             "Set up the game first: choose your Super Mario 64 ROM and a B3313 patch"
-        } else if let Some(refusal) = self.recomp_refusal() {
+        } else if let Some(refusal) = &self.play.recomp_refusal {
             // Said before anything starts, as the session would refuse it after the server
             // was looked up.
-            return Some(refusal);
+            return Some(refusal.clone());
         } else if let Some(blocker) = emulator_blocker(
             self.preferences.recomp.is_some(),
             &self.play.emulators,
