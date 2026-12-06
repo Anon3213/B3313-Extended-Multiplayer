@@ -412,7 +412,8 @@ a level always hunts.
   the host says, as `0 lives` or `3 lives`.
 - **Stars.** The runners win once they have collected, between them, as many stars as the host
   asked for (3 unless said, as `5 stars`): any star, had before or not, each counted once. As
-  in a race, a star counts only if the server has the runner's Mario beside it.
+  in a race, a star counts only if the server has the runner's Mario beside it. Of stars the
+  server had not seen when the hunt began, such as one a box gives, one counts in each area.
 - **The end.** The hunters win when every runner is caught, or when time is up (20 minutes
   unless said, 5 to 60, as `30m`). The chat says who collected which stars and who was caught
   by whom.
@@ -424,8 +425,8 @@ come. A player who joins hunts.
 
 Nothing is hidden in a hunt. A program changed not to hold its hunter still gains those
 seconds; one changed to claim stars still needs its Mario where the server knows each star is,
-though a star the server never saw, such as one a box gives, it could claim from anywhere its
-Mario stands: of those, one counts in each area.
+though a star the server had not seen when the hunt began, such as one a box gives, it could
+claim from anywhere its Mario stands: of those, one counts in each area.
 
 ### Where am I?
 

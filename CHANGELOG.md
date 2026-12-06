@@ -36,7 +36,7 @@ other of new games, so each must be this version or newer.
   (a death within ten seconds of a hit is that hit's, and costs no second one), and a runner
   with none left is caught and hunts. The runners win with the stars asked for (3 unless
   said), the hunters when every runner is caught or time is up (20 minutes unless said); of
-  stars the server never saw before they were collected, one counts in each area. `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each
+  stars the server had not seen when the hunt began, one counts in each area. `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each
   setting. Warps are off, but a hunter may `/goto` a runner, held still five seconds after.
 - **"Where am I?"** The host types `/whereami` (the console's `whereami`) while standing in a
   place some player's warp has reached: each round takes everyone to a place some player's warp has reached, for 15 seconds'
@@ -177,14 +177,19 @@ other of new games, so each must be this version or newer.
   tried again every few seconds, and the log says when it fails, once a minute while it
   lasts, and when it is saved again. Before, a server that keeps the save its players play
   stopped asking for it, so players coming back were refused. The stars kept beside it are
-  saved the same way.
+  saved the same way. The last try, as the server stops or the save's session ends, always
+  says when it fails, as what it did not write is lost.
+- **A `reset` whose save cannot be emptied changes nothing**: the session plays on, and the
+  log says why, for `reset` to be tried again. Before, the session ended and the next read the
+  old save back, under its old number for a server that keeps the save its players play.
 - **A ban of an IPv6 address keeps out its network of 64 bits**, from any address of which one
   machine can join; `bans` shows the network, and `unban` with any address of it lifts the
   ban. The ban file is written as before. Shared progress and coins are limited for that
   network as one player too.
 - **A host's or moderator's `/ban` no longer reaches other versions' sessions:** it is refused,
-  and they are told, when a player of another version plays from that address. `/kick` works
-  as before, and the server owner can still ban the address.
+  and they are told, when a player of another version plays from that address, or lost their
+  connection from it and may still come back. `/kick` works as before, and the server owner
+  can still ban the address.
 - **Wrong passwords lock an address out less readily.** Five wrong passwords close together
   still keep that address out for a minute, but typos a minute apart, or before someone there
   joins with the right one, no longer count toward it, and a player kept out is told the

@@ -212,8 +212,10 @@ pub enum Event {
 /// What became of a file a session keeps: its save, or its record of stars.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
-    /// It could not be read or emptied, for the reason given, and is left as it is: what it
-    /// was to keep is kept only until the server stops.
+    /// It could not be read, for the reason given, and is left as it is: what it was to keep
+    /// is kept only until the server stops. Or it could not be written a last time, as its
+    /// session ended or the server stopped, and what it was to keep since it was last written
+    /// is lost.
     NotOpened(String),
     /// It could not be written, for the reason given, as while another program holds it. It
     /// is tried again at every save; said again at most once a minute while it fails.
@@ -319,22 +321,7 @@ impl fmt::Display for Event {
             }
             Self::CommandFailed(message) => write!(f, "{message}"),
             Self::Movement(player, report) => write!(f, "Player {} {report}", player.get()),
-            Self::Flagged(player, Verdict::Unusual { speed }) => write!(
-                f,
-                "FLAG: player {} moved at {speed:.0} units/s; `ban {}` removes them",
-                player.get(),
-                player.get()
-            ),
-            Self::Flagged(player, Verdict::Refused { distance }) => write!(
-                f,
-                "FLAG: player {} jumped {distance:.0} units, over their allowance, and was held \
-                 back",
-                player.get()
-            ),
-            // The session flags only unusual movement; this is here for completeness.
-            Self::Flagged(player, Verdict::Normal) => {
-                write!(f, "Player {} moved normally", player.get())
-            }
+            Self::Flagged(player, verdict) => fmt_flag(*player, *verdict, f),
             Self::ProgressAdded(player, count) => write!(
                 f,
                 "Player {} got {count} new progress (stars, keys, switches or doors); everyone \
@@ -566,6 +553,33 @@ pub fn span(time: Duration) -> String {
     }
 }
 
+/// Writes the line for `player`'s movement flagged as `verdict`.
+fn fmt_flag(player: PlayerId, verdict: Verdict, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let player = player.get();
+    match verdict {
+        Verdict::Unusual { speed } => write!(
+            f,
+            "FLAG: player {player} moved at {speed:.0} units/s; `ban {player}` removes them"
+        ),
+        Verdict::Refused { distance } if distance.is_finite() => write!(
+            f,
+            "FLAG: player {player} jumped {distance:.0} units, over their allowance, and was \
+             held back"
+        ),
+        Verdict::Refused { .. } => write!(
+            f,
+            "FLAG: player {player} was said to be where no game could be, and was held back"
+        ),
+        Verdict::TooManyPlaces => write!(
+            f,
+            "FLAG: player {player} came to more new places in a few seconds than anyone passes \
+             through, over their allowance of jumps, and was held back"
+        ),
+        // The session flags only unusual movement; this is here for completeness.
+        Verdict::Normal => write!(f, "Player {player} moved normally"),
+    }
+}
+
 /// A banned address as `bans` lists it: an IPv6 one with the network of 64 bits its ban keeps
 /// out (`holder_of`), so the server's owner knows that `unban` of any address in it lifts it.
 fn banned_address(ip: &IpAddr) -> String {
@@ -714,6 +728,27 @@ mod tests {
         let twelve_at = lines.get(2).and_then(|line| column(line, "Player 12"));
         assert_eq!(twelve_at, name_at);
         assert!(text.contains("host") && text.contains("1m 30s"));
+    }
+
+    /// A refused state no distance measures is flagged with no made-up distance.
+    #[test]
+    fn a_refusal_with_no_distance_says_none() {
+        use crate::movement::Verdict;
+        let player = PlayerId::new(3).unwrap_or_else(|| unreachable!());
+        let jumped = Event::Flagged(player, Verdict::Refused { distance: 4000.0 }).to_string();
+        assert!(jumped.contains("jumped 4000 units"), "{jumped}");
+        for verdict in [
+            Verdict::TooManyPlaces,
+            Verdict::Refused {
+                distance: f32::INFINITY,
+            },
+        ] {
+            let flag = Event::Flagged(player, verdict).to_string();
+            assert!(
+                flag.starts_with("FLAG: player 3") && !flag.contains("inf"),
+                "{flag}"
+            );
+        }
     }
 
     #[test]

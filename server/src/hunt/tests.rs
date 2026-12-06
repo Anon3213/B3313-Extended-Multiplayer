@@ -169,7 +169,7 @@ fn as_many_run_as_the_head_count_asks_and_someone_always_hunts() {
     table.say(0, "/hunt 8 runners");
     assert!(contains(
         &table.heard(0),
-        "at most 7 can run: someone must hunt."
+        "8 players in a level could hunt, and someone must: at most 7 can run."
     ));
     table.say(0, "/hunt A, B, C 1 runner");
     assert_eq!(runners(&table), 3, "everyone named runs");
@@ -280,11 +280,15 @@ fn a_runners_death_costs_a_life() {
 #[test]
 fn the_runners_win_with_the_stars_asked_for_each_counted_once() {
     let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
-    start_and_hunt(&mut table, "/hunt Luigi, Peach 2 stars", 3);
     let place = (HOME.0, 2);
     let first = star(place, 7, [500.0, 0.0, 500.0]);
     let second = star(place, 8, [-500.0, 0.0, -500.0]);
     let beside = |position: [f32; 3]| at(place, position);
+    // Seen where it is as the area loaded, before the hunt.
+    table.put(2, Some(beside([0.0; 3])));
+    table.settle();
+    table.report(2, Sighting::Seen, second);
+    start_and_hunt(&mut table, "/hunt Luigi, Peach 2 stars", 3);
 
     table.collect(0, beside([500.0, 0.0, 500.0]), first);
     assert!(!contains(&table.heard(1), "collected a star"), "a hunter's");
@@ -296,8 +300,7 @@ fn the_runners_win_with_the_stars_asked_for_each_counted_once() {
         "counted once"
     );
 
-    // Seen where it is as the area loaded: claimed from elsewhere, it does not count.
-    table.report(2, Sighting::Seen, second);
+    // Known where it is: claimed from elsewhere, it does not count.
     let elsewhere = star(place, 8, [0.0, 0.0, 0.0]);
     table.collect(2, beside([0.0, 0.0, 0.0]), elsewhere);
     assert!(!contains(&table.heard(0), "collected a star"));
@@ -346,12 +349,22 @@ fn a_death_soon_after_a_hit_costs_no_second_life() {
     );
 }
 
-/// A runner named may be at a menu: the hunt begins as long as someone in a level hunts.
+/// A runner named may be at a menu: the hunt begins as long as someone in a level hunts, and
+/// a refusal counts those who could hunt, not those named.
 #[test]
 fn a_runner_named_at_a_menu_leaves_the_others_in_a_level_to_hunt() {
     let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
     table.put(2, None);
     table.settle();
+    table.say(0, "/hunt Luigi, Peach 3 runners");
+    let said = table.heard(0);
+    assert!(
+        contains(
+            &said,
+            "Only 1 player in a level could hunt, and someone must: at most 2 can run."
+        ),
+        "{said:?}"
+    );
     table.say(0, "/hunt Luigi, Peach");
     let told = hunt(&table, 0);
     assert!(
@@ -378,6 +391,40 @@ fn one_star_the_server_never_saw_counts_in_each_area() {
     assert!(!contains(&table.heard(0), "collected a star"));
     let other = (HOME.0, 3);
     table.collect(2, at(other, [0.0; 3]), star(other, 8, [0.0; 3]));
+    assert!(contains(&table.heard(0), "Peach collected a star: 2 of 3."));
+}
+
+/// A star first reported during the hunt is the reporting bridge's word alone, seen first or
+/// not: a bridge could report one seen where its Mario stands and then collect it. So of those,
+/// one counts in each area, and a star known as the hunt began still counts after a flood of
+/// such reports pushed it out of the session's record.
+#[test]
+fn stars_reported_during_the_hunt_count_as_ones_the_server_never_saw() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    let place = (HOME.0, 2);
+    let real = star(place, 1, [-500.0, 0.0, -500.0]);
+    table.put(2, Some(at(place, [0.0; 3])));
+    table.settle();
+    table.report(2, Sighting::Seen, real);
+    start_and_hunt(&mut table, "/hunt Luigi, Peach 3 stars", 3);
+
+    let here = [700.0, 0.0, 700.0];
+    table.put(1, Some(at(place, here)));
+    table.settle();
+    for parameters in 100..140 {
+        table.report(1, Sighting::Seen, star(place, parameters, here));
+    }
+    assert!(table.session.stars().known(&real).is_none(), "pushed out");
+    table.collect(1, at(place, here), star(place, 100, here));
+    assert!(contains(&table.heard(0), "Luigi collected a star: 1 of 3."));
+    table.collect(1, at(place, here), star(place, 101, here));
+    assert!(contains(
+        &table.heard(1),
+        "one counts in each area: not this one."
+    ));
+    assert!(!contains(&table.heard(0), "collected a star"));
+
+    table.collect(2, at(place, [-500.0, 0.0, -500.0]), real);
     assert!(contains(&table.heard(0), "Peach collected a star: 2 of 3."));
 }
 
@@ -414,6 +461,42 @@ fn a_runner_back_by_their_token_alone_or_their_name_alone_still_runs() {
     let told = hunt(&table, 0);
     assert!(
         told.is_some_and(|hunt| hunt.runners.contains(back) && hunt.runners.contains(peach)),
+        "{told:?}"
+    );
+}
+
+/// A runner whose bridge says who they are only after the session listed them under a name of
+/// its own, and the hunt took them for a newcomer, runs as before, and hunts no more.
+#[test]
+fn a_runner_back_who_introduces_themselves_late_runs_and_does_not_also_hunt() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach", "Yoshi"]);
+    start_and_hunt(&mut table, "/hunt Luigi, Yoshi", 4);
+    let token = table.tokens.get(&1).copied();
+    table.leave(1, true);
+    table.hello(11);
+    table.put(11, Some(near(11)));
+    table.pass(Duration::from_secs(5));
+    table.introduce(11, "Luigi", (None, token));
+    table.settle();
+    let Some(luigi) = table.number_of("Luigi") else {
+        unreachable!("Luigi is listed");
+    };
+    let told = hunt(&table, 0);
+    assert!(
+        told.is_some_and(|hunt| hunt.runners.contains(luigi) && !hunt.hunters.contains(luigi)),
+        "{told:?}"
+    );
+    // Gone for good, nobody keeps the number for whoever is given it next.
+    table.leave(11, false);
+    table.join(12, "Toad");
+    table.put(12, Some(near(12)));
+    table.settle();
+    let Some(joiner) = table.number_of("Toad") else {
+        unreachable!("Toad is listed");
+    };
+    let told = hunt(&table, 0);
+    assert!(
+        told.is_some_and(|hunt| !hunt.runners.contains(joiner) && hunt.hunters.contains(joiner)),
         "{told:?}"
     );
 }

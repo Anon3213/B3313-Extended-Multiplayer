@@ -226,7 +226,7 @@ impl Session {
         let verdict = player.movement.check(sequence, here, now, &self.config);
         // Whatever is made of where it says the player is, the state says their game runs.
         player.state_at = now;
-        if !matches!(verdict, Verdict::Refused { .. }) {
+        if !verdict.is_refused() {
             player.latest = Some((sequence, state));
             // On coming to another place, the coins collected there before: worth nothing, so
             // the player's game takes each away uncounted.
@@ -291,7 +291,6 @@ impl Session {
             name: self.people.name_of(id),
             star,
             at,
-            recorded: self.stars.known(star).map(|known| known.position),
         };
         let mut said = Said::default();
         let judged = self.mode.star_collected(&collected, now, &mut said);

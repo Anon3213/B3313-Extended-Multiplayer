@@ -158,12 +158,11 @@ impl Crowd {
         self.hear(said);
     }
 
-    /// Player `number` collects `star` where it is, the session having known it there or not.
+    /// Player `number` collects `star` where it is.
     fn collect(
         &mut self,
         game: &mut dyn Game,
         (number, star): (usize, &Star),
-        known: bool,
         now: Instant,
     ) -> Judged {
         let at = Whereabouts {
@@ -176,7 +175,6 @@ impl Crowd {
             name: self.names.get(number).cloned().unwrap_or_default(),
             star,
             at,
-            recorded: known.then_some(at.position),
         };
         let mut said = Said::default();
         let judged = game.star_collected(&collected, now, &mut said);
@@ -250,7 +248,7 @@ fn hunt(crowd: &mut Crowd, now: Instant) {
     let begin = |crowd: &mut Crowd, words: &str| {
         let start = hunt::Start::parse(words).unwrap_or_else(|why| unreachable!("{why}"));
         let mut said = Said::default();
-        let game = Hunt::new(&start, &crowd.roll(), &[], (7, now), &mut said);
+        let game = Hunt::new(&start, &crowd.roll(), &[], &[], (7, now), &mut said);
         crowd.hear(said);
         let mut game = game.unwrap_or_else(|why| unreachable!("{why}"));
         crowd.tick(&mut game, now + hunt::HEAD_START);
@@ -274,12 +272,12 @@ fn hunt(crowd: &mut Crowd, now: Instant) {
             parameters: u32::MAX,
             position,
         };
-        crowd.collect(&mut game, (runner, &star), false, at);
+        crowd.collect(&mut game, (runner, &star), at);
         let another = Star {
             parameters: 0,
             ..star
         };
-        crowd.collect(&mut game, (runner, &another), false, at);
+        crowd.collect(&mut game, (runner, &another), at);
     }
     let (Some(&first), Some(&second), Some(&last)) =
         (runners.first(), runners.get(1), runners.last())
@@ -383,7 +381,7 @@ fn race(crowd: &mut Crowd, now: Instant) {
         let won = |judged| matches!(judged, Judged::Counted | Judged::Won);
         let mut stars = taken.iter();
         while let Some(star) = stars.next()
-            && !won(crowd.collect(&mut game, (number, star), true, now))
+            && !won(crowd.collect(&mut game, (number, star), now))
         {}
     }
 
@@ -396,7 +394,7 @@ fn race(crowd: &mut Crowd, now: Instant) {
     crowd.stop(&mut game, now);
     let mut game = begin(crowd, false);
     for star in &taken {
-        crowd.collect(&mut game, (0, star), true, now);
+        crowd.collect(&mut game, (0, star), now);
     }
 }
 

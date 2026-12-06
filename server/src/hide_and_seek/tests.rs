@@ -414,6 +414,34 @@ fn a_player_back_keeps_their_side_and_a_newcomer_seeks() {
     assert_eq!(table.worn(mario.get()), Some(outfit("red")));
 }
 
+/// A hider whose bridge says who they are only after the session listed them under a name of
+/// its own, and the game took them for a newcomer, hides as before, and seeks no more.
+#[test]
+fn a_hider_back_who_introduces_themselves_late_hides_and_does_not_also_seek() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    table.say(0, "/hide Mario 10s");
+    let token = table.tokens.get(&1).copied();
+    table.leave(1, true);
+    table.hello(11);
+    table.put(11, Some(apart(11)));
+    table.pass(Duration::from_secs(5));
+    table.introduce(11, "Luigi", (None, token));
+    table.settle();
+    let Some(luigi) = table.number_of("Luigi") else {
+        unreachable!("Luigi is listed");
+    };
+    let sides = game(&table, 0).unwrap_or_else(|| unreachable!("a game is played"));
+    assert!(
+        sides.hiders.contains(luigi) && !sides.seekers.contains(luigi),
+        "{sides:?}"
+    );
+    // Gone for good, they are left on neither side: the number is nobody's in the game.
+    table.leave(11, false);
+    table.settle();
+    let sides = game(&table, 0).unwrap_or_else(|| unreachable!("a game is played"));
+    assert!(!sides.seekers.contains(luigi), "{sides:?}");
+}
+
 /// The number the session gave whoever is listed under none of `names`, if one.
 fn number_of_another(table: &Table, names: &[&str]) -> Option<b3313_protocol::PlayerId> {
     let roster = table.session.roster();

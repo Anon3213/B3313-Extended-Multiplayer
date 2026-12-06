@@ -31,10 +31,23 @@ pub enum Verdict {
     Unusual {
         speed: f32,
     },
-    /// A jump of `distance` units beyond the player's allowance; not passed on.
+    /// A jump of `distance` units beyond the player's allowance; not passed on. Infinite for
+    /// a place no game could be in.
     Refused {
         distance: f32,
     },
+    /// A state in a place not kept, one more than `PLACES_KEPT` left within `RETURN_WINDOW`,
+    /// beyond the player's allowance of jumps; not passed on. No distance measures it: the
+    /// places it came from are all others.
+    TooManyPlaces,
+}
+
+impl Verdict {
+    /// Whether the state was refused, and is not passed on.
+    #[must_use]
+    pub const fn is_refused(self) -> bool {
+        matches!(self, Self::Refused { .. } | Self::TooManyPlaces)
+    }
 }
 
 /// One player's movement over one reporting period.
@@ -134,9 +147,7 @@ impl Movement {
         let Some((distance, speed)) = measured else {
             if self.would_forget_a_recent_place(here, now) && !self.take_jump(now, limits) {
                 self.report.refused += 1;
-                return Verdict::Refused {
-                    distance: f32::INFINITY,
-                };
+                return Verdict::TooManyPlaces;
             }
             self.pass(sequence, here, now);
             return Verdict::Normal;
@@ -360,7 +371,7 @@ mod tests {
         let verdicts: Vec<Verdict> = (20..25)
             .map(|area| movement.check(u32::from(area), place(area), now, &limits))
             .collect();
-        let refused = |verdict: &&Verdict| matches!(verdict, Verdict::Refused { .. });
+        let refused = |verdict: &&Verdict| **verdict == Verdict::TooManyPlaces;
         assert_eq!(verdicts.iter().filter(refused).count(), 2, "{verdicts:?}");
         assert_eq!(movement.take_report().jumps, 3);
         // An ordinary walk from one place to another, a few seconds apart, spends none.

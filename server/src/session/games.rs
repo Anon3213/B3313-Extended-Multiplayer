@@ -123,7 +123,8 @@ impl Session {
             let named = (start.runners.iter())
                 .map(|target| session.people.find(target))
                 .collect::<Result<Vec<_>, _>>()?;
-            let game = Hunt::new(start, &session.roll(), &named, (random, now), said)?;
+            let known = session.stars.stars();
+            let game = Hunt::new(start, &session.roll(), &named, known, (random, now), said)?;
             Ok(Box::new(game))
         })
     }

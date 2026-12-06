@@ -81,9 +81,6 @@ pub(crate) struct Collected<'a> {
     pub name: String,
     pub star: &'a Star,
     pub at: Whereabouts,
-    /// Where the session knew this star to be before this report, if it knew it: seen as an
-    /// area placed it, or as someone collected it before.
-    pub recorded: Option<[f32; 3]>,
 }
 
 /// What a game made of a star collected.
@@ -630,13 +627,35 @@ impl<T> Entrants<T> {
 
 impl<T> Attendance for Entrants<T> {
     fn came_back(&mut self, back: Back) -> bool {
-        let mut entrants = self.list.iter_mut();
-        let Some(entrant) = entrants.find(|entrant| entrant.tokens.contains(&back.shown)) else {
+        let found = (self.list.iter()).position(|entrant| entrant.tokens.contains(&back.shown));
+        let Some(at) = found else {
             return false;
         };
-        if !back.seated && entrant.player.is_some() {
+        if !back.seated
+            && self
+                .list
+                .get(at)
+                .is_some_and(|entrant| entrant.player.is_some())
+        {
             return false;
         }
+        // An introduction that came late, after the session listed the player under a name
+        // of its own, may find them entered already as a newcomer: that entry is this same
+        // connection's, and goes, so that one number is never two entrants'.
+        let is_newcomer_entry =
+            |index: usize, entrant: &Entrant<T>| index != at && entrant.player == Some(back.player);
+        let before = (self.list.iter().take(at).enumerate())
+            .filter(|&(index, entrant)| is_newcomer_entry(index, entrant))
+            .count();
+        let mut index = 0;
+        self.list.retain(|entrant| {
+            let keep = !is_newcomer_entry(index, entrant);
+            index += 1;
+            keep
+        });
+        let Some(entrant) = self.list.get_mut(at.saturating_sub(before)) else {
+            return false;
+        };
         entrant.player = Some(back.player);
         entrant.kept_until = None;
         if entrant.tokens.len() >= TOKENS_KEPT {
@@ -654,12 +673,17 @@ impl<T> Attendance for Entrants<T> {
     }
 
     fn lost(&mut self, player: PlayerId) -> bool {
-        let Some(entrant) = self.of_mut(player) else {
-            return false;
-        };
-        entrant.player = None;
-        self.renumbered += 1;
-        true
+        // Every entrant of that number, should two ever have it: one left holding it would be
+        // whoever takes the number next.
+        let mut was = false;
+        for entrant in (self.list.iter_mut()).filter(|entrant| entrant.player == Some(player)) {
+            entrant.player = None;
+            was = true;
+        }
+        if was {
+            self.renumbered += 1;
+        }
+        was
     }
 }
 

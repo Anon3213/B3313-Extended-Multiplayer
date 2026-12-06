@@ -369,6 +369,14 @@ impl People {
         self.seats.retain(|seat| holder_of(seat.ip) != holder);
     }
 
+    /// Whether a seat is kept for a player last at `ip`, as a ban of it would take it: by who
+    /// holds it (`holder_of`).
+    #[must_use]
+    pub fn has_seat_at(&self, ip: IpAddr) -> bool {
+        let holder = holder_of(ip);
+        self.seats.iter().any(|seat| holder_of(seat.ip) == holder)
+    }
+
     /// Whether a seat is kept for the player whose token `token` is, who may so come back.
     #[must_use]
     pub fn has_seat_for(&self, token: Token) -> bool {

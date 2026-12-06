@@ -13,8 +13,11 @@
 //! A star counts once, by its level, area and parameters, whoever of the runners collected it,
 //! had before or not: as the race judges a star (`crate::race`), the server must have the
 //! runner's Mario in the star's area and within reach of where it is, where it knew the star
-//! before by where it was then, and else by where the runner's bridge says it was. Of stars it
-//! never knew, such as one a box gives, one counts in each area in a hunt.
+//! as the hunt began by where it was then, and else by where the runner's bridge says it was.
+//! Of stars it did not know then, such as one a box gives, one counts in each area in a hunt.
+//! A star reported since, seen or collected, is a bridge's word alone, as a changed one could
+//! report a star seen where its Mario stands and then collect it; and a flood of such reports
+//! may push real stars out of the session's record, which is bounded.
 //!
 //! While it runs every hunter wears `seekers_outfit` and nobody else may, warps are held off,
 //! and no hit lands between two hunters or two runners, nor any during the head start. A
@@ -36,6 +39,7 @@ use crate::mode::{
 };
 use crate::people::Target;
 use crate::race::is_within_reach;
+use crate::stars::KnownStar;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{Hunt as Told, HuntPhase, Mode, Outfit, PlayerId, Rule, Rules};
 use std::time::{Duration, Instant};
@@ -229,8 +233,10 @@ pub(crate) struct Hunt {
     /// parameters.
     goal: u8,
     collected: Vec<(i16, u8, u32)>,
-    /// The areas where a star the session never knew of counted: one counts in each, as where
-    /// such a star was is the runner's bridge's word alone.
+    /// The stars the session knew of as the hunt began, where it knew them.
+    known: Vec<KnownStar>,
+    /// The areas where a star not among `known` counted: one counts in each, as where such a
+    /// star was is the runner's bridge's word alone.
     unknown_counted: Vec<(i16, u8)>,
     caught: Vec<Caught>,
     /// Whether the last runner to stop running left the game, and was not caught.
@@ -258,7 +264,8 @@ fn lives(count: u8) -> String {
 impl Hunt {
     /// A hunt begun at `now` as `start` asks, by the players on `roll`, with `named` among
     /// those who run, and as many more as asked chosen by `random` among those with a Mario
-    /// in a level. What everyone and each side is told goes into `said`.
+    /// in a level, for the stars the session knows of, `known`, and others. What everyone and
+    /// each side is told goes into `said`.
     ///
     /// # Errors
     /// Fails, with a line for whoever asked, while fewer than two players have a Mario in a
@@ -268,6 +275,7 @@ impl Hunt {
         start: &Start,
         roll: &[Present],
         named: &[PlayerId],
+        known: &[KnownStar],
         (random, now): (u64, Instant),
         said: &mut Said,
     ) -> Result<Self, String> {
@@ -291,11 +299,14 @@ impl Hunt {
             .collect();
         let more = wanted.saturating_sub(chosen.len());
         if more >= others.len() {
-            return Err(format!(
-                "Of {} players in a level, at most {} can run: someone must hunt.",
-                playing.len(),
-                (chosen.len() + others.len()).saturating_sub(1)
-            ));
+            // Counted by those who could hunt, as a runner named may be at a menu.
+            let most = (chosen.len() + others.len()).saturating_sub(1);
+            let left = match others.len() {
+                0 => "Nobody in a level would be left to hunt".to_owned(),
+                1 => "Only 1 player in a level could hunt, and someone must".to_owned(),
+                count => format!("{count} players in a level could hunt, and someone must"),
+            };
+            return Err(format!("{left}: at most {most} can run."));
         }
         for index in choose(random, others.len(), more) {
             chosen.extend(others.get(index).map(|present| present.player));
@@ -318,6 +329,7 @@ impl Hunt {
             ends_at: loose_at + start.length,
             goal: start.stars,
             collected: Vec::new(),
+            known: known.to_vec(),
             unknown_counted: Vec::new(),
             caught: Vec::new(),
             runner_left_last: false,
@@ -624,7 +636,8 @@ impl Game for Hunt {
     }
 
     /// A star a runner collected counts once toward the runners' goal, where the server has
-    /// them beside it; of those the session never knew of, one in each area.
+    /// them beside it; of those the session did not know of as the hunt began, one in each
+    /// area.
     fn star_collected(
         &mut self,
         collected: &Collected<'_>,
@@ -636,8 +649,10 @@ impl Game for Hunt {
         if self.side(collected.player) != Some(Side::Runner) || self.collected.contains(&key) {
             return Judged::Nothing;
         }
-        match collected.recorded {
-            Some(at) if !is_within_reach(at, &collected.at) => return Judged::Refused,
+        match self.known.iter().find(|known| known.is(star)) {
+            Some(known) if !is_within_reach(known.position, &collected.at) => {
+                return Judged::Refused;
+            }
             Some(_) => {}
             None => {
                 let area = (star.level, star.area);

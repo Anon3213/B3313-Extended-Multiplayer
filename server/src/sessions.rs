@@ -74,13 +74,19 @@ struct KeptStars {
 /// lasts. The file is kept whatever happened, to be tried again at the next save: a failure
 /// may pass, as when a virus scanner held the file, and a save the server owns must keep its
 /// number for the players who play it.
+///
+/// The last try, as the session ends or the server stops, is not tried again: its failure is
+/// always said, as what it was to keep is lost.
 fn judge_write(
     failing: &mut Option<Instant>,
     written: Result<(), String>,
-    now: Instant,
+    (now, last): (Instant, bool),
 ) -> Option<Trouble> {
     match written {
         Ok(()) => failing.take().map(|_| Trouble::WrittenAgain),
+        Err(why) if last => Some(Trouble::NotOpened(format!(
+            "the latest was lost as the session ended, {why}"
+        ))),
         Err(why) => {
             let due =
                 failing.is_none_or(|said| now.saturating_duration_since(said) >= FAILURE_REMINDER);
@@ -330,16 +336,10 @@ impl Sessions {
         }
     }
 
-    /// Writes the save and the record of stars of the session at `index`, each if it is kept
-    /// and has changed.
-    fn save(&mut self, index: usize, now: Instant) {
-        self.save_progress(index, now);
-        self.save_stars(index, now);
-    }
-
     /// Writes the record of stars of the session at `index`, if it is kept and has changed. A
-    /// record that cannot be written is tried again at the next save (`judge_write`).
-    fn save_stars(&mut self, index: usize, now: Instant) {
+    /// record that cannot be written is tried again at the next save (`judge_write`), unless
+    /// this is the `last`.
+    fn save_stars(&mut self, index: usize, (now, last): (Instant, bool)) {
         let Some(run) = self.running.get_mut(index) else {
             return;
         };
@@ -356,15 +356,16 @@ impl Sessions {
         let written = write_record(&kept.path, run.game, record)
             .map(|()| kept.written = version)
             .map_err(|error| format!("cannot write {}: {error}", kept.path.display()));
-        if let Some(trouble) = judge_write(&mut kept.failing, written, now) {
+        if let Some(trouble) = judge_write(&mut kept.failing, written, (now, last)) {
             self.reports
                 .push(Report::of_game(run.game, Event::StarsNotKept(trouble)));
         }
     }
 
     /// Writes the save of the session at `index`, if it is kept and has grown. A save that
-    /// cannot be written is tried again at the next save (`judge_write`).
-    fn save_progress(&mut self, index: usize, now: Instant) {
+    /// cannot be written is tried again at the next save (`judge_write`), unless this is the
+    /// `last`.
+    fn save_progress(&mut self, index: usize, (now, last): (Instant, bool)) {
         let Some(run) = self.running.get_mut(index) else {
             return;
         };
@@ -380,16 +381,18 @@ impl Sessions {
         let written = write_kept(&kept.path, run.game, &save)
             .map(|()| kept.written = version)
             .map_err(|error| format!("cannot write {}: {error}", kept.path.display()));
-        if let Some(trouble) = judge_write(&mut kept.failing, written, now) {
+        if let Some(trouble) = judge_write(&mut kept.failing, written, (now, last)) {
             self.reports
                 .push(Report::of_game(run.game, Event::ProgressNotKept(trouble)));
         }
     }
 
-    /// Writes every kept save that has grown, now: as the server stops.
+    /// Writes every kept save and record of stars that has changed, now: as the server stops,
+    /// a last time, so that a failure is said even if it was said a moment ago.
     pub fn save_all(&mut self, now: Instant) {
         for index in 0..self.running.len() {
-            self.save(index, now);
+            self.save_progress(index, (now, true));
+            self.save_stars(index, (now, true));
         }
     }
 
@@ -408,10 +411,10 @@ impl Sessions {
             let progress_due = run.kept.as_ref().is_some_and(|kept| is_due(kept.at));
             let stars_due = run.stars_kept.as_ref().is_some_and(|kept| is_due(kept.at));
             if progress_due {
-                self.save_progress(index, now);
+                self.save_progress(index, (now, false));
             }
             if stars_due {
-                self.save_stars(index, now);
+                self.save_stars(index, (now, false));
             }
         }
         packets
@@ -455,8 +458,9 @@ impl Sessions {
     /// session it was asked in.
     ///
     /// A ban asked in the chat is refused, and its asker told, if anyone in another session
-    /// plays from that address: a ban is the whole server's, and a host or moderator of one
-    /// game's session has no say over another's players. The server's owner may still ban it.
+    /// plays from that address, or may come back to a seat kept for them there: a ban is the
+    /// whole server's, and a host or moderator of one game's session has no say over another's
+    /// players. The server's owner may still ban it.
     pub fn take_orders(&mut self) -> Vec<Order> {
         let mut orders = Vec::new();
         for index in 0..self.running.len() {
@@ -479,7 +483,8 @@ impl Sessions {
     }
 
     /// Whether someone in a session other than the one at `index` plays from the address of
-    /// its player `target`, as a ban would take it: by who holds it (`holder_of`).
+    /// its player `target`, or holds a seat there from it, as a ban would take it: by who holds
+    /// it (`holder_of`). A ban gives up those seats too (`give_up_seats_at`).
     fn address_shared_elsewhere(&self, index: usize, target: PlayerId) -> bool {
         let players = self.running.get(index).map(|run| run.session.players());
         let found = players.and_then(|players| {
@@ -489,13 +494,13 @@ impl Sessions {
         let Some(holder) = found else {
             return false;
         };
-        let others = self
-            .running
-            .iter()
-            .enumerate()
-            .filter(|&(at, _)| at != index);
-        let mut elsewhere = others.flat_map(|(_, other)| other.session.players());
-        elsewhere.any(|(_, other)| holder_of(other.ip()) == holder)
+        let mut others = (self.running.iter().enumerate())
+            .filter(|&(at, _)| at != index)
+            .map(|(_, other)| &other.session);
+        others.any(|other| {
+            let mut playing = other.players().into_iter();
+            other.has_seat_at(holder) || playing.any(|(_, at)| holder_of(at.ip()) == holder)
+        })
     }
 
     /// Ends the session of `game`: its save is written and the session forgotten, so the next
@@ -505,7 +510,10 @@ impl Sessions {
         let Some(index) = self.running.iter().position(|run| run.game == game) else {
             return Vec::new();
         };
-        self.save(index, now);
+        // The progress a last time, as the next session reads it from the file; the stars
+        // stay with the record the next session takes up while the server runs.
+        self.save_progress(index, (now, true));
+        self.save_stars(index, (now, false));
         self.forget(index)
     }
 
@@ -534,66 +542,108 @@ impl Sessions {
 
     /// Empties the kept save of `game` at `path`, and says whether there was one. A save
     /// the server owns is begun anew under another number, so that no game started with
-    /// the old one is let back in with what it holds; any other is removed.
-    fn empty_save(&mut self, game: u8, path: &Path) -> bool {
-        let emptied = match (self.config.progress, read_kept(path)) {
-            (_, Ok(None)) => return false,
-            // Left as it is, as when a session begins: what is in it may not be a save.
-            (_, Err(why)) => Err(why),
+    /// the old one is let back in with what it holds; any other is removed. A file that is no
+    /// save is said and left as it is, as when a session begins, which reads none from it.
+    ///
+    /// # Errors
+    /// Fails, with why, if the save could not be written or removed. It is then as it was,
+    /// and would be read back by the next session.
+    fn empty_save(&mut self, game: u8, path: &Path) -> Result<bool, String> {
+        match (self.config.progress, read_kept(path)) {
+            (_, Ok(None)) => Ok(false),
+            (_, Err(why)) => {
+                self.not_kept(game, why);
+                Ok(true)
+            }
             (Keeping::Own, Ok(Some(_))) => write_kept(path, game, &KeptSave::empty())
+                .map(|()| true)
                 .map_err(|error| format!("cannot write {}: {error}", path.display())),
             (Keeping::Keep | Keeping::Forget, Ok(Some(_))) => std::fs::remove_file(path)
+                .map(|()| true)
                 .map_err(|error| format!("cannot remove {}: {error}", path.display())),
-        };
-        if let Err(why) = emptied {
-            self.not_kept(game, why);
         }
-        true
     }
 
-    /// Forgets the record of the stars of `game` kept while the server runs, and removes its
-    /// file, and says whether either held anything. A file that is no record is said and left
-    /// as it is, as a save is.
-    fn empty_stars(&mut self, game: u8) -> bool {
+    /// Removes the file of the record of the stars of `game`, and forgets the record kept
+    /// while the server runs, and says whether either held anything. A file that is no record
+    /// is said and left as it is, as a save is.
+    ///
+    /// # Errors
+    /// Fails, with why, if the file could not be removed. Nothing is forgotten then: the next
+    /// session would read the file back.
+    fn empty_stars(&mut self, game: u8) -> Result<bool, String> {
+        let had_file = match self.stars_path(game) {
+            None => false,
+            Some(path) => match read_record(&path) {
+                Ok(None) => false,
+                Err(why) => {
+                    let trouble = Trouble::NotOpened(why);
+                    self.reports
+                        .push(Report::of_game(game, Event::StarsNotKept(trouble)));
+                    true
+                }
+                Ok(Some(record)) => {
+                    std::fs::remove_file(&path)
+                        .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
+                    !record.is_empty()
+                }
+            },
+        };
         let left = self.stars_left.iter().position(|left| left.game == game);
         let had_left = left.is_some_and(|at| {
             let left = self.stars_left.remove(at);
             !left.record.is_empty()
         });
-        let Some(path) = self.stars_path(game) else {
-            return had_left;
-        };
-        let (emptied, had_file) = match read_record(&path) {
-            Ok(None) => return had_left,
-            Err(why) => (Err(why), true),
-            Ok(Some(record)) => (
-                std::fs::remove_file(&path)
-                    .map_err(|error| format!("cannot remove {}: {error}", path.display())),
-                !record.is_empty(),
-            ),
-        };
-        if let Err(why) = emptied {
-            let trouble = Trouble::NotOpened(why);
-            self.reports
-                .push(Report::of_game(game, Event::StarsNotKept(trouble)));
-        }
-        had_left || had_file
+        Ok(had_left || had_file)
+    }
+
+    /// Tells the server's owner that the record of stars and places of `game` could not be
+    /// emptied, and `why`.
+    fn stars_not_emptied(&mut self, game: u8, why: &str) {
+        let line = format!(
+            "The record of stars and places of {} was not emptied: {why}. `reset stars` tries \
+             again",
+            game::describe(game)
+        );
+        self.reports
+            .push(Report::of_game(game, Event::CommandFailed(line)));
     }
 
     /// Empties the shared progress of `game`'s session, or of every session with none named:
     /// in memory, by forgetting the session, and in its kept save; and the stars it knows of
     /// with it. Returns the addresses of those who were in a session emptied, whose session has
     /// ended with it.
+    ///
+    /// A save that cannot be emptied leaves its game as it was, its session playing on, and the
+    /// server's owner told why, to try again: were the session ended, the next would read the
+    /// old save back, and a save the server owns keep its number. A record of stars that cannot
+    /// be removed after the save was emptied is told as well, and `reset stars` tries again.
     pub fn reset(&mut self, game: Option<u8>) -> Vec<SocketAddr> {
         let mut told = Vec::new();
         let mut emptied = false;
+        let mut failed = false;
         for game in games_named(game) {
             let running = self.running.iter().position(|run| run.game == game);
             let path = self.kept_path(game);
-            let had_file = path
-                .as_deref()
-                .is_some_and(|path| self.empty_save(game, path));
-            let had_stars = self.empty_stars(game);
+            let had_file = match path.map(|path| self.empty_save(game, &path)) {
+                None => false,
+                Some(Ok(had)) => had,
+                Some(Err(why)) => {
+                    failed = true;
+                    let line = format!(
+                        "The session of {} was not reset, and plays on: {why}. `reset` tries again",
+                        game::describe(game)
+                    );
+                    self.reports
+                        .push(Report::of_game(game, Event::CommandFailed(line)));
+                    continue;
+                }
+            };
+            let had_stars = self.empty_stars(game).unwrap_or_else(|why| {
+                failed = true;
+                self.stars_not_emptied(game, &why);
+                true
+            });
             if running.is_none() && !had_file && !had_stars {
                 continue;
             }
@@ -607,7 +657,7 @@ impl Sessions {
             // no longer the shared progress's.
             self.stars_left.retain(|left| left.game != game);
         }
-        if !emptied {
+        if !emptied && !failed {
             let nothing = match game {
                 Some(game) => format!(
                     "The session of {} has no progress to empty.",
@@ -627,12 +677,18 @@ impl Sessions {
     /// game shows the record.
     pub fn reset_stars(&mut self, game: Option<u8>) {
         let mut emptied = false;
+        let mut failed = false;
         for game in games_named(game) {
             // A running session's file is written empty at its next save; any other's removed.
             let had = match self.running.iter_mut().find(|run| run.game == game) {
-                Some(run) => run.session.forget_stars(),
+                Some(run) => Ok(run.session.forget_stars()),
                 None => self.empty_stars(game),
             };
+            let had = had.unwrap_or_else(|why| {
+                failed = true;
+                self.stars_not_emptied(game, &why);
+                false
+            });
             if had {
                 emptied = true;
                 let line = "The record of stars and places, which races, hunts and \"Where am \
@@ -641,7 +697,7 @@ impl Sessions {
                     .push(Report::of_game(game, Event::Game(line.to_owned())));
             }
         }
-        if !emptied {
+        if !emptied && !failed {
             let nothing = match game {
                 Some(game) => format!(
                     "{} has no stars or places recorded to empty.",
@@ -975,6 +1031,14 @@ mod tests {
         Ok(())
     }
 
+    /// Where what is to be written over `path` goes first: a folder there makes the writing
+    /// fail, as another program holding the file would.
+    fn blocker(path: PathBuf) -> PathBuf {
+        let mut name = path.into_os_string();
+        name.push(".b3313-saving");
+        PathBuf::from(name)
+    }
+
     /// A save and a record of stars that cannot be written for a while stay the session's:
     /// tried again at each save, said when it begins, once a minute while it lasts and when it
     /// ends, and the save the server owns is still the one asked of its players.
@@ -991,13 +1055,6 @@ mod tests {
         join(&mut sessions, 1, 2, start);
         take_a_star(&mut sessions, 1, start);
         sessions.receive(client(1), Packet::Progress(Box::new(stars(4))), start);
-        // What is written goes beside each file first: a folder there makes the writing fail,
-        // as another program holding the file would.
-        let blocker = |path: PathBuf| {
-            let mut name = path.into_os_string();
-            name.push(".b3313-saving");
-            PathBuf::from(name)
-        };
         let blockers = [
             blocker(folder.save_of(2)),
             blocker(folder.0.join(record_file_name(2))),
@@ -1049,6 +1106,70 @@ mod tests {
         assert!(folder.0.join(record_file_name(2)).exists());
         sessions.tick(later + SAVE_INTERVAL);
         assert_eq!(troubles(&mut sessions), [], "said once");
+        Ok(())
+    }
+
+    /// The last save, as the server stops, says it failed even a moment after the failure was
+    /// last said: nothing tries it again.
+    #[test]
+    fn the_last_save_always_says_it_failed() -> Result<(), String> {
+        let folder = Folder::new("unwritten-last");
+        let start = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        join(&mut sessions, 1, 2, start);
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(4))), start);
+        let blocked = blocker(folder.save_of(2));
+        std::fs::create_dir_all(&blocked).map_err(|error| error.to_string())?;
+        sessions.tick(start);
+        sessions.take_reports();
+        sessions.save_all(start + SAVE_INTERVAL);
+        let events = events_of(&mut sessions, Some(2));
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::ProgressNotKept(Trouble::NotOpened(why))] if why.contains("lost")
+            ),
+            "{events:?}"
+        );
+        Ok(())
+    }
+
+    /// A save the server owns that cannot be emptied leaves the session playing and its save
+    /// as it was, number and all, and the server's owner told so; once it can be, a reset
+    /// goes through.
+    #[test]
+    fn a_save_that_cannot_be_emptied_is_not_reset_and_its_session_plays_on() -> Result<(), String> {
+        let folder = Folder::new("own-unreset");
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.owning());
+        let save = sessions
+            .terms(2)
+            .save
+            .ok_or("the save is not the server's")?;
+        join(&mut sessions, 1, 2, now);
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(4))), now);
+        sessions.tick(now);
+        let blocked = blocker(folder.save_of(2));
+        std::fs::create_dir_all(&blocked).map_err(|error| error.to_string())?;
+        sessions.take_reports();
+
+        assert_eq!(sessions.reset(Some(2)), []);
+        let events = events_of(&mut sessions, Some(2));
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::CommandFailed(why)] if why.contains("was not reset")
+            ),
+            "{events:?}"
+        );
+        assert_eq!(sessions.games_with_players(), [2]);
+        assert_eq!(sessions.terms(2).save, Some(save));
+        let kept = read_kept(&folder.save_of(2))?.ok_or("not kept")?;
+        assert_eq!((kept.number, kept.progress), (save, stars(4)));
+
+        std::fs::remove_dir(&blocked).map_err(|error| error.to_string())?;
+        assert_eq!(sessions.reset(Some(2)), [client(1)]);
+        assert_ne!(sessions.terms(2).save, Some(save));
         Ok(())
     }
 
@@ -1586,7 +1707,8 @@ mod tests {
     }
 
     /// A ban is the whole server's: a host may ban in the chat only an address nobody in
-    /// another game's session plays from, and is told why not. A kick is theirs as ever.
+    /// another game's session plays from or holds a seat from, and is told why not. A kick is
+    /// theirs as ever.
     #[test]
     fn a_ban_in_the_chat_is_refused_for_an_address_another_session_plays_from() {
         let now = Instant::now();
@@ -1646,9 +1768,14 @@ mod tests {
             sessions.take_orders(),
             [crate::Order::of_game(1, Command::Kick(luigi))]
         );
+        // Peach's connection is lost, and her seat kept: she is that session's still.
+        sessions.receive(shared(2), Packet::Bye { returning: true }, now);
+        assert!(!sessions.is_player(shared(2)));
+        say(&mut sessions, 3, "/ban Luigi");
+        assert_eq!(sessions.take_orders(), []);
         // With nobody else there, the ban goes on to be carried out.
         sessions.end(2, now);
-        say(&mut sessions, 3, "/ban Luigi");
+        say(&mut sessions, 4, "/ban Luigi");
         assert_eq!(
             sessions.take_orders(),
             [crate::Order::of_game(1, Command::Ban(luigi))]

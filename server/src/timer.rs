@@ -573,6 +573,37 @@ mod tests {
         assert_eq!(timer.told(start).stars.get(5), Some(&1));
     }
 
+    /// A player back whose introduction came after they collected a star as a newcomer is one
+    /// collector with their own stars, and once they are gone nobody given their number next
+    /// has any of them.
+    #[test]
+    fn a_late_introduction_leaves_one_collector_to_a_number() {
+        let start = Instant::now();
+        let mut timer = SessionTimer::default();
+        timer.joined(true, start);
+        let marios = token();
+        assert!(timer.star_collected(&present(0, marios), &star(1)));
+        assert!(timer.star_collected(&present(0, marios), &star(2)));
+        timer.lost(id(0));
+        let again = token();
+        assert!(timer.star_collected(&present(5, again), &star(3)));
+        timer.came_back(Back {
+            player: id(5),
+            shown: marios,
+            given: again,
+            seated: true,
+        });
+        assert_eq!(timer.told(start).stars.get(5), Some(&2));
+        timer.lost(id(5));
+        assert_eq!(timer.told(start).stars.get(5), Some(&0));
+        let reading = timer.reading(start, |player| format!("P{}", player.get()));
+        assert_eq!(
+            reading.get(1).map(String::as_str),
+            Some("Nobody collected a star since it was reset."),
+            "{reading:?}"
+        );
+    }
+
     /// A player whose seat the session does not keep, as one who chose no name, has their
     /// stars back as they join again by their token, and only that player.
     #[test]
