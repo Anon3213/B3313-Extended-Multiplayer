@@ -28,7 +28,8 @@ pub struct EditBuffer {
 }
 
 /// A kind of edit that runs on from the one before it into one step to undo, as typing a word
-/// is undone whole rather than a letter at a time.
+/// is undone whole rather than a letter at a time. Typing undoes a word at a time: a space or
+/// other mark typed after a word begins the next step, which the word after it joins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Run {
     Typing,
@@ -81,10 +82,12 @@ impl EditBuffer {
             return;
         }
         let cursor = self.cursor();
+        let ends_a_word = run == Some(Run::Typing) && self.ends_a_word(&before);
         let history = &mut self.history;
-        let joins = run.is_some_and(|run| {
-            before.selection.is_empty() && history.run == Some((run, before.selection.start))
-        });
+        let joins = !ends_a_word
+            && run.is_some_and(|run| {
+                before.selection.is_empty() && history.run == Some((run, before.selection.start))
+            });
         if !joins {
             if history.undo.len() == MOST_UNDONE {
                 history.undo.pop_front();
@@ -93,6 +96,19 @@ impl EditBuffer {
         }
         history.redo.clear();
         history.run = run.map(|run| (run, cursor));
+    }
+
+    /// Whether what was just typed, at the cursor of `before`, begins with no word's character
+    /// right after one: the word before it is a step of its own. Not in a field that is one
+    /// word, whose steps would show where its spaces are.
+    fn ends_a_word(&self, before: &Snapshot) -> bool {
+        let at = before.selection.start;
+        let typed = self.text.get(at..).and_then(|after| after.chars().next());
+        let previous = before
+            .text
+            .get(..at)
+            .and_then(|ahead| ahead.chars().next_back());
+        !self.one_word && typed.is_some_and(|c| !is_word(c)) && previous.is_some_and(is_word)
     }
 
     /// Puts back the text as it was before the last step, saying whether there was one.
@@ -641,6 +657,26 @@ mod tests {
         type_in(&mut field, "!");
         assert!(field.undo());
         assert_eq!(field.text(), "Wario");
+    }
+
+    #[test]
+    fn a_sentence_typed_in_one_go_is_undone_a_word_at_a_time() {
+        let mut field = buffer("");
+        type_in(&mut field, "Mario and  Luigi!");
+        assert!(field.undo());
+        assert_eq!(field.text(), "Mario and  Luigi");
+        assert!(field.undo());
+        assert_eq!(field.text(), "Mario and");
+        assert!(field.undo());
+        assert_eq!(field.text(), "Mario");
+        assert!(field.undo());
+        assert_eq!(field.text(), "");
+        assert!(!field.undo());
+        // A masked field is one word: its steps would show where its spaces are.
+        field.set_one_word(true);
+        type_in(&mut field, "two words");
+        assert!(field.undo());
+        assert_eq!(field.text(), "");
     }
 
     #[test]

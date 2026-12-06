@@ -78,6 +78,7 @@ impl Panel {
                         GameFile::Recomp => this.preferences.recomp = Some(path),
                     }
                     this.save_preferences();
+                    this.refresh_recomp_refusal();
                     if matches!(file, GameFile::Sm64Rom | GameFile::B3313Patch) {
                         this.build_game(cx);
                     }
@@ -126,6 +127,7 @@ impl Panel {
                     Ok(built) => {
                         this.preferences.rom = Some(built.rom);
                         this.save_preferences();
+                        this.refresh_recomp_refusal();
                         // Which version it is decides who the player can share a session with.
                         let ready = format!("The game is ready: B3313 {}", built.game.name);
                         this.show_toast(ToastTone::Success, ready);
@@ -144,14 +146,15 @@ impl Panel {
     #[cfg(windows)]
     fn download_recomp(&mut self, cx: &mut Context<Self>) {
         use b3313_bridge::recomp_download::RELEASE;
-        if self.play.downloading.is_some() {
+        // Closing, the window would leave it to run on alone.
+        if self.play.downloading.is_some() || self.closing.agreed() {
             return;
         }
         let Some(folder) = b3313_bridge::files::folder() else {
             self.report_problem("There is no folder to keep the recompiled game in.".to_owned());
             return;
         };
-        let download = RecompDownload::default();
+        let mut download = RecompDownload::default();
         // A program the player chooses meanwhile is theirs, and stays.
         let chosen_before = self.preferences.recomp.clone();
         let (progress, cancel) = (Arc::clone(&download.progress), Arc::clone(&download.cancel));
@@ -166,9 +169,12 @@ impl Panel {
                     RELEASE.install_from(&folder, &progress, last_used.as_deref(), &cancel);
                 let _ = sender.send(installed);
             });
-        if let Err(error) = started {
-            self.report_problem(format!("Could not start the download: {error}."));
-            return;
+        match started {
+            Ok(thread) => download.thread = Some(thread),
+            Err(error) => {
+                self.report_problem(format!("Could not start the download: {error}."));
+                return;
+            }
         }
         self.play.downloading = Some(download);
         // The bytes shown go on changing while the download runs, until it ends.
@@ -218,9 +224,17 @@ impl Panel {
                 );
                 self.show_toast(ToastTone::Success, stopped);
             }
+            Downloaded::DoneBeforeStopping => {
+                let done = format!(
+                    "B3313 Recompiled {} was already downloaded; the game chosen stays as it was",
+                    RELEASE.version
+                );
+                self.show_toast(ToastTone::Success, done);
+            }
             Downloaded::Chosen(program) => {
                 self.preferences.recomp = Some(program);
                 self.save_preferences();
+                self.refresh_recomp_refusal();
                 let ready = format!("B3313 Recompiled {} is ready", RELEASE.version);
                 self.show_toast(ToastTone::Success, ready);
             }
@@ -234,6 +248,37 @@ impl Panel {
                 self.show_toast(ToastTone::Success, ready);
             }
             Downloaded::Failed(message) => self.report_problem(message),
+        }
+    }
+
+    /// Whether the recompiled game is being downloaded.
+    pub(in crate::app) const fn downloading(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.play.downloading.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            // Nothing is downloaded there.
+            let _ = self;
+            false
+        }
+    }
+
+    /// Stops the recompiled game's download, if one runs, as the window closes: Windows' curl
+    /// is a program of its own, which would go on writing the download with the panel gone,
+    /// beside the next one's. The thread that ends curl, for the window to give a moment.
+    pub(in crate::app) fn stop_download(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        #[cfg(windows)]
+        {
+            let download = self.play.downloading.as_mut()?;
+            download.cancel.store(true, Ordering::Relaxed);
+            download.thread.take()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self;
+            None
         }
     }
 
@@ -302,6 +347,11 @@ impl Panel {
             ),
             RecompOffer::Unplayable(why) => ("recomp-download", "Download".to_owned(), why, false),
         };
+        let (tooltip, offered) = if self.closing.agreed() {
+            (crate::app::closing::CLOSING.to_owned(), false)
+        } else {
+            (tooltip, offered)
+        };
         Button::new(id, text)
             .small()
             .enabled(offered)
@@ -362,12 +412,17 @@ impl Panel {
         })
     }
 
-    /// Why the recompiled game chosen cannot play the player's game, if it is the release this
-    /// panel downloads and does not play that version, in the bridge's words: said beside the
-    /// choice, and by Join, which starts nothing for it.
-    pub(super) fn recomp_refusal(&self) -> Option<String> {
-        let program = self.preferences.recomp.as_deref()?;
-        crate::join::recomp_cannot_play(program, self.preferences.rom.as_deref()?)
+    /// Works out again why the recompiled game chosen cannot play the player's game, if it is
+    /// the release this panel downloads and does not play that version, in the bridge's words:
+    /// said beside the choice, and by Join, which starts nothing for it. Done when either is
+    /// chosen and when a page that says it comes into view, as it reads their files, and not
+    /// each time it is drawn.
+    pub(in crate::app) fn refresh_recomp_refusal(&mut self) {
+        let (recomp, rom) = (&self.preferences.recomp, &self.preferences.rom);
+        self.play.recomp_refusal = recomp
+            .as_deref()
+            .zip(rom.as_deref())
+            .and_then(|(program, rom)| crate::join::recomp_cannot_play(program, rom));
     }
 
     /// The name other players see, which the next Join uses.
@@ -492,6 +547,7 @@ impl Panel {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.preferences.recomp = None;
                     this.save_preferences();
+                    this.refresh_recomp_refusal();
                     cx.notify();
                 }))
         });
@@ -505,7 +561,7 @@ impl Panel {
         };
         // A recompiled game that cannot play the player's game says so where it is named.
         let refusal = (file == GameFile::Recomp)
-            .then(|| self.recomp_refusal())
+            .then(|| self.play.recomp_refusal.clone())
             .flatten();
         let tip = match (refusal, path) {
             (Some(refusal), _) => refusal,
@@ -713,8 +769,8 @@ impl Panel {
             .child(self.game_file_row(theme, GameFile::Recomp, cx))
             .when(self.preferences.recomp.is_some(), |fields| {
                 // Join refuses it with the same words, starting nothing.
-                fields.child(match self.recomp_refusal() {
-                    Some(refusal) => hint(theme, &refusal).text_color(theme.danger),
+                fields.child(match &self.play.recomp_refusal {
+                    Some(refusal) => hint(theme, refusal).text_color(theme.danger),
                     None => hint(theme, RECOMP_MEANING),
                 })
             })
@@ -781,9 +837,11 @@ fn recomp_offer(
 #[cfg(windows)]
 #[derive(Debug, PartialEq, Eq)]
 enum Downloaded {
-    /// The player stopped it: nothing is chosen for it, even if it was done before it could
-    /// stop, as the player asked for no change.
+    /// The player stopped it: nothing is chosen for it, as the player asked for no change.
     Stopped,
+    /// The player asked it to stop once it could no longer, as while it was unpacked: it is
+    /// downloaded, and still not chosen.
+    DoneBeforeStopping,
     /// The program, to choose.
     Chosen(std::path::PathBuf),
     /// The program, left beside the one the player chose by hand while it downloaded.
@@ -799,6 +857,7 @@ impl Downloaded {
         chosen_since: bool,
     ) -> Self {
         match installed {
+            Ok(_) if cancelled => Self::DoneBeforeStopping,
             _ if cancelled => Self::Stopped,
             Ok(program) if chosen_since => Self::Beside(program),
             Ok(program) => Self::Chosen(program),
@@ -807,13 +866,14 @@ impl Downloaded {
     }
 }
 
-/// The recompiled game's download under way: the bytes in so far, and whether the player asked
-/// for it to stop.
+/// The recompiled game's download under way: the bytes in so far, whether the player asked for
+/// it to stop, and its thread, until the window, closing, takes it to wait for.
 #[cfg(windows)]
 #[derive(Debug, Default)]
 pub(super) struct RecompDownload {
     progress: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Why Join cannot go ahead with what is to run the game, if it cannot: of the `RetroArch`
@@ -872,8 +932,8 @@ mod tests {
         assert_eq!(recomp_offer(Some(&own), Some(folder), None), None);
     }
 
-    /// A download the player stopped chooses nothing, done or not; one done chooses its program
-    /// unless the player chose another by hand meanwhile.
+    /// A download the player stopped chooses nothing, done or not, and says which it was; one
+    /// done chooses its program unless the player chose another by hand meanwhile.
     #[cfg(windows)]
     #[test]
     fn a_stopped_download_changes_nothing_and_a_finished_one_respects_a_choice_since() {
@@ -882,9 +942,10 @@ mod tests {
         let program = PathBuf::from("Game.exe");
         let stopped = || Err("The download was stopped.".to_owned());
         assert_eq!(Downloaded::of(stopped(), true, false), Downloaded::Stopped);
+        // Asked to stop while it was unpacked, which runs to its end.
         assert_eq!(
             Downloaded::of(Ok(program.clone()), true, false),
-            Downloaded::Stopped
+            Downloaded::DoneBeforeStopping
         );
         assert_eq!(
             Downloaded::of(Ok(program.clone()), false, false),
