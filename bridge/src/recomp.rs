@@ -71,12 +71,19 @@ impl Recomp {
     /// Fails if it cannot be started, or ends at once, as it does for any ROM but the one it
     /// was made from: the error then says the last thing it printed.
     pub fn start(&self, rom: &Path, log: &Path) -> io::Result<u32> {
+        // It runs from a folder of its own, where a path relative to this one's would lead
+        // elsewhere: both are given whole.
+        let program = Self::new(std::path::absolute(&self.program)?);
+        let rom = std::path::absolute(rom)?;
+        if let Some(folder) = log.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+            std::fs::create_dir_all(folder)?;
+        }
         let output = File::create(log)?;
-        let mut command = Command::new(&self.program);
+        let mut command = Command::new(&program.program);
         command
             .arg("--rom")
-            .arg(rom)
-            .current_dir(self.folder())
+            .arg(&rom)
+            .current_dir(program.folder())
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
@@ -104,12 +111,28 @@ impl Recomp {
         Ok(pid)
     }
 
+    /// The folder it keeps its saves in: beside `portable.txt` in the folder it runs from, as a
+    /// release has it, or else in its own folder of the user's, as one built by hand keeps
+    /// them. None where there is no such folder.
+    fn save_folder(&self) -> Option<PathBuf> {
+        let folder = self.folder();
+        let data = if folder.join("portable.txt").is_file() {
+            folder
+        } else {
+            data_folder()?
+        };
+        Some(data.join("saves"))
+    }
+
     /// The save files it keeps, one for each game it was made for.
     ///
     /// # Errors
     /// Fails if its save folder is there but cannot be read.
     fn saves(&self) -> io::Result<Vec<PathBuf>> {
-        match std::fs::read_dir(self.folder().join("saves")) {
+        let Some(folder) = self.save_folder() else {
+            return Ok(Vec::new());
+        };
+        match std::fs::read_dir(folder) {
             Ok(entries) => Ok(entries
                 .filter_map(|entry| Some(entry.ok()?.path()))
                 .filter(|path| path.extension().is_some_and(|kind| kind == "bin"))
@@ -129,6 +152,28 @@ impl Recomp {
     pub fn back_up_saves(&self, backups: &Path) -> io::Result<usize> {
         crate::emulator::back_up(&self.saves()?, &backups.join(BACKUPS))
     }
+}
+
+/// The name the program keeps its data under where it has no `portable.txt`.
+const PROGRAM_ID: &str = "B3313Recompiled";
+
+/// Where the program keeps its data without `portable.txt`, as its runtime decides
+/// (`get_app_folder_path` in `RecompFrontend`): under the user's local application data.
+#[cfg(windows)]
+fn data_folder() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|folder| !folder.is_empty())?;
+    Some(PathBuf::from(local).join(PROGRAM_ID))
+}
+
+/// Where the program keeps its data without `portable.txt`, as its runtime decides: the folder
+/// `APP_FOLDER_PATH` names, or else `~/.config/<its name>`.
+#[cfg(not(windows))]
+fn data_folder() -> Option<PathBuf> {
+    let named = |name| std::env::var_os(name).filter(|value: &std::ffi::OsString| !value.is_empty());
+    if let Some(folder) = named("APP_FOLDER_PATH") {
+        return Some(PathBuf::from(folder));
+    }
+    Some(PathBuf::from(named("HOME")?).join(".config").join(PROGRAM_ID))
 }
 
 /// Starts the program with no console window of its own, which a program built as a console
@@ -176,11 +221,14 @@ mod tests {
         std::fs::remove_dir_all(checkout)
     }
 
-    /// Its saves are the `.bin` files of its save folder, and none before it has played.
+    /// Its saves are the `.bin` files of its save folder, and none before it has played; they
+    /// are copied aside into a folder of its own.
     #[test]
     fn its_saves_are_found_beside_its_assets() -> std::io::Result<()> {
         let folder = scratch("saves");
         std::fs::create_dir_all(folder.join("assets"))?;
+        // A release keeps its data beside itself, as `portable.txt` tells it.
+        std::fs::write(folder.join("portable.txt"), "")?;
         let program = Recomp::new(folder.join("Game.exe"));
         assert_eq!(program.saves()?, Vec::<PathBuf>::new());
         std::fs::create_dir_all(folder.join("saves"))?;
@@ -190,7 +238,62 @@ mod tests {
             program.saves()?,
             [folder.join("saves").join("b3313.a2ae.mp.bin")]
         );
+        let backups = folder.join("backups");
+        assert_eq!(program.back_up_saves(&backups)?, 1);
+        assert!(backups.join(super::BACKUPS).is_dir());
         std::fs::remove_dir_all(folder)
+    }
+
+    /// One built by hand, with no `portable.txt`, keeps its saves in the user's own folder
+    /// for it, not beside itself.
+    #[test]
+    fn without_portable_txt_its_saves_are_in_the_users_folder() -> std::io::Result<()> {
+        let folder = scratch("not-portable");
+        std::fs::create_dir_all(folder.join("assets"))?;
+        std::fs::create_dir_all(folder.join("saves"))?;
+        let program = Recomp::new(folder.join("Game.exe"));
+        let kept = program.save_folder();
+        std::fs::remove_dir_all(&folder)?;
+        let Some(kept) = kept else {
+            unreachable!("this PC has a folder for programs' data");
+        };
+        assert_ne!(kept, folder.join("saves"));
+        assert!(kept.ends_with(Path::new(super::PROGRAM_ID).join("saves")), "{kept:?}");
+        Ok(())
+    }
+
+    /// The ROM and the program are given whole, as it runs from a folder of its own, and its
+    /// log is written into a folder made for it.
+    #[test]
+    fn a_rom_named_from_here_is_found_from_where_it_runs() -> std::io::Result<()> {
+        let folder = scratch("relative");
+        std::fs::create_dir_all(folder.join("assets"))?;
+        // A program that prints the ROM it was given, and ends.
+        #[cfg(windows)]
+        let program = {
+            let program = folder.join("Game.bat");
+            std::fs::write(&program, "@echo %~2\r\n")?;
+            program
+        };
+        #[cfg(not(windows))]
+        let program = {
+            use std::os::unix::fs::PermissionsExt as _;
+            let program = folder.join("Game");
+            std::fs::write(&program, "#!/bin/sh\necho \"$2\"\n")?;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+            program
+        };
+        let log = folder.join("not made yet").join("recomp.log");
+        let started = Recomp::new(program).start(Path::new("the-rom.z64"), &log);
+        let whole = std::env::current_dir()?.join("the-rom.z64");
+        std::fs::remove_dir_all(&folder)?;
+        let Err(ended) = started else {
+            unreachable!("the program ends at once");
+        };
+        let said = ended.to_string();
+        assert!(said.contains("ended at once"), "{said}");
+        assert!(said.ends_with(&whole.display().to_string()), "{said}");
+        Ok(())
     }
 
     /// A program that ends at once, as the recompiled game does for a ROM it was not made

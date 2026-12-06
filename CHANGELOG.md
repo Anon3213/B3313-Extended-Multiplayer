@@ -97,6 +97,10 @@ other of new games, so each must be this version or newer.
   after its ROM, and the recompiled game's in `B3313 Recompiled`, 30 of each. Kept together,
   joining with one version after another copied each save again every time, and 30 joins of
   one version pushed out the copies of the others. Copies made before stay where they were.
+- **The recompiled game finds a ROM or program given by a path from the current folder**, as
+  `b3313-bridge play --recomp build\Game.exe --rom game.z64`, and one built by hand without
+  `portable.txt` has its saves copied aside before each join: they are in
+  `%LOCALAPPDATA%\B3313Recompiled\saves`, where the bridge did not look.
 
 ## 0.5.2
 
