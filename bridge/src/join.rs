@@ -53,7 +53,9 @@ pub enum Notice {
 mod headline {
     pub const PANEL_FAULT: &str = "Program fault";
     pub const DID_NOT_JOIN: &str = "Did not join";
-    pub const WRONG_PASSWORD: &str = "Wrong password";
+    /// Not "wrong": a server that has seen too many wrong passwords from the player's network
+    /// refuses the right one too, for a minute.
+    pub const WRONG_PASSWORD: &str = "Password refused";
     pub const COULD_NOT_JOIN: &str = "Could not join";
     pub const NOT_A_KEY: &str = "Not a server's key";
     pub const SERVER_NOT_FOUND: &str = "Server not found";
@@ -602,7 +604,7 @@ impl Request {
 
     /// What the session needs, read and looked up, with the game ready for it; or why that
     /// failed.
-    fn ready(self, stop: &AtomicBool, notify: &Sender<Notice>) -> Result<Ready, Failure> {
+    fn ready(mut self, stop: &AtomicBool, notify: &Sender<Notice>) -> Result<Ready, Failure> {
         let failed = |headline: &'static str| move |reason: String| (headline, reason, None);
         // Before the emulator is started, which a mistyped name or key should not do.
         let (name, key) = read_server(&self.server).map_err(failed(headline::NOT_A_KEY))?;
@@ -637,6 +639,9 @@ impl Request {
         // was kept for its address: one kept from before the server was set up anew would
         // refuse its own owner.
         let server_key = own.as_ref().map(|hosting| hosting.key).or(key);
+        // Refused as the session would refuse it, before the server is asked or a game started.
+        let host_password = host_password_for(own, std::mem::take(&mut self.host_password));
+        session::check_host_password(&host_password).map_err(|error| not_joined(&error))?;
         let terms = self.ask((server, server_key), game, stop)?;
         let server_save = plays_servers_save(terms, self.pid)?;
         if server_save && self.chosen_recomp().is_some() {
@@ -679,7 +684,6 @@ impl Request {
                 return Err(left());
             }
         }
-        let host_password = host_password_for(own, self.host_password);
         let options = Options {
             rom: rom_for_session(rom),
             pid,
@@ -984,6 +988,55 @@ mod tests {
             host_password_for(Some(own), typed()),
             "made up by the panel"
         );
+        Ok(())
+    }
+
+    /// A host password the server could never take is refused before the server is asked or
+    /// a game started, in the words a session would refuse it with.
+    #[test]
+    fn a_host_password_that_cannot_be_sent_is_refused_before_anything_starts() -> io::Result<()> {
+        let (folder, _) = scratch("unsendable-host-password");
+        let rom = folder.join("game.z64");
+        std::fs::write(&rom, [0; 0x1040])?;
+        // A server that is there and never answers, which a join would wait out.
+        let silent = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let request = super::Request {
+            rom,
+            sources: None,
+            pid: None,
+            recomp: None,
+            server: silent.local_addr()?.to_string(),
+            password: String::new(),
+            host_password: "é".to_owned(),
+            name: String::new(),
+            outfit: None,
+            chat_key: None,
+            chat_seconds: 8,
+            chat_lines: 6,
+            chat_on_hover: false,
+            chat_size: crate::text::ChatSize::Normal,
+            minimap: true,
+            map_key: None,
+            health: true,
+            timer: true,
+            bot_port: None,
+            hosting: None,
+            bot_of: None,
+        };
+        let (notify, notices) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        let ready = request.ready(&std::sync::atomic::AtomicBool::new(false), &notify);
+        let _ = std::fs::remove_dir_all(&folder);
+
+        let Err((_, reason, _)) = ready else {
+            return Err(io::Error::other("ready to join"));
+        };
+        assert!(
+            reason.contains("The host password may hold only"),
+            "{reason}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(notices.try_recv().is_err(), "something was started");
         Ok(())
     }
 }

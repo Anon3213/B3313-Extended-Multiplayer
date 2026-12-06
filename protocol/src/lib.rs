@@ -927,10 +927,7 @@ impl Packet {
                 out.push(outfit.map_or(NO_OUTFIT, Outfit::code));
                 // None unless one the decoder takes: any other would have the whole packet
                 // refused, name and token too, and a password cut short is a wrong one.
-                let is_sendable = host_password.len() <= MAX_HOST_PASSWORD_LENGTH
-                    && host_password
-                        .bytes()
-                        .all(|byte| (0x20..=0x7E).contains(&byte));
+                let is_sendable = chat::is_sendable_host_password(host_password.as_bytes());
                 encode_text(out, if is_sendable { host_password } else { "" });
                 // A length, as a text's, of none or one whole token.
                 let token = returning.as_ref().map_or(&[][..], |token| token.bytes());
@@ -1300,8 +1297,7 @@ impl Reader<'_> {
             code => Some(Outfit::from_code(code).ok_or(DecodeError::Malformed)?),
         };
         let password = self.text()?;
-        let is_printable = password.iter().all(|byte| (0x20..=0x7E).contains(byte));
-        if password.len() > MAX_HOST_PASSWORD_LENGTH || !is_printable {
+        if !chat::is_sendable_host_password(password) {
             return Err(DecodeError::Malformed);
         }
         let host_password = String::from_utf8_lossy(password).into_owned();

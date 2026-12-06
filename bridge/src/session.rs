@@ -10,6 +10,7 @@ mod api;
 mod finding;
 mod rejoin;
 
+pub(crate) use api::check_host_password;
 pub use api::{
     End, Event, GAME_FOUND, HEADLINE_MOST, Input, LOOKING_FOR_GAME, Options, describe_wrong_rom,
 };
@@ -608,6 +609,41 @@ impl Session {
         Ok(())
     }
 
+    /// Takes in a game found ready that was not when last seen: reset, it has started again.
+    /// Its rings count from nothing and nobody is shown in it, so what is kept of the game that
+    /// was would be wrong for this one. Nothing if it was ready when last seen.
+    ///
+    /// # Errors
+    /// Fails, as `is_other_game` tells, if it started again as another version, as from the
+    /// emulator's menu, with the same mailbox: nothing of this session is written into it. Or
+    /// fails if its memory cannot be read or written.
+    fn take_ready_again<M: ProcessMemory>(
+        &mut self,
+        mailbox: &Mailbox<M>,
+        people: &mut People,
+    ) -> io::Result<()> {
+        if self.unready_since.take().is_none() {
+            return Ok(());
+        }
+        self.refuse_other_game(mailbox)?;
+        self.rings = HitRings::default();
+        self.shown = ShownPlayers::default();
+        self.names_told = NamesTold::default();
+        self.ping_told = PingTold::default();
+        self.frames_run = None;
+        self.objects.game_started_again();
+        self.stars = StarWatch::default();
+        self.vitals.game_started_again();
+        people.game_started_again();
+        // The session's world again, before the game makes its first level: the server sends
+        // it only now and then, and a level made from the game's own world numbers its objects
+        // unlike everyone else's.
+        if let Some(world) = &self.world {
+            mailbox.write_session_world(world)?;
+        }
+        Ok(())
+    }
+
     /// One turn of the session: sends what is due, draws the others, and takes in what arrived.
     /// `over_chat` says the mouse rests on the game's chat, which then shows. Returns why the
     /// server removed this player, if it did.
@@ -626,35 +662,15 @@ impl Session {
         let readable = self.readiness.insert(mailbox.is_ready());
         let ready = readable.as_ref().is_ok_and(|&ready| ready);
         let can_read = readable.is_ok();
-        if !ready {
+        if ready {
+            self.take_ready_again(mailbox, people)?;
+        } else {
             let since = *self.unready_since.get_or_insert(now);
             let is_long = now.saturating_duration_since(since) >= WRONG_ROM_AFTER;
             if can_read && !self.said_wrong_rom && is_long {
                 // Without this the player is in the session, sees nobody, and is told nothing.
                 self.said_wrong_rom = true;
                 events(Event::WrongRom(mailbox.mailbox_version()?));
-            }
-        } else if self.unready_since.take().is_some() {
-            // Started again as another version, as from the emulator's menu, with the same
-            // mailbox: nothing of this session is to be written into it.
-            self.refuse_other_game(mailbox)?;
-            // Marked now and not at the last step: the game was reset and has started again.
-            // Its rings count from nothing and nobody is shown in it, so what is kept of the
-            // game that was would be wrong for this one.
-            self.rings = HitRings::default();
-            self.shown = ShownPlayers::default();
-            self.names_told = NamesTold::default();
-            self.ping_told = PingTold::default();
-            self.frames_run = None;
-            self.objects.game_started_again();
-            self.stars = StarWatch::default();
-            self.vitals.game_started_again();
-            people.game_started_again();
-            // The session's world again, before the game makes its first level: the server
-            // sends it only now and then, and a level made from the game's own world numbers
-            // its objects unlike everyone else's.
-            if let Some(world) = &self.world {
-                mailbox.write_session_world(world)?;
             }
         }
         if self.sends.is_due(now) {

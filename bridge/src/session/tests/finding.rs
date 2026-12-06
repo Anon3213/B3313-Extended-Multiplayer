@@ -10,8 +10,8 @@ use crate::people::People;
 use crate::ram::N64Ram;
 use crate::ram::testing::FakeProcess;
 use crate::session::finding::{
-    FIND_AGAIN_FOR, LOOK_AGAIN_EVERY, LOOK_AGAIN_MOST, LOOK_ELSEWHERE_AFTER, Left, Lookout,
-    see_to_game,
+    FIND_AGAIN_FOR, LOOK_AGAIN_EVERY, LOOK_AGAIN_MOST, LOOK_AGAIN_SOON, LOOK_ELSEWHERE_AFTER, Left,
+    Lookout, see_to_game,
 };
 use crate::session::rejoin::{Link, rejoin};
 use crate::session::testing::options;
@@ -193,7 +193,8 @@ fn a_game_left_standing_where_it_was_is_followed_to_where_it_runs_now() -> io::R
 
         // The game is running elsewhere: seen at the next look, and not before, as each
         // look reads all the memory the emulator has in use; and found to run at the look
-        // after, which, with the game standing still where it was, waits twice as long.
+        // after, which comes soon, though the game standing still where it was would have
+        // the next look wait twice as long as the last.
         start_game(&process, ELSEWHERE, &rom, 1)?;
         let too_soon = later + LOOK_AGAIN_EVERY / 2;
         assert!(look(&mut mailbox, &mut session, too_soon).is_ok());
@@ -201,10 +202,10 @@ fn a_game_left_standing_where_it_was_is_followed_to_where_it_runs_now() -> io::R
         let later = later + LOOK_AGAIN_EVERY;
         assert!(look(&mut mailbox, &mut session, later).is_ok());
         assert_eq!(mailbox.ram().base(), 0);
-        let too_soon = later + LOOK_AGAIN_EVERY;
+        let too_soon = later + LOOK_AGAIN_SOON / 2;
         assert!(look(&mut mailbox, &mut session, too_soon).is_ok());
         assert_eq!(mailbox.ram().base(), 0);
-        assert!(look(&mut mailbox, &mut session, later + LOOK_AGAIN_EVERY * 2).is_ok());
+        assert!(look(&mut mailbox, &mut session, later + LOOK_AGAIN_SOON).is_ok());
         assert_eq!(mailbox.ram().base(), ELSEWHERE);
         assert_eq!(told, ["found"]);
 

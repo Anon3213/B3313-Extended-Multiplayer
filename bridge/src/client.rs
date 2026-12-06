@@ -33,10 +33,11 @@ const PINGS_IN_FLIGHT: usize = 8;
 const POLL_STEP: Duration = Duration::from_millis(1);
 /// The server sends a snapshot every tick, so this much silence means it is gone.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a join waits on, once refused outside the handshake (`is_unproven_refusal`), for
-/// an Accept that says otherwise: nobody seals such a refusal, and anyone who can send from the
-/// server's address could have sent one. The server's own answer comes within a round trip,
-/// and a refusal it means is told when the wait is over.
+/// How long a join waits on, once refused outside the handshake (of the password, or of the
+/// protocol's version), for an Accept that says otherwise: nobody seals such a refusal, and
+/// anyone who can send from the server's address could have sent one. The server's own answer
+/// comes within a round trip, and a refusal it means is told when the wait is over, and is
+/// final: a join tried again would show the server a wrong password more.
 const REFUSAL_SETTLES: Duration = Duration::from_millis(1500);
 /// How often, at most, the bridge tells the server how far it has taken the events it sends
 /// again until told: as often as the server sends them again, once a tick.
@@ -246,15 +247,21 @@ pub fn wrong_server(error: &io::Error) -> Option<WrongServer> {
     error.get_ref()?.downcast_ref().copied()
 }
 
-/// Why a join was refused by the server: the session's password was wrong. Its own type, as
-/// other refusals share its kind, `PermissionDenied`: on Linux, the emulator's memory that the
-/// system will not let the bridge read.
+/// Why a join was refused by the server: the session's password was wrong, or the server keeps
+/// out for a minute a network that showed it a few wrong ones. Its own type, as other refusals
+/// share its kind, `PermissionDenied`: on Linux, the emulator's memory that the system will not
+/// let the bridge read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrongPassword;
 
 impl fmt::Display for WrongPassword {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the session password is wrong")
+        // A server refuses an address whose network showed it a few wrong passwords just now
+        // in the same words, whatever password comes from it: someone else may share it.
+        f.write_str(
+            "the session password is wrong, or was tried wrong too often from your network just \
+             now; if it is right, wait a minute and try again",
+        )
     }
 }
 
@@ -288,17 +295,6 @@ impl fmt::Display for OtherVersion {
 }
 
 impl std::error::Error for OtherVersion {}
-
-/// Whether `error` is a refusal the server says outside the handshake, of the password or of
-/// the protocol's version: sealed by nobody, so anyone who can send from the server's address
-/// could have said it in its place.
-#[must_use]
-pub fn is_unproven_refusal(error: &io::Error) -> bool {
-    is_wrong_password(error)
-        || error
-            .get_ref()
-            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<OtherVersion>)
-}
 
 /// Why a join was refused by the server: its session has every place taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1410,12 +1406,22 @@ mod tests {
         }
     }
 
-    /// A link to `server` on which someone sends the bridge a refusal of its password, as from
-    /// the server, at once each of the first two times it asks: before it has a cookie, and as
-    /// it shows its password, ahead of the server's answer. Its threads run until the test
-    /// ends.
-    fn link_with_a_forged_refusal(
+    /// What someone between a bridge and its server does with a Hello: the datagrams sent to
+    /// the bridge, as from the server, ahead of whatever the server answers, and whether the
+    /// Hello goes on to the server.
+    struct Forged {
+        sent: Vec<Vec<u8>>,
+        passed: bool,
+    }
+
+    /// Someone between a bridge and its server, asked what to do with each Hello by its cookie.
+    type Forger = Box<dyn FnMut(u64) -> Forged + Send>;
+
+    /// A link to `server` on which `forge` is asked what to do with each Hello whose cookie
+    /// it is given. Its threads run until the test ends.
+    fn forging_link(
         server: std::net::SocketAddr,
+        mut forge: impl FnMut(u64) -> Forged + Send + 'static,
     ) -> io::Result<std::net::SocketAddr> {
         use std::net::{Ipv4Addr, UdpSocket};
         use std::sync::{Arc, Mutex};
@@ -1427,21 +1433,24 @@ mod tests {
         let (out_near, out_far, out_bridge) = (near.clone(), far.clone(), bridge.clone());
         std::thread::spawn(move || {
             let mut buffer = [0; 2048];
-            let forged = Packet::Rejected(RejectReason::WrongPassword).encode();
-            let mut asked = 0;
             while let Ok((length, from)) = out_near.recv_from(&mut buffer) {
                 if let Ok(mut bridge) = out_bridge.lock() {
                     *bridge = Some(from);
                 }
-                let shows_password = Packet::decode(buffer.get(..length).unwrap_or_default())
-                    .is_ok_and(
-                        |hello| matches!(hello, Packet::Hello { cookie, .. } if cookie != 0),
-                    );
-                if asked == 0 || (asked == 1 && shows_password) {
-                    asked += 1;
-                    let _ = out_near.send_to(&forged, from);
+                let datagram = buffer.get(..length).unwrap_or_default();
+                let forged = match Packet::decode(datagram) {
+                    Ok(Packet::Hello { cookie, .. }) => forge(cookie),
+                    _ => Forged {
+                        sent: Vec::new(),
+                        passed: true,
+                    },
+                };
+                for sent in &forged.sent {
+                    let _ = out_near.send_to(sent, from);
                 }
-                let _ = out_far.send(buffer.get(..length).unwrap_or_default());
+                if forged.passed {
+                    let _ = out_far.send(datagram);
+                }
             }
         });
         std::thread::spawn(move || {
@@ -1453,6 +1462,73 @@ mod tests {
             }
         });
         Ok(address)
+    }
+
+    /// A refusal of the password, as the server would send it.
+    fn forged_wrong_password() -> Vec<u8> {
+        Packet::Rejected(RejectReason::WrongPassword).encode()
+    }
+
+    /// Someone who sends the bridge a refusal of its password at once each of the first two
+    /// times it asks: before it has a cookie, and as it shows its password, ahead of the
+    /// server's answer.
+    fn refusing_twice() -> impl FnMut(u64) -> Forged + Send + 'static {
+        let mut asked = 0;
+        move |cookie| {
+            let mut sent = Vec::new();
+            if asked == 0 || (asked == 1 && cookie != 0) {
+                asked += 1;
+                sent.push(forged_wrong_password());
+            }
+            Forged { sent, passed: true }
+        }
+    }
+
+    /// Someone who answers the bridge's first Hello with a refusal of its version, ahead of
+    /// the server's Challenge: one that needs no password to make.
+    fn refusing_the_version() -> impl FnMut(u64) -> Forged + Send + 'static {
+        let mut asked = 0;
+        move |_| {
+            asked += 1;
+            let mut refusal = forged_wrong_password();
+            if let Some(byte) = refusal.get_mut(4) {
+                *byte = PROTOCOL_VERSION + 1;
+            }
+            let sent = if asked == 1 {
+                vec![refusal]
+            } else {
+                Vec::new()
+            };
+            Forged { sent, passed: true }
+        }
+    }
+
+    /// Someone who keeps the bridge's first Hellos from the server and answers with a
+    /// Challenge of their own, then refuses the password shown for it, ahead of the
+    /// server's real Challenge, which that Hello then brings.
+    fn challenging_then_refusing() -> impl FnMut(u64) -> Forged + Send + 'static {
+        const FORGED_COOKIE: u64 = 0x5EED;
+        let mut refused = false;
+        move |cookie| match cookie {
+            0 => Forged {
+                sent: vec![
+                    Packet::Challenge {
+                        cookie: FORGED_COOKIE,
+                        salt: [9; 16],
+                    }
+                    .encode(),
+                ],
+                passed: false,
+            },
+            FORGED_COOKIE if !std::mem::replace(&mut refused, true) => Forged {
+                sent: vec![forged_wrong_password()],
+                passed: true,
+            },
+            _ => Forged {
+                sent: Vec::new(),
+                passed: true,
+            },
+        }
     }
 
     /// A refusal outside the handshake proves nothing: one forged does not keep a player out
@@ -1470,9 +1546,19 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| serve(&socket, config, &stop, |_| {}));
             let _stopping = StopOnDrop(&stop);
-            let forging = link_with_a_forged_refusal(server)?;
-            let joined = Connection::join_within(forging, "right", 0, Duration::from_secs(5));
-            assert!(joined.is_ok(), "{:?}", joined.err());
+            let forgeries: [(&str, Forger); 3] = [
+                ("refusing twice", Box::new(refusing_twice())),
+                ("refusing the version", Box::new(refusing_the_version())),
+                (
+                    "challenging then refusing",
+                    Box::new(challenging_then_refusing()),
+                ),
+            ];
+            for (forgery, forge) in forgeries {
+                let forging = forging_link(server, forge)?;
+                let joined = Connection::join_within(forging, "right", 0, Duration::from_secs(5));
+                assert!(joined.is_ok(), "{forgery}: {:?}", joined.err());
+            }
 
             let started = Instant::now();
             let refused = Connection::join_within(server, "wrong", 0, Duration::from_secs(10));

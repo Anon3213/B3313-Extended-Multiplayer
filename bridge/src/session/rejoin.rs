@@ -4,9 +4,7 @@
 use super::api::{End, Event, Options};
 use super::finding::{Lookout, see_to_game};
 use super::{Session, is_other_game};
-use crate::client::{
-    Connection, JOIN_TIMEOUT, is_no_network, is_session_full, is_unproven_refusal, resolve_within,
-};
+use crate::client::{Connection, JOIN_TIMEOUT, is_no_network, is_session_full, resolve_within};
 use crate::mailbox::Mailbox;
 use crate::people::People;
 use crate::ram::ProcessMemory;
@@ -93,7 +91,7 @@ pub(super) fn rejoin<M: ProcessMemory>(
     let mut server = options.server;
     link.people.lose_link();
     let deadline = Instant::now() + REJOIN_FOR;
-    // The last refusal that may not last, to say why if the time runs out.
+    // The session found full, to say why if the time runs out.
     let mut refused = None;
     let mut said_full = false;
     let joined = loop {
@@ -156,14 +154,12 @@ pub(super) fn rejoin<M: ProcessMemory>(
                 refused = Some(error);
                 thread::sleep(REJOIN_PAUSE.saturating_sub(now.elapsed()));
             }
-            // Said outside the handshake, by the server or by anyone who can send from its
-            // address: not believed until the time runs out.
-            Err(error) if is_unproven_refusal(&error) => {
-                refused = Some(error);
-                thread::sleep(REJOIN_PAUSE.saturating_sub(now.elapsed()));
-            }
-            // Another server at the address, one that now wants another save played, or a
-            // session that now plays another game.
+            // Another server at the address, one that now wants another save played, a session
+            // that now plays another game, or a server of another version or password. A
+            // refusal said outside the handshake was waited on within the try for an Accept
+            // that says otherwise (`REFUSAL_SETTLES`), so one that stands is the server's own:
+            // trying again would only show the server a wrong password more, and it stops
+            // answering an address that showed it a few.
             Err(error) => return Err(End::Refused(error)),
         }
         if Instant::now() >= deadline {
@@ -234,11 +230,14 @@ pub(super) fn play_alone<M: ProcessMemory>(
 ) -> io::Result<()> {
     let ready = mailbox.is_ready();
     if !ready.as_ref().is_ok_and(|&ready| ready) {
-        // Started again, or gone from where it was: once it is back, the session's next step
-        // takes it for a game started again.
+        // Started again, or gone from where it was: taken for a game started again once it
+        // is back.
         link.session.unready_since.get_or_insert(now);
         return ready.map(|_| ());
     }
+    // As the session's step takes it: until then the game would be taken for one that may
+    // have moved, and looked for elsewhere in the emulator's memory.
+    link.session.take_ready_again(mailbox, link.people)?;
     link.session.refuse_other_game(mailbox)?;
     // Noted as the session's step notes them, so that a game that runs on is not looked for
     // elsewhere (`Session::may_have_moved`).

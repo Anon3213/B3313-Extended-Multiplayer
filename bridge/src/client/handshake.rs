@@ -3,6 +3,7 @@
 
 use super::{
     Connection, HELLO_INTERVAL, OtherVersion, Playing, REFUSAL_SETTLES, WrongPassword, is_quiet,
+    is_wrong_password,
 };
 use b3313_protocol::secure::{Binding, Channel, Initiator, Key, PublicKey, Salt, derive_key};
 use b3313_protocol::{DecodeError, MAX_DATAGRAM_SIZE, PROTOCOL_VERSION, Packet, RejectReason};
@@ -62,6 +63,11 @@ impl FirstMessages {
     /// Whether a Hello has carried a first message, and with it a proof of the password.
     fn has_shown(&self) -> bool {
         !self.made.is_empty()
+    }
+
+    /// The Challenge the newest first message was made for, which the next Hello shows.
+    fn newest(&self) -> Option<(u64, Salt)> {
+        self.made.back().map(|made| (made.cookie, made.salt))
     }
 
     /// Takes a Challenge: the newest first message is then the one made for its cookie, which
@@ -155,6 +161,14 @@ impl Connection {
         let mut first = FirstMessages::default();
         // A refusal said outside the handshake, and when it came: see `REFUSAL_SETTLES`.
         let mut refused: Option<(io::Error, Instant)> = None;
+        // Once the password was refused, the Challenge of the last first message shown. That
+        // message is not shown again: a server counts each wrong password it is shown, and
+        // stops answering an address that showed it a few. One made for a Challenge that came
+        // after is shown once, as the refusal may have been forged for a forged Challenge; a
+        // server counts a wrong password only for a cookie it gave, so that costs at most one
+        // count for each real cookie. A refusal of the version stops nothing: it shows no
+        // password, and the server's Challenge may yet come.
+        let mut hushed: Option<Option<(u64, Salt)>> = None;
         while Instant::now() < deadline {
             // Asked every `HELLO_INTERVAL`, which is as long as a receive waits.
             if !go_on() {
@@ -167,9 +181,10 @@ impl Connection {
                 break;
             }
             let asked = Instant::now();
-            // Not asked again once refused: a server counts each wrong password it is shown,
-            // and stops answering an address that showed it a few.
-            if refused.is_none() {
+            if hushed.is_none_or(|last| last != first.newest()) {
+                if hushed.is_some() {
+                    hushed = Some(first.newest());
+                }
                 let hello = first.hello(game);
                 // An error kept from an earlier send to a closed port may come back here too.
                 if let Err(error) = socket.send(&hello.encode())
@@ -205,10 +220,18 @@ impl Connection {
                         });
                     }
                 }
-                // Only once a password was shown: no server refuses one before.
+                // Only once a password was shown: no server refuses one before. Read in this
+                // version's packets, it is told over a refusal of the version noted before,
+                // which then was not the server's.
                 Ok(Packet::Rejected(RejectReason::WrongPassword)) if first.has_shown() => {
-                    let wrong = io::Error::new(io::ErrorKind::PermissionDenied, WrongPassword);
-                    refused.get_or_insert((wrong, Instant::now()));
+                    hushed = Some(first.newest());
+                    if !refused
+                        .as_ref()
+                        .is_some_and(|(error, _)| is_wrong_password(error))
+                    {
+                        let wrong = io::Error::new(io::ErrorKind::PermissionDenied, WrongPassword);
+                        refused = Some((wrong, Instant::now()));
+                    }
                 }
                 // A server of another version rejects in its own version's packets, which do
                 // not decode here; their version number is what says so.

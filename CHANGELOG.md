@@ -94,7 +94,8 @@ other of new games, so each must be this version or newer.
 - **Emptying a stopped server's kept progress on the panel forgets its stars too**, as the
   console's `reset` does: before, the record of the stars collected there stayed behind.
 - **`b3313-bridge play` refuses a chat or map key it cannot use**, as `--chat-key F2`, where it
-  turned the chat's key off unsaid; `off` still turns it off. `B3313_PASSWORD`,
+  turned the chat's key off unsaid, and names the option or variable it came from; `off`
+  still turns it off. `B3313_PASSWORD`,
   `B3313_HOST_PASSWORD` and `B3313_SERVER_KEY` set but empty no longer override the panel's
   saved ones, a path that is not Unicode no longer stops the program, and a bot game that did
   not start is said once, not again at each change to the list of players.
@@ -118,7 +119,9 @@ other of new games, so each must be this version or newer.
   one.** With several releases downloaded before, it took them from whichever the system
   listed first, the oldest by its name; now from the one you played last, or else each file
   from where it is newest. The ROMs it stored are not copied again, and a file that could not
-  be copied is said, and the release is unpacked again at the next try.
+  be copied is said, and the release is unpacked again at the next try, which copies again
+  each file you changed since in the release you played on, rather than keeping the older
+  copy. A download left unfinished by a panel closed during it no longer spoils the next.
 - **A download of the recompiled game that stalls ends**, after a minute at under 1 KB a
   second or 30 seconds without reaching GitHub, where it waited for good.
 - **The downloaded recompiled game is not started for a version it does not play:** B3313
@@ -201,7 +204,8 @@ other of new games, so each must be this version or newer.
 - **Wrong passwords lock an address out less readily.** Five wrong passwords close together
   still keep that address out for a minute, but typos a minute apart, or before someone there
   joins with the right one, no longer count toward it, and a player kept out is told the
-  password was refused instead of hearing nothing.
+  password was refused instead of hearing nothing: that it is wrong, or was tried wrong too
+  often from their network just now, and to wait a minute if it is right.
 - **The list of stars a server keeps can no longer be filled up for good.** Once full, a new
   star takes the place of the one seen longest ago that nobody collected. The server owner's
   new `reset stars` (`a2ae reset stars` for one version) empties the list of stars and places
@@ -222,9 +226,10 @@ other of new games, so each must be this version or newer.
   for the moment, most often with your own place not yet freed, is tried again until there is
   room, and the game tells you so once. A game the emulator is loading again meanwhile is
   looked for rather than taken for closed. A moment without a network no longer makes the
-  bridge join again by itself, and a refusal that anyone could have sent from the server's
-  address is not believed until the time to join runs out; a wrong password is still told
-  at once.
+  bridge join again by itself. A refusal that anyone could have sent from the server's
+  address, of the password or of the version, no longer keeps a join from the server's own
+  answer, and one the server means ends joining again at once, as before, so a password the
+  server's owner changed does not lock your address out by being tried again and again.
 - **Coins you collect while the server is away all count** once it is back, not only the last
   sixteen.
 - **Your deaths are counted on** across joining again, for the games that judge by them.
@@ -232,10 +237,13 @@ other of new games, so each must be this version or newer.
   about two seconds after.
 - **A game reset as another version of B3313** ends the session at once, with nothing of the
   session written into it.
-- **A host password the server could never take is refused before joining**, in words that say
-  what it may hold: up to 64 letters, digits, punctuation and spaces.
+- **A host password the server could never take is refused before joining**, and before the
+  game is started for it, in words that say what it may hold: up to 64 letters, digits,
+  punctuation and spaces.
 - A game paused, or behind the emulator's menu, for a long time is looked for elsewhere in the
-  emulator's memory less and less often, at most once a minute.
+  emulator's memory less and less often, at most once a minute; once the game is seen loaded
+  again elsewhere, it is found a second later. A game reset while the server is away is no
+  longer looked for elsewhere while it runs where it was.
 - **The panel joins its own server in one click.** While it runs a server, the Play page has
   **This PC's server**, which fills in that server's address on this PC, its key, its
   password and its host password.

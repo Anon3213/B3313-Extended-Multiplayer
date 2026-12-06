@@ -31,6 +31,9 @@ pub(super) const LOOK_ELSEWHERE_AFTER: Duration = Duration::from_secs(2);
 /// and that is the wait for a game the player was told is the wrong ROM.
 pub(super) const LOOK_AGAIN_EVERY: Duration = Duration::from_secs(5);
 pub(super) const LOOK_AGAIN_MOST: Duration = Duration::from_secs(60);
+/// How soon a look follows one that saw a copy of the game elsewhere for the first time, to
+/// tell by its timer whether it runs: long enough for a running game's timer to move on.
+pub(super) const LOOK_AGAIN_SOON: Duration = Duration::from_secs(1);
 /// How long a game whose memory cannot be read is looked for, in an emulator that runs on,
 /// before the session ends as for a game closed: as long as a server is waited for, and long
 /// enough to load the game again from the emulator's menu.
@@ -195,6 +198,13 @@ pub(super) fn see_to_game<M: ProcessMemory>(
     let left_at = mailbox.ram().base();
     let found = crate::ram::find_moved(memory, rom, left_at, &mut lookout.timers);
     let Some(base) = found.ok().flatten() else {
+        // A copy seen for the first time may be the game loaded again, which the next look
+        // finds by its timer: made soon, not after a wait grown while the game stood still
+        // where it was, and the waits begin again from the shortest.
+        if lookout.timers.saw_a_new_copy() {
+            lookout.next = Some(now + LOOK_AGAIN_SOON);
+            lookout.backed_off = None;
+        }
         return Ok(());
     };
     match Mailbox::new(N64Ram::new(memory, base)).game() {

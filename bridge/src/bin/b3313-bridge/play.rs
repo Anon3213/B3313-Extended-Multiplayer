@@ -129,18 +129,27 @@ fn emulator(
     }
 }
 
-/// The key an option names, as `--chat-key` and `--map-key` take one: a letter or digit, or
-/// `off` for none; `saved`, the panel's, if `named` is none. Anything else is refused.
+/// What `chosen` gives, with where it came from, to name in a refusal: `--<option>`, or the
+/// environment variable `variable`.
+fn chosen_from(flag: Option<&String>, option: &str, variable: &str) -> Option<(String, String)> {
+    match flag {
+        Some(value) => Some((value.clone(), format!("--{option}"))),
+        None => chosen(None, variable).map(|value| (value, variable.to_owned())),
+    }
+}
+
+/// The key named, with where (`chosen_from`), as `--chat-key` and `--map-key` take one: a
+/// letter or digit, or `off` for none; `saved`, the panel's, if none is named. Anything else is
+/// refused.
 fn key_option(
-    named: Option<String>,
-    option: &str,
+    named: Option<(String, String)>,
     saved: Option<char>,
 ) -> Result<Option<char>, String> {
-    let Some(named) = named else {
+    let Some((named, source)) = named else {
         return Ok(saved);
     };
     key_or_off(&named)
-        .ok_or_else(|| format!("--{option} takes one letter or digit, or off, not {named}"))
+        .ok_or_else(|| format!("{source} takes one letter or digit, or off, not {named}"))
 }
 
 /// What to join with: the options, else their environment variables, else the panel's.
@@ -187,13 +196,11 @@ pub fn player_request(
             .map(|value| value.trim().eq_ignore_ascii_case(wanted))
     };
     let chat_key = key_option(
-        chosen(flags.chat_key.as_ref(), "B3313_CHAT_KEY"),
-        "chat-key",
+        chosen_from(flags.chat_key.as_ref(), "chat-key", "B3313_CHAT_KEY"),
         saved.chat_key,
     )?;
     let map_key = key_option(
-        chosen(flags.map_key.as_ref(), "B3313_MAP_KEY"),
-        "map-key",
+        chosen_from(flags.map_key.as_ref(), "map-key", "B3313_MAP_KEY"),
         saved.map_key,
     )?;
     let rom = game_rom(flags, saved)?;
@@ -591,14 +598,14 @@ mod tests {
 
     #[test]
     fn a_key_option_is_a_key_or_off_and_a_mistake_is_said() {
-        let named = |text: &str| Some(text.to_owned());
-        assert_eq!(key_option(None, "chat-key", Some('t')), Ok(Some('t')));
-        assert_eq!(key_option(named("Y"), "chat-key", Some('t')), Ok(Some('y')));
-        assert_eq!(key_option(named("off"), "map-key", Some('m')), Ok(None));
+        let named = |text: &str| Some((text.to_owned(), "--chat-key".to_owned()));
+        assert_eq!(key_option(None, Some('t')), Ok(Some('t')));
+        assert_eq!(key_option(named("Y"), Some('t')), Ok(Some('y')));
+        assert_eq!(key_option(named("off"), Some('m')), Ok(None));
         // A key the game cannot take is refused, not taken for "off" and the chat left
-        // without one.
+        // without one, naming where it was given.
         for wrong in ["F2", "/", "tab"] {
-            let refused = key_option(named(wrong), "chat-key", Some('t'));
+            let refused = key_option(named(wrong), Some('t'));
             assert!(
                 refused
                     .as_ref()
@@ -606,6 +613,18 @@ mod tests {
                 "{wrong}: {refused:?}"
             );
         }
+        let from_variable = Some(("F2".to_owned(), "B3313_MAP_KEY".to_owned()));
+        let refused = key_option(from_variable, Some('m'));
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why.starts_with("B3313_MAP_KEY takes")),
+            "{refused:?}"
+        );
+        // An option given is named as the option, one unset leaves the variable to say.
+        let flag = "F2".to_owned();
+        let given = super::chosen_from(Some(&flag), "map-key", "B3313_MAP_KEY");
+        assert_eq!(given, Some((flag, "--map-key".to_owned())));
     }
 
     #[test]

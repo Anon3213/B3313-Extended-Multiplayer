@@ -1,25 +1,26 @@
 //! Joining the server again: only the one joined, after it started again, over a slow link,
 //! into a full session, and with the game kept going meanwhile.
 
-use crate::client::{Connection, wrong_server};
+use crate::client::{Connection, is_wrong_password, wrong_server};
 use crate::layout;
 use crate::mailbox::Mailbox;
 use crate::mailbox::testing::{game, make_ready, raw};
 use crate::people::People;
 use crate::ram::N64Ram;
-use crate::session::finding::Lookout;
+use crate::session::finding::{LOOK_ELSEWHERE_AFTER, Lookout};
 use crate::session::rejoin::{Link, rejoin};
 use crate::session::testing::{CHAT_ROWS, options};
-use crate::session::{End, Event, Options, Session};
+use crate::session::{End, Event, Options, STOPPED_AFTER, Session};
 use crate::shown::apply_snapshot;
 use crate::text;
 use b3313_protocol::secure::ServerKey;
-use b3313_protocol::{PLAYER_STATE_SIZE, PlayerId, RemoveReason, Role, WORLD_INPUTS_SIZE};
+use b3313_protocol::{PLAYER_STATE_SIZE, Packet, PlayerId, RemoveReason, Role, WORLD_INPUTS_SIZE};
 use b3313_server::{Command, Config, StopOnDrop, serve, serve_with_console};
+use std::collections::HashSet;
 use std::io;
-use std::net::{Ipv4Addr, UdpSocket};
-use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -277,12 +278,19 @@ fn a_bridge_joins_again_though_the_servers_cookie_period_turned_as_it_did() -> i
 }
 
 /// A link to `server` that holds every datagram `delay` on its way each way, as a satellite
-/// does, for the one bridge that sends to it. Its threads run until the test ends.
-fn slow_link(server: std::net::SocketAddr, delay: Duration) -> io::Result<std::net::SocketAddr> {
-    let near = std::sync::Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
-    let far = std::sync::Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
+/// does, for the one bridge that sends to it, and notes where each Hello that shows the server
+/// a password came from: each try to join is made from a socket of its own. Its threads run
+/// until the test ends.
+fn slow_link(
+    server: std::net::SocketAddr,
+    delay: Duration,
+) -> io::Result<(std::net::SocketAddr, Arc<Mutex<Vec<SocketAddr>>>)> {
+    let near = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
+    let far = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
     far.connect(server)?;
     let address = near.local_addr()?;
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let noted = shown.clone();
     // The bridge's address, which changes with each try to join.
     let bridge = std::sync::Arc::new(std::sync::Mutex::new(None));
     let held = move |send: Box<dyn FnOnce() + Send>| {
@@ -299,6 +307,11 @@ fn slow_link(server: std::net::SocketAddr, delay: Duration) -> io::Result<std::n
                 *bridge = Some(from);
             }
             let datagram = buffer.get(..length).unwrap_or_default().to_vec();
+            if matches!(Packet::decode(&datagram), Ok(Packet::Hello { cookie, .. }) if cookie != 0)
+                && let Ok(mut noted) = noted.lock()
+            {
+                noted.push(from);
+            }
             let far = out_far.clone();
             held(Box::new(move || {
                 let _ = far.send(&datagram);
@@ -318,7 +331,7 @@ fn slow_link(server: std::net::SocketAddr, delay: Duration) -> io::Result<std::n
             }
         }
     });
-    Ok(address)
+    Ok((address, shown))
 }
 
 #[test]
@@ -331,7 +344,7 @@ fn a_bridge_joins_again_over_a_link_slower_than_a_second_a_join() -> io::Result<
         let _stopping = StopOnDrop(&stop);
         // 300 ms each way: a join's two round trips take 1.2 s, longer than the second
         // each try to join again once had.
-        let slow = slow_link(server, Duration::from_millis(300))?;
+        let (slow, _) = slow_link(server, Duration::from_millis(300))?;
         let process = game();
         make_ready(&process)?;
         let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
@@ -362,6 +375,77 @@ fn a_bridge_joins_again_over_a_link_slower_than_a_second_a_join() -> io::Result<
         });
 
         assert!(rejoined.is_ok(), "{rejoined:?}");
+        Ok(())
+    })
+}
+
+/// A server whose owner changed its password and started it again refuses the bridge, which
+/// ends the session at once: trying again for two minutes would show the server the old
+/// password again and again, and it would stop answering the player's address.
+#[test]
+fn a_bridge_refused_its_password_as_it_joins_again_gives_up_at_once() -> io::Result<()> {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let server = socket.local_addr()?;
+    let stop = AtomicBool::new(false);
+    let config = with_a_key()?;
+    let changed = Config {
+        password: "changed".to_owned(),
+        ..config.clone()
+    };
+    thread::scope(|scope| {
+        let (socket, stop) = (&socket, &stop);
+        let first = scope.spawn(move || serve(socket, config, stop, |_| {}));
+        let (watched, shown) = slow_link(server, Duration::ZERO)?;
+        let process = game();
+        make_ready(&process)?;
+        let mut mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let options = options(watched);
+        let mut people = People::new(&options);
+        let mut connection = Connection::join(watched, "", 0)?;
+        let mut session = Session::new(Instant::now());
+        let mut link = Link {
+            connection: &mut connection,
+            session: &mut session,
+            people: &mut people,
+        };
+
+        stop.store(true, Ordering::Relaxed);
+        first
+            .join()
+            .map_err(|_| io::Error::other("the first server panicked"))??;
+        stop.store(false, Ordering::Relaxed);
+        scope.spawn(move || serve(socket, changed, stop, |_| {}));
+        let _stopping = StopOnDrop(stop);
+        let shown_before = shown.lock().map_or(0, |shown| shown.len());
+
+        // Left after eight seconds, should it not end by then, rather than after two minutes:
+        // it is refused only if it ends sooner.
+        let leaving = AtomicBool::new(false);
+        let (done, ended) = mpsc::channel::<()>();
+        let rejoined = thread::scope(|inner| {
+            let leaving = &leaving;
+            inner.spawn(move || {
+                if ended.recv_timeout(Duration::from_secs(8)).is_err() {
+                    leaving.store(true, Ordering::Relaxed);
+                }
+            });
+            let game_kept = (&mut mailbox, &mut Lookout::default());
+            let rejoined = rejoin(&options, leaving, game_kept, &mut link, &mut |_| {});
+            let _ = done.send(());
+            rejoined
+        });
+
+        let Err(End::Refused(error)) = rejoined else {
+            return Err(io::Error::other(format!("ended as {rejoined:?}")));
+        };
+        assert!(is_wrong_password(&error), "{error}");
+        // Shown in one try alone. Within it the Hello goes again each quarter second until
+        // the server answers, which a busy machine may take that long to.
+        let tries: HashSet<SocketAddr> = shown.lock().map_or_else(
+            |_| HashSet::new(),
+            |shown| shown.iter().skip(shown_before).copied().collect(),
+        );
+        assert_eq!(tries.len(), 1, "the password was shown in {tries:?}");
         Ok(())
     })
 }
@@ -489,6 +573,46 @@ fn coins_collected_while_the_server_is_away_are_all_kept() -> io::Result<()> {
         super::play_alone(&mailbox, &mut link, me, 120, Instant::now())?;
 
         assert_eq!(link.connection.coins_waiting(), 20);
+        Ok(())
+    })
+}
+
+/// A game reset while the server is away is taken for one started again once it is ready,
+/// as the session's step takes it: not for one that may have moved, to be looked for
+/// elsewhere in the emulator's memory while it runs where it is.
+#[test]
+fn a_game_reset_while_the_server_is_away_is_not_looked_for_elsewhere() -> io::Result<()> {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let server = socket.local_addr()?;
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+        let _stopping = StopOnDrop(&stop);
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let options = options(server);
+        let mut people = People::new(&options);
+        let mut connection = Connection::join(server, "", 0)?;
+        let me = connection.player();
+        let mut session = Session::new(Instant::now());
+        let mut link = Link {
+            connection: &mut connection,
+            session: &mut session,
+            people: &mut people,
+        };
+
+        let start = Instant::now();
+        N64Ram::new(&process, 0).write(layout::MAILBOX_ADDR, &[0; 4])?;
+        super::play_alone(&mailbox, &mut link, me, 120, start)?;
+        make_ready(&process)?;
+        super::play_alone(&mailbox, &mut link, me, 120, start)?;
+
+        // Longer than a game unmarked is waited on before it is looked for elsewhere, and not
+        // as long as its frames may stand still, which they do here.
+        let later = start + LOOK_ELSEWHERE_AFTER * 2;
+        assert!(later < start + STOPPED_AFTER);
+        assert!(!link.session.may_have_moved(later));
         Ok(())
     })
 }
