@@ -448,6 +448,19 @@ fn current_rom(
     }
 }
 
+/// How much of a ROM a session reads: the game's code at 0x1000, which it knows the game by in
+/// the emulator's memory (`ram::attach`, `ram::find_moved`), and nothing after it.
+const SESSION_ROM_BYTES: usize = 0x1040;
+
+/// The part of the ROM `rom` that a session is given (`Options::rom`): a ROM is 50 to 96 MB,
+/// and the player's session and each bot game's would keep all of it for as long as it runs.
+#[must_use]
+pub fn rom_for_session(mut rom: Vec<u8>) -> Vec<u8> {
+    rom.truncate(SESSION_ROM_BYTES);
+    rom.shrink_to_fit();
+    rom
+}
+
 /// Makes `copy` a copy of the ROM at `rom`, unless it is one already: as long, and written
 /// since `rom` was. The 1.0.2 ROMs are 96 MB, so a bot's copy is not made again each time; it
 /// is put in place only once whole, as one cut short would pass that look for good.
@@ -636,7 +649,7 @@ impl Request {
         }
         let host_password = host_password_for(own, self.host_password);
         let options = Options {
-            rom,
+            rom: rom_for_session(rom),
             pid,
             server,
             server_name: Some(name),
@@ -717,6 +730,22 @@ mod tests {
 
     fn never_rebuilt(_: &Path, _: &Path) -> Result<Built, String> {
         unreachable!("this ROM is not one to build again")
+    }
+
+    /// A session keeps only the start of the ROM, and that is enough to find the game by.
+    #[test]
+    fn the_rom_a_session_keeps_finds_the_game() -> std::io::Result<()> {
+        use crate::ram::testing::{FakeProcess, rom, run_game};
+        let code = rom();
+        let mut whole = code.clone();
+        whole.resize(4 << 20, 0xEE);
+        let kept = super::rom_for_session(whole);
+        assert!(kept.len() < 4 << 20);
+        let process = FakeProcess::new(0, 0x0080_0000);
+        run_game(&process, 0x0010_0000, &code)?;
+        let found = crate::ram::attach(&process, &kept, crate::ram::Search::Everything)?;
+        assert_eq!(found.base(), 0x0010_0000);
+        Ok(())
     }
 
     #[test]

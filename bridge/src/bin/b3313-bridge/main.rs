@@ -9,6 +9,7 @@ mod report;
 
 use args::{Flags, Mode, USAGE};
 use b3313_bridge::client::resolve;
+use b3313_bridge::join::rom_for_session;
 use b3313_bridge::mcp::Hear;
 use b3313_bridge::player::PlayerSettings;
 use b3313_bridge::session::{self, Input, Options};
@@ -111,8 +112,10 @@ fn attach(rom: PathBuf, pid: u32, server: String, flags: Flags) -> Result<(), Bo
     };
     let address = resolve(name).map_err(|error| format!("cannot find {name}: {error}"))?;
     let options = Options {
-        rom: std::fs::read(&request.rom)
-            .map_err(|error| format!("cannot read {}: {error}", request.rom.display()))?,
+        rom: rom_for_session(
+            std::fs::read(&request.rom)
+                .map_err(|error| format!("cannot read {}: {error}", request.rom.display()))?,
+        ),
         pid,
         server: address,
         server_name: Some(name.to_owned()),
