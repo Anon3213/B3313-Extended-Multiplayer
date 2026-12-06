@@ -387,8 +387,14 @@ impl Panel {
                     | Event::RulesChanged { .. }
                     | Event::ProgressReset
                     | Event::ProgressKept(_) => self.report(report.to_string()),
-                    Event::ProgressNotKept(_) | Event::StarsNotKept(_) => {
-                        self.report_problem(report.to_string());
+                    // The same event says a file is written again after it could not be,
+                    // which is no problem to raise.
+                    Event::ProgressNotKept(trouble) | Event::StarsNotKept(trouble) => {
+                        if trouble.is_over() {
+                            self.report(report.to_string());
+                        } else {
+                            self.report_problem(report.to_string());
+                        }
                     }
                     Event::Chat { from, name, text } => {
                         let speaker = from.and_then(seat_of);

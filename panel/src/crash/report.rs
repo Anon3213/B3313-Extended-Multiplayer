@@ -1,7 +1,7 @@
 //! A crash report's text, apart from gathering what goes in it, so that its form can be tested.
 
 use crate::system::{LocalTime, Memory};
-use b3313_server::Event;
+use b3313_server::{Event, Trouble};
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -430,6 +430,13 @@ impl Noted {
     #[must_use]
     pub fn event(event: &Event) -> Self {
         let kept = |what: &str, text: &str| format!("{what} ({} characters)", text.chars().count());
+        // Why a file could not be used names where it is.
+        let not_kept = |what: &str, trouble: &Trouble| match trouble {
+            Trouble::NotOpened(why) | Trouble::NotWritten(why) => {
+                kept(&format!("{what} could not be kept"), why)
+            }
+            Trouble::WrittenAgain => format!("{what} could be kept again"),
+        };
         Self(match event {
             Event::Named(player, _) => format!("Player {} took a name", player.get()),
             Event::Chat { text, .. } => chat_note(text.as_str()),
@@ -444,8 +451,8 @@ impl Noted {
                 "The session's status was given: {} of {} players",
                 status.players, status.max_players
             ),
-            Event::ProgressNotKept(why) => kept("The session's progress could not be kept", why),
-            Event::StarsNotKept(why) => kept("The stars found could not be kept", why),
+            Event::ProgressNotKept(trouble) => not_kept("The session's progress", trouble),
+            Event::StarsNotKept(trouble) => not_kept("The stars found", trouble),
             Event::Joined(..)
             | Event::Left(_)
             | Event::TimedOut(_)
@@ -631,7 +638,7 @@ mod tests {
     use crate::preferences::{Passwords, Preferences};
     use crate::system::{LocalTime, Memory};
     use b3313_protocol::{Message, Name, PlayerId, Role, Rules};
-    use b3313_server::{Event, Listed, Status};
+    use b3313_server::{Event, Listed, Status, Trouble};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -1037,8 +1044,12 @@ mod tests {
             Event::Timer("Rosalina started the timer.".to_owned()),
             Event::Players(vec![listed]),
             Event::Status(Box::new(status)),
-            Event::ProgressNotKept(r"cannot write D:\Rosalina\progress-a2ae.save".to_owned()),
-            Event::StarsNotKept(r"cannot read D:\Rosalina\stars-a2ae.txt".to_owned()),
+            Event::ProgressNotKept(Trouble::NotWritten(
+                r"cannot write D:\Rosalina\progress-a2ae.save".to_owned(),
+            )),
+            Event::StarsNotKept(Trouble::NotOpened(
+                r"cannot read D:\Rosalina\stars-a2ae.txt".to_owned(),
+            )),
         ]
     }
 
