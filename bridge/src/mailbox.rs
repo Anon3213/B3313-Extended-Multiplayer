@@ -191,7 +191,7 @@ const PEOPLE_RECORD_SIZE: usize = len::PEOPLE_NAME_ORDER_OFFSET;
 const NAME_ORDER_ADDRESS: u32 = PEOPLE_ADDRESS + layout::PEOPLE_NAME_ORDER_OFFSET;
 /// The order's bytes: one for each slot, the last of them for none.
 pub const NAME_ORDER_BYTES: usize = len::PLAYER_SLOTS;
-/// The remote slots, nearest first, each its number plus one (`client::name_order`).
+/// The remote slots, nearest first, each its number plus one (`shown::name_order`).
 pub type NameOrder = [u8; NAME_ORDER_BYTES];
 /// `ping`: the player's round trip, as text of up to `PING_BYTES` less one characters.
 const PING_ADDRESS: u32 = PEOPLE_ADDRESS + layout::PEOPLE_PING_OFFSET;

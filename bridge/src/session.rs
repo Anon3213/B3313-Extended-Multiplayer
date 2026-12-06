@@ -17,10 +17,7 @@ use finding::{LOOK_ELSEWHERE_AFTER, Lookout, attach_when_running, see_to_game};
 use rejoin::{Faults, Link, rejoin};
 
 use crate::assist::Assist;
-use crate::client::{
-    Connection, JOIN_TIMEOUT, NamesTold, PingTold, Received, ShownPlayers, apply_snapshot,
-    clear_all, name_order, player_for, slot_for,
-};
+use crate::client::{Connection, JOIN_TIMEOUT, Received, player_for, slot_for};
 use crate::interpolation::Interpolator;
 use crate::keyboard::{Keyboard, SystemKeys};
 use crate::mailbox::{Mailbox, RemoteSlot};
@@ -32,6 +29,7 @@ use crate::pointer::SystemPointer;
 use crate::process::Process;
 use crate::progress::ProgressSync;
 use crate::ram::ProcessMemory;
+use crate::shown::{NamesTold, PingTold, ShownPlayers, apply_snapshot, clear_all, name_order};
 use crate::stars::StarWatch;
 use crate::text::{self, ChatSize};
 use crate::vitals::OwnVitals;
