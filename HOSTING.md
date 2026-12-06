@@ -24,7 +24,8 @@ The panel runs the server inside itself, so there's nothing else to install.
    - **Address:** only the address, if you'd rather give out the password some other way.
 
    What you copy also carries your server's key (see [Your server's key](#your-servers-key)).
-5. On **Play**, join your own server. Your player becomes the host automatically.
+5. On **Play**, select **This PC's server**, which fills in your own server, and join it. Your
+   player becomes the host automatically.
 
 **Restart** restarts the server with new settings. Players' games carry on alone and
 reconnect by themselves. **Stop server** ends the session for everyone, as does `/end` from

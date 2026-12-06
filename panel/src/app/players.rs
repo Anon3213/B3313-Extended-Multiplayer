@@ -5,7 +5,7 @@ use super::chat::{Chat, ChatBox};
 use super::column_resize::TableColumn;
 use super::messages::ToastTone;
 use super::overview::{activity_row, hint};
-use super::play_page::{role_icon, role_meaning};
+use super::roles::{role_icon, role_meaning};
 use super::server::server_buttons;
 use super::{Panel, Selected, page_frame};
 use crate::columns::{self, Widths};
@@ -234,7 +234,7 @@ impl Panel {
         let lines = self
             .server_chat
             .lines()
-            .map(|entry| self.chat_line(theme, entry, entry.role))
+            .map(|entry| self.chat_line(theme, entry))
             .collect();
         let say = Button::new("say-as-server", "Say")
             .icon(IconName::MessageSquare)

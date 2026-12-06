@@ -182,6 +182,17 @@ impl Panel {
     }
 
     fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) {
+        // Settings to fix are the user's to see where they are; a file that could not be
+        // written is a problem, kept in the Log and the recent messages.
+        if let Err(message) = self.form.config() {
+            self.show_toast(
+                ToastTone::Error,
+                format!("Fix the settings first: {message}"),
+            );
+            self.go_to(Page::Settings, cx);
+            cx.notify();
+            return;
+        }
         match self.form.save_as(path) {
             Ok(()) => {
                 self.show_toast(ToastTone::Success, format!("Saved {}", display_name(path)));
@@ -191,10 +202,7 @@ impl Panel {
                     self.report_problem(message);
                 }
             }
-            Err(message) => {
-                self.show_toast(ToastTone::Error, message);
-                self.go_to(Page::Settings, cx);
-            }
+            Err(message) => self.report_problem(message),
         }
         cx.notify();
     }

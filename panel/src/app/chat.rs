@@ -3,7 +3,7 @@
 //! the Overview's Chat panel all show one.
 
 use super::Panel;
-use super::play_page::role_icon;
+use super::roles::role_icon;
 use crate::format;
 use crate::icons::{IconName, icon};
 use crate::text_input::TextInput;
@@ -16,6 +16,7 @@ use gpui::{
     SharedString, canvas, div, point, prelude::*, px,
 };
 use std::collections::VecDeque;
+use std::hash::{Hash as _, Hasher as _};
 use std::time::Duration;
 
 /// Lines a chat keeps; older ones are dropped.
@@ -35,6 +36,46 @@ pub(super) struct ChatEntry {
     pub(super) role: Option<Role>,
     pub(super) name: String,
     pub(super) text: String,
+    /// What the line shows, and what that was worked out for: a chat of 200 lines is drawn
+    /// whenever the page is, as when the mouse moves over it, and hiding addresses in each
+    /// line for streamer mode takes a search of its text.
+    shown: Option<(ShownFor, Shown)>,
+}
+
+impl ChatEntry {
+    pub(super) const fn new(
+        at: Duration,
+        from: Option<PlayerId>,
+        role: Option<Role>,
+        name: String,
+        text: String,
+    ) -> Self {
+        Self {
+            at,
+            from,
+            role,
+            name,
+            text,
+            shown: None,
+        }
+    }
+}
+
+/// What decides how a line shows: whether streamer mode is on, and then what it hides (see
+/// `Panel::known_servers`, kept as a hash), and which clock its time is written on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ShownFor {
+    streamer: bool,
+    hidden: u64,
+    hour24: bool,
+}
+
+/// A line's time, speaker and text as the screen shows them, shared with each drawing.
+#[derive(Clone, Debug)]
+pub(super) struct Shown {
+    time: SharedString,
+    name: SharedString,
+    text: SharedString,
 }
 
 /// One of the panel's two chats.
@@ -161,12 +202,72 @@ impl ChatLog {
     pub(super) fn lines(&self) -> impl Iterator<Item = &ChatEntry> {
         self.lines.iter()
     }
+
+    /// Works out what each line shows by `show`, where it was not yet worked out for `now`.
+    fn refresh_shown(&mut self, now: ShownFor, show: impl Fn(&ChatEntry) -> Shown) {
+        for entry in &mut self.lines {
+            if entry
+                .shown
+                .as_ref()
+                .is_none_or(|(worked_for, _)| *worked_for != now)
+            {
+                entry.shown = Some((now, show(entry)));
+            }
+        }
+    }
 }
 
 impl Panel {
+    /// What decides how chat lines show now.
+    fn shown_for(&self) -> ShownFor {
+        let streamer = self.preferences.streamer_mode;
+        // Only in streamer mode does anything hide; out of it, which servers are known
+        // changes nothing on screen.
+        let hidden = if streamer {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            for server in self.known_servers() {
+                server.hash(&mut hasher);
+            }
+            self.home.hash(&mut hasher);
+            hasher.finish()
+        } else {
+            0
+        };
+        ShownFor {
+            streamer,
+            hidden,
+            hour24: self.hour24,
+        }
+    }
+
+    /// `entry` as the screen shows it now.
+    fn shown_line(&self, entry: &ChatEntry) -> Shown {
+        Shown {
+            time: format::time_of_day(entry.at, self.hour24).into(),
+            name: self.shown_text(&entry.name).into(),
+            text: self.shown_text(&entry.text).into(),
+        }
+    }
+
+    /// Works out what the chats' lines show where that changed since they were last drawn:
+    /// called before each drawing.
+    pub(super) fn refresh_chat_lines(&mut self) {
+        let now = self.shown_for();
+        for chat in [Chat::Server, Chat::Session] {
+            let mut log = std::mem::take(self.chat_log_mut(chat));
+            log.refresh_shown(now, |entry| self.shown_line(entry));
+            *self.chat_log_mut(chat) = log;
+        }
+    }
+
     /// One line of chat: its time, who said it, with their mark if they are the host or a
     /// moderator, and what; a line from nobody is fainter.
-    pub(super) fn chat_line(&self, theme: &Theme, entry: &ChatEntry, role: Option<Role>) -> Div {
+    pub(super) fn chat_line(&self, theme: &Theme, entry: &ChatEntry) -> Div {
+        let shown = match &entry.shown {
+            Some((_, shown)) => shown.clone(),
+            // Every line is worked out before the page is drawn; this is only in case.
+            None => self.shown_line(entry),
+        };
         let speaker = (!entry.name.is_empty()).then(|| {
             div()
                 .flex()
@@ -174,12 +275,12 @@ impl Panel {
                 .items_center()
                 .gap_1()
                 .font_weight(FontWeight::SEMIBOLD)
-                .children(role.and_then(|role| role_icon(theme, role)))
+                .children(entry.role.and_then(|role| role_icon(theme, role)))
                 // The server's owner, who is no player and has no role's mark.
                 .when(entry.from.is_none(), |speaker| {
                     speaker.child(icon(IconName::Server, 13., theme.text_muted))
                 })
-                .child(self.shown_text(&entry.name))
+                .child(shown.name)
         });
         div()
             .flex()
@@ -194,7 +295,7 @@ impl Panel {
                     .font_family(MONO)
                     .text_size(scaled(12.))
                     .text_color(theme.text_faint)
-                    .child(format::time_of_day(entry.at, self.hour24)),
+                    .child(shown.time),
             )
             .children(speaker)
             .child(
@@ -204,7 +305,7 @@ impl Panel {
                     .when(entry.from.is_none() && entry.name.is_empty(), |text| {
                         text.text_color(theme.text_muted)
                     })
-                    .child(self.shown_text(&entry.text)),
+                    .child(shown.text),
             )
     }
 }
@@ -456,5 +557,67 @@ impl Panel {
                     }),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChatEntry, ChatLog, Shown, ShownFor};
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    #[test]
+    fn a_line_is_worked_out_again_only_once_how_it_shows_changes() {
+        let line =
+            |text: &str| ChatEntry::new(Duration::ZERO, None, None, String::new(), text.to_owned());
+        let mut log = ChatLog::default();
+        log.push(line("hello"));
+        log.push(line("at 203.0.113.7"));
+        let worked = Cell::new(0);
+        let show = |entry: &ChatEntry| {
+            worked.set(worked.get() + 1);
+            Shown {
+                time: String::new().into(),
+                name: String::new().into(),
+                text: entry.text.to_uppercase().into(),
+            }
+        };
+        let plain = ShownFor {
+            streamer: false,
+            hidden: 0,
+            hour24: true,
+        };
+        log.refresh_shown(plain, show);
+        log.refresh_shown(plain, show);
+        assert_eq!(worked.get(), 2, "each line once while nothing changes");
+        log.push(line("new"));
+        log.refresh_shown(plain, show);
+        assert_eq!(worked.get(), 3, "a new line alone");
+        // Streamer mode, or another server to hide, or the other clock: every line again.
+        for now in [
+            ShownFor {
+                streamer: true,
+                hidden: 1,
+                ..plain
+            },
+            ShownFor {
+                streamer: true,
+                hidden: 2,
+                ..plain
+            },
+            ShownFor {
+                hour24: false,
+                ..plain
+            },
+        ] {
+            let before = worked.get();
+            log.refresh_shown(now, show);
+            assert_eq!(worked.get(), before + 3, "{now:?}");
+        }
+        let shown: Vec<String> = log
+            .lines()
+            .filter_map(|entry| Some(entry.shown.as_ref()?.1.text.to_string()))
+            .collect();
+        assert_eq!(shown, ["HELLO", "AT 203.0.113.7", "NEW"]);
     }
 }

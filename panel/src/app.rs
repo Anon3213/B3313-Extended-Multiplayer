@@ -12,11 +12,12 @@ mod moderation;
 mod overview;
 mod overview_panels;
 mod page_arrange;
-mod play_page;
+mod play;
 mod players;
 mod preferences_apply;
 mod preferences_behavior;
 mod preferences_page;
+mod roles;
 mod server;
 mod settings_files;
 mod settings_page;
@@ -146,8 +147,6 @@ static DEFAULT_ADDRESS: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| b3313_server::config::DEFAULT_LISTEN.to_string());
 /// How often the panel collects what the server reported.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// How long typing in a field the preferences keep must pause before they are saved.
-const SAVE_TYPING_AFTER: Duration = Duration::from_millis(500);
 /// What every page calls settings that have no file yet, so they read as one state.
 const NOT_SAVED: &str = "Not saved to a file";
 
@@ -281,9 +280,8 @@ pub struct Panel {
     /// Set once the user has agreed to close, so closing does not ask again.
     closing: bool,
     preferences: Preferences,
-    /// Whether the preferences' file could not be read as the panel started: it is then
-    /// never saved, as the usual preferences would replace whatever it has.
-    preferences_unread: bool,
+    /// Where the preferences are kept, and their changes not yet written there.
+    preferences_file: preferences_apply::PreferencesFile,
     /// The player whose details the Players page shows instead of the table.
     selected: Option<Selected>,
     log_search: Entity<TextInput>,
@@ -311,7 +309,7 @@ pub struct Panel {
     /// The sidebar sliding between icons only and in full.
     sidebar_slide: Option<sidebar::Slide>,
     history: messages::History,
-    play: play_page::Play,
+    play: play::Play,
     arranging: arrange::Arranging,
     /// The window's title as last set, so it is set again only when it changes.
     shown_title: String,
@@ -418,7 +416,7 @@ impl Panel {
             toast: None,
             shown_uptime: 0,
             closing: false,
-            preferences_unread: unread.is_some(),
+            preferences_file: preferences_apply::PreferencesFile::new(unread.is_some()),
             selected: None,
             log_search,
             wheel_zoom: 0.0,
@@ -434,7 +432,7 @@ impl Panel {
             column_drag: None,
             sidebar_slide: None,
             history: messages::History::default(),
-            play: play_page::Play::new(preferences.servers.first(), &preferences.player_name, cx),
+            play: play::Play::new(preferences.servers.first(), &preferences.player_name, cx),
             arranging: arrange::Arranging::default(),
             shown_title: String::new(),
             crash_notice: None,
@@ -495,18 +493,8 @@ impl Panel {
             if *event == InputEvent::Changed {
                 let name = input.read(cx).text().trim().to_owned();
                 this.preferences.invite_name = (!name.is_empty()).then_some(name);
-                // Saved once typing pauses, not a file written for every letter; closing the
-                // panel saves it too.
-                let typed = this.preferences.invite_name.clone();
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(SAVE_TYPING_AFTER).await;
-                    let _ = this.update(cx, |this, _| {
-                        if this.preferences.invite_name == typed {
-                            this.save_preferences();
-                        }
-                    });
-                })
-                .detach();
+                // Written once typing pauses, as every change to the preferences is.
+                this.save_preferences();
                 cx.notify();
             }
         }));
@@ -530,7 +518,8 @@ impl Panel {
             self.preferences.message_duration(false),
             self.preferences.message_duration(true),
         );
-        changed |= self.poll_play();
+        changed |= self.poll_play(cx);
+        self.save_preferences_when_quiet(cx);
         if crate::crash::take_new_report() {
             self.find_crash_reports(true);
             changed = true;
@@ -566,7 +555,12 @@ impl Panel {
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let server_players = self.running.as_ref().map(|_| self.dashboard.player_count());
-        let losses = closing_losses(server_players, self.play.in_session(), self.form.is_dirty());
+        let losses = closing_losses(
+            server_players,
+            self.play.in_session(),
+            self.play.bots.running(),
+            self.form.is_dirty(),
+        );
         if self.closing || losses.is_empty() {
             self.remember_window(window);
             return true;
@@ -582,7 +576,7 @@ impl Panel {
                 this.close_router_port();
                 this.stop_now(cx);
                 this.remember_window(window);
-                window.remove_window();
+                this.close_window_after_bot_games(window, cx);
             },
         );
         false
@@ -603,6 +597,7 @@ impl Panel {
             height: f32::from(bounds.size.height),
         });
         self.save_preferences();
+        self.flush_preferences();
     }
 
     /// Shows a native question; `then` runs if the user picks `confirm`.
@@ -695,6 +690,7 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
+        self.refresh_chat_lines();
         self.page_scroll.show((
             self.page,
             self.page == Page::Players && self.selected.is_some(),
@@ -809,7 +805,7 @@ impl Panel {
             .map(|_| (self.dashboard.player_count(), self.needs_restart()));
         // By name, as the sidebar says it, once the server has listed the player.
         let playing = match &self.play.state {
-            play_page::PlayState::Playing { player, .. } => Some(self.play.called(*player)),
+            play::PlayState::Playing { player, .. } => Some(self.play.called(*player)),
             _ => None,
         };
         let title = window_title(state, playing.as_deref());
@@ -892,9 +888,15 @@ fn window_title(state: Option<(usize, bool)>, playing: Option<&str>) -> String {
 
 /// What closing the window would lose, which asks the user first if anything: `server_players`,
 /// the players on the server while it runs, `in_session`, whether this PC's player is in a
-/// session, and `unsaved`, whether the settings have changes not saved. A running server
-/// always asks, as its owner may not have meant to stop it; it names players only if any.
-fn closing_losses(server_players: Option<usize>, in_session: bool, unsaved: bool) -> Vec<String> {
+/// session, `bot_games`, how many bot games are running, and `unsaved`, whether the settings
+/// have changes not saved. A running server always asks, as its owner may not have meant to
+/// stop it; it names players only if any.
+fn closing_losses(
+    server_players: Option<usize>,
+    in_session: bool,
+    bot_games: usize,
+    unsaved: bool,
+) -> Vec<String> {
     let mut losses = Vec::new();
     match server_players {
         Some(0) => losses.push("The server will stop.".to_owned()),
@@ -910,6 +912,11 @@ fn closing_losses(server_players: Option<usize>, in_session: bool, unsaved: bool
             losses.push("You will leave the session; your game plays on alone.".to_owned());
         }
         None => {}
+    }
+    match bot_games {
+        0 => {}
+        1 => losses.push("The bot game will close.".to_owned()),
+        games => losses.push(format!("The {games} bot games will close.")),
     }
     if unsaved {
         losses.push("Unsaved settings will be lost.".to_owned());
@@ -1038,15 +1045,18 @@ mod tests {
     #[test]
     fn closing_asks_while_a_server_runs_and_names_players_only_if_any() {
         // Nothing to lose: closed without a question.
-        assert_eq!(closing_losses(None, false, false), Vec::<String>::new());
+        assert_eq!(closing_losses(None, false, 0, false), Vec::<String>::new());
         // A server with nobody on it still asks, without saying anyone is disconnected.
-        let empty = closing_losses(Some(0), false, false).join(" ");
+        let empty = closing_losses(Some(0), false, 0, false).join(" ");
         assert_ne!(empty, "");
         assert!(!empty.contains("disconnect"), "{empty}");
-        let busy = closing_losses(Some(3), false, false).join(" ");
+        let busy = closing_losses(Some(3), false, 0, false).join(" ");
         assert!(busy.contains("disconnecting the 3 players"), "{busy}");
         // Joined to another's server, and settings not saved.
-        assert_eq!(closing_losses(None, true, true).len(), 2);
+        assert_eq!(closing_losses(None, true, 0, true).len(), 2);
+        // Bot games running, which close with the panel.
+        let bots = closing_losses(None, true, 2, false).join(" ");
+        assert!(bots.contains("2 bot games"), "{bots}");
     }
 
     #[test]

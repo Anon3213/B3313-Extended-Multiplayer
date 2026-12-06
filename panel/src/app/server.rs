@@ -25,6 +25,9 @@ pub(super) struct Running {
     /// is the session's host).
     pub(super) server: Host,
     pub(super) config: Config,
+    /// `config` as its file writes it, for a crash report: written once, and not each time
+    /// the panel tells the crash reporter what it is doing, about once a second.
+    pub(super) config_text: String,
     /// Whether the settings being edited differ from `config`, so that a restart is needed
     /// to use them: worked out as either changes (`Panel::note_restart_needed`), not as each
     /// page asks, which reads every setting in the form again.
@@ -66,6 +69,11 @@ pub(super) enum RouterPort {
 
 impl Panel {
     pub(super) fn start(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_server(false, cx);
+    }
+
+    /// Starts the server; again at once after it stopped, if `restarting`.
+    fn start_server(&mut self, restarting: bool, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
         }
@@ -120,13 +128,22 @@ impl Panel {
                     self.preferences.listen_address = Some(address);
                     self.save_preferences();
                 }
-                // The chat is this server's own: the last one's lines would take their
-                // speakers' marks from whoever has those players' numbers now.
-                self.server_chat.clear();
+                // The chat goes on from the last server's, each line with the role its
+                // speaker had then, and says where this one began.
+                if let Some(note) = chat_start_note(restarting, self.server_chat.is_empty()) {
+                    self.server_chat.push(chat::ChatEntry::new(
+                        system::local_time_of_day(),
+                        None,
+                        None,
+                        String::new(),
+                        note.to_owned(),
+                    ));
+                }
                 let reach = address::reach(server.address(), address::local_network_ip());
                 let started = Instant::now();
                 self.running = Some(Running {
                     server,
+                    config_text: config.format(),
                     config,
                     // It was started with the form's settings, a moment ago.
                     restart_needed: false,
@@ -258,14 +275,14 @@ impl Panel {
             cx,
             "Restart the server?",
             "Restart",
-            |this, window, cx| {
+            |this, _, cx| {
                 // Not if it stopped while the question was asked, as for a host's /end: the
                 // players' games, joining again, would find a new server.
                 if this.running.is_none() {
                     return;
                 }
                 this.stop_server(true, cx);
-                this.start(window, cx);
+                this.start_server(true, cx);
             },
         );
     }
@@ -382,13 +399,13 @@ impl Panel {
                             (Some(row), 2..) => format!("{name} ({})", row.seat().game_word()),
                             _ => name.clone(),
                         };
-                        self.server_chat.push(chat::ChatEntry {
-                            at: system::local_time_of_day(),
-                            from: *from,
-                            role: speaker.map(|row| row.role),
+                        self.server_chat.push(chat::ChatEntry::new(
+                            system::local_time_of_day(),
+                            *from,
+                            speaker.map(|row| row.role),
                             name,
-                            text: text.as_str().to_owned(),
-                        });
+                            text.as_str().to_owned(),
+                        ));
                     }
                     Event::Banned(_, ip) | Event::AddressBanned(ip) => {
                         self.report_ban(report.to_string(), Undo::Unban(*ip));
@@ -472,6 +489,16 @@ impl Panel {
     }
 }
 
+/// The line the server's chat is given as a server starts, `restarting` or anew, if it is to
+/// have one: none for a chat with nothing said yet, as there is nothing to tell it from.
+const fn chat_start_note(restarting: bool, chat_empty: bool) -> Option<&'static str> {
+    match (restarting, chat_empty) {
+        (_, true) => None,
+        (true, false) => Some("Server restarted"),
+        (false, false) => Some("Server started"),
+    }
+}
+
 /// Whether the settings in `form` are other than `served`, those a server runs with. Settings
 /// that cannot be used are other than any a server runs with.
 fn differs_from(form: &SettingsForm, served: &Config) -> bool {
@@ -513,7 +540,17 @@ pub(super) fn server_buttons(panel: &Panel, cx: &mut Context<Panel>) -> Vec<AnyE
 
 #[cfg(test)]
 mod tests {
-    use super::differs_from;
+    use super::{chat_start_note, differs_from};
+
+    #[test]
+    fn the_server_chat_says_where_a_server_began_after_another_s_lines() {
+        // Nothing said yet: nothing to tell this server's lines from.
+        assert_eq!(chat_start_note(false, true), None);
+        assert_eq!(chat_start_note(true, true), None);
+        let restarted = chat_start_note(true, false);
+        let started = chat_start_note(false, false);
+        assert!(restarted.is_some() && started.is_some() && restarted != started);
+    }
     use crate::settings::SettingsForm;
     use b3313_server::Config;
 

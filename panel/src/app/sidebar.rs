@@ -2,7 +2,7 @@
 //! edge is dragged to change its width, or far enough to collapse it.
 
 use super::arrange::icon_button;
-use super::{NOT_SAVED, Page, Panel, display_name, play_page};
+use super::{NOT_SAVED, Page, Panel, display_name, play};
 use crate::format::clock;
 use crate::icons::{IconName, icon};
 use crate::preferences::{self, SIDEBAR_COLLAPSED_WIDTH};
@@ -293,7 +293,7 @@ impl Panel {
         }
         .filter(|count| *count > 0);
         let marker = match page {
-            Page::Play => Page::play_mark(&self.play.state, theme).map(dot),
+            Page::Play => Page::play_mark(self.play.words(), theme).map(dot),
             Page::Settings if !self.field_errors.is_empty() => Some(dot(theme.danger)),
             Page::Settings if self.form.is_dirty() => Some(dot(theme.accent)),
             _ => None,
@@ -311,19 +311,20 @@ impl Panel {
         };
         // What a count or mark beside the name means; items without one need no tooltip.
         let explain = match (page, count) {
-            (Page::Play, _) => match &self.play.state {
-                play_page::PlayState::Playing { player, .. } => Some(format!(
-                    "Green: playing as {}",
-                    self.shown_text(&self.play.called(*player))
-                )),
-                play_page::PlayState::WaitingForGame | play_page::PlayState::Joining => {
-                    Some("Amber: joining a session".to_owned())
+            (Page::Play, _) => {
+                let words = self.play.words();
+                match (&self.play.state, words.standing) {
+                    (play::PlayState::Playing { player, .. }, _) => Some(format!(
+                        "Green: playing as {}",
+                        self.shown_text(&self.play.called(*player))
+                    )),
+                    (_, play::Standing::Busy) => Some(format!("Amber: {}", words.meaning)),
+                    // No mark to explain.
+                    (_, play::Standing::Out | play::Standing::Playing | play::Standing::Failed) => {
+                        None
+                    }
                 }
-                play_page::PlayState::Reconnecting { .. } => {
-                    Some("Amber: the server went silent; joining it again".to_owned())
-                }
-                _ => None,
-            },
+            }
             (Page::Players, Some(1)) => Some("1 player in the session".to_owned()),
             (Page::Players, Some(count)) => Some(format!("{count} players in the session")),
             (Page::Bans, Some(1)) => Some("1 address banned".to_owned()),

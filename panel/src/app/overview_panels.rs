@@ -3,8 +3,9 @@
 
 use super::arrange::PanelContent;
 use super::overview::{activity_row, hint, view_log_button};
-use super::play_page::{GAME_MEANING, role_icon};
+use super::play::GAME_MEANING;
 use super::players::{moderation_buttons, player_name};
+use super::roles::role_icon;
 use super::{NOT_SAVED, Page, Panel, SaveConfig, Selected, display_name};
 use crate::dashboard::PlayerRow;
 use crate::format::{byte_rate, millis};

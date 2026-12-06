@@ -2,7 +2,7 @@
 //! with the ban file, and the server chat's line, which takes the server's commands too.
 
 use super::messages::ToastTone;
-use super::{Panel, play_page};
+use super::{Panel, play};
 use crate::dashboard::Seat;
 use crate::host::Notice;
 use b3313_server::bans::BanList;
@@ -38,7 +38,7 @@ impl Panel {
     /// the server's sessions: the Play page is not told which game its session plays.
     pub(super) fn own_player(&self) -> Option<Seat> {
         self.running.as_ref()?;
-        let play_page::PlayState::Playing { player, .. } = self.play.state else {
+        let play::PlayState::Playing { player, .. } = self.play.state else {
             return None;
         };
         let name = self.play.name_of(player)?;
