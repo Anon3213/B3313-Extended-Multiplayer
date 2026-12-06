@@ -63,7 +63,7 @@ other of new games, so each must be this version or newer.
   counted, and one who comes back under the same name takes up their time again.
   `/tag Luigi 5m` names who is it first and the length. Warps are off.
 - **Hits between players can be turned off.** The setting `allow_hits = no` (**Hits between
-  players** on the panel's Settings page) turns them off from the start, and the host's
+  players** on the panel's Server settings page) turns them off from the start, and the host's
   `/forbid hits` and `/allow hits` (the console's `forbid hits`, `allow hits`) change it during
   a session. The server itself refuses the hits, so no player's program can get around it,
   but for those a game being played counts: a hunter's on a runner, a seeker's on a hider,

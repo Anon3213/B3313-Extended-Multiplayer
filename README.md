@@ -302,8 +302,8 @@ hunter's `/goto` to a runner in a [hunt](#a-hunt), and the trips of ["Where am I
 `/stop`, `/map`, `/health`, `/timer hide`, `/timer show` and `/track` always work.
 
 The server owner chooses whether a session allows warps, bots and hits from the start (the
-settings `allow_warps`, `allow_bots` and `allow_hits`, on the panel's **Settings** page), and
-the host can change it during the session. Each player is told in the chat when they change,
+settings `allow_warps`, `allow_bots` and `allow_hits`, on the panel's **Server settings**
+page), and the host can change it during the session. Each player is told in the chat when they change,
 and as they join if any is turned off. Each player's own copy of this program obeys the rules
 on warps and bots: a program changed to ignore them could, so they keep honest players to an
 agreement, as the rules of any game do, and are no lock. Hits are another matter: every hit

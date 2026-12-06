@@ -260,8 +260,8 @@ There are two roles in charge of a session, and they're easy to confuse:
 - The **server owner** runs the server and can do everything, from outside the game. They
   don't need to be playing. Their chat messages are marked `[Server]`.
 - The **host** is one of the players, marked with a gold crown. They can appoint moderators,
-  remove players, hand the host role on, turn warps, bots and hits off or on, start and end a game of
-  hide-and-seek or a race, and end the session, all from the chat.
+  remove players, hand the host role on, turn warps, bots and hits off or on, start and end
+  games, start, stop and reset the timer, and end the session, all from the chat.
 
 When you host from the panel and join your own server, you are both: you speak as `[Server]`
 in the panel's **Server chat**, and as yourself, wearing the crown, on **Play** and in the
@@ -277,7 +277,7 @@ punch, kick and trip each other.
 A session allows all three unless you or its host say otherwise:
 
 - **In the settings,** `allow_warps = no`, `allow_bots = no` and `allow_hits = no` (on the
-  panel's **Settings** page, **Warps** and **Bots** under **Session**, and **Hits between
+  panel's **Server settings** page, **Warps** and **Bots** under **Session**, and **Hits between
   players** under **Combat**) turn them off in every session from its start.
 - **During a session,** the host types `/forbid warps`, `/forbid bots` or `/forbid hits` in
   the chat, and `/allow warps`, `/allow bots` or `/allow hits` to allow them again; you type
