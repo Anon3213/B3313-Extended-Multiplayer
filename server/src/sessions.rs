@@ -120,6 +120,17 @@ pub struct Sessions {
     stars_left: Vec<StarsLeft>,
 }
 
+/// The games a command of the server's owner is for: `game`, or every one with none named,
+/// the games not known among them.
+fn games_named(game: Option<u8>) -> Vec<u8> {
+    match game {
+        Some(game) => vec![game],
+        None => (game::GAMES.iter().map(|(number, _)| *number))
+            .chain([OTHER])
+            .collect(),
+    }
+}
+
 /// The session a player of `game` is admitted to: their game's, if this program knows it.
 fn session_of(game: u8) -> u8 {
     if game::name(game).is_some() {
@@ -541,8 +552,8 @@ impl Sessions {
     }
 
     /// Forgets the record of the stars of `game` kept while the server runs, and removes its
-    /// file, and says whether there was either. A file that is no record is said and left as
-    /// it is, as a save is.
+    /// file, and says whether either held anything. A file that is no record is said and left
+    /// as it is, as a save is.
     fn empty_stars(&mut self, game: u8) -> bool {
         let left = self.stars_left.iter().position(|left| left.game == game);
         let had_left = left.is_some_and(|at| {
@@ -552,18 +563,21 @@ impl Sessions {
         let Some(path) = self.stars_path(game) else {
             return had_left;
         };
-        let emptied = match read_record(&path) {
+        let (emptied, had_file) = match read_record(&path) {
             Ok(None) => return had_left,
-            Err(why) => Err(why),
-            Ok(Some(_)) => std::fs::remove_file(&path)
-                .map_err(|error| format!("cannot remove {}: {error}", path.display())),
+            Err(why) => (Err(why), true),
+            Ok(Some(record)) => (
+                std::fs::remove_file(&path)
+                    .map_err(|error| format!("cannot remove {}: {error}", path.display())),
+                !record.is_empty(),
+            ),
         };
         if let Err(why) = emptied {
             let trouble = Trouble::NotOpened(why);
             self.reports
                 .push(Report::of_game(game, Event::StarsNotKept(trouble)));
         }
-        true
+        had_left || had_file
     }
 
     /// Empties the shared progress of `game`'s session, or of every session with none named:
@@ -571,14 +585,9 @@ impl Sessions {
     /// with it. Returns the addresses of those who were in a session emptied, whose session has
     /// ended with it.
     pub fn reset(&mut self, game: Option<u8>) -> Vec<SocketAddr> {
-        let known = game::GAMES.iter().map(|(number, _)| *number);
-        let games: Vec<u8> = match game {
-            Some(game) => vec![game],
-            None => known.chain([OTHER]).collect(),
-        };
         let mut told = Vec::new();
         let mut emptied = false;
-        for game in games {
+        for game in games_named(game) {
             let running = self.running.iter().position(|run| run.game == game);
             let path = self.kept_path(game);
             let had_file = path
@@ -610,6 +619,39 @@ impl Sessions {
                 .push(Report::of_server(Event::CommandFailed(nothing)));
         }
         told
+    }
+
+    /// Empties the record of stars and places of `game`, or of every game with none named, in
+    /// memory and in its file, and leaves the shared progress and the sessions as they are:
+    /// for a record that stars a changed bridge made up have filled. Nobody is told, as no
+    /// game shows the record.
+    pub fn reset_stars(&mut self, game: Option<u8>) {
+        let mut emptied = false;
+        for game in games_named(game) {
+            // A running session's file is written empty at its next save; any other's removed.
+            let had = match self.running.iter_mut().find(|run| run.game == game) {
+                Some(run) => run.session.forget_stars(),
+                None => self.empty_stars(game),
+            };
+            if had {
+                emptied = true;
+                let line = "The record of stars and places, which races, hunts and \"Where am \
+                            I?\" go by, was emptied";
+                self.reports
+                    .push(Report::of_game(game, Event::Game(line.to_owned())));
+            }
+        }
+        if !emptied {
+            let nothing = match game {
+                Some(game) => format!(
+                    "{} has no stars or places recorded to empty.",
+                    game::describe(game)
+                ),
+                None => "No game has stars or places recorded to empty.".to_owned(),
+            };
+            self.reports
+                .push(Report::of_server(Event::CommandFailed(nothing)));
+        }
     }
 
     /// `status`'s answer: each session summed up, or the server alone while it has none.
@@ -1121,6 +1163,50 @@ mod tests {
         join(&mut again, 3, 2, now);
         assert_eq!(stars_known(&mut again, 2), 0, "emptied with the progress");
         assert_eq!(places_known(&mut again, 2), []);
+    }
+
+    /// `reset stars` empties a game's record of stars and places alone: its players play on,
+    /// and the shared progress is kept.
+    #[test]
+    fn resetting_the_stars_empties_them_alone() {
+        let folder = Folder::new("reset-stars");
+        let now = Instant::now();
+        let mut sessions = Sessions::new(folder.keeping());
+        join(&mut sessions, 1, 2, now);
+        take_a_star(&mut sessions, 1, now);
+        sessions.receive(client(1), Packet::Reached { level: 10, area: 1 }, now);
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(3))), now);
+        sessions.tick(now);
+        let record = folder.0.join(record_file_name(2));
+        assert!(record.exists());
+        sessions.take_reports();
+
+        sessions.reset_stars(Some(2));
+        assert!(matches!(
+            events_of(&mut sessions, Some(2)).as_slice(),
+            [Event::Game(_)]
+        ));
+        assert_eq!(stars_known(&mut sessions, 2), 0);
+        assert_eq!(places_known(&mut sessions, 2), []);
+        assert!(sessions.is_player(client(1)), "the session goes on");
+        let progress = sessions.session_mut(2).map(|session| *session.progress().0);
+        assert_eq!(progress, Some(stars(3)), "the progress is kept");
+        sessions.tick(now + SAVE_INTERVAL);
+        assert_eq!(
+            crate::stars::read_record(&record).map(|read| read.is_some_and(|read| read.is_empty())),
+            Ok(true),
+            "written empty"
+        );
+        assert!(folder.save_of(2).exists());
+
+        // Nothing left: said so, to the server's owner.
+        sessions.take_reports();
+        sessions.reset_stars(None);
+        let said = events_of(&mut sessions, None);
+        assert!(
+            matches!(said.as_slice(), [Event::CommandFailed(_)]),
+            "{said:?}"
+        );
     }
 
     /// With nothing kept on disk, a game's stars last from one of its sessions to the next

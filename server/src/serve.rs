@@ -289,6 +289,11 @@ impl Server<'_> {
                 self.tell_ended(ended);
                 (Vec::new(), None)
             }
+            // The sessions report it, or that there was nothing, themselves.
+            Command::ResetStars => {
+                self.sessions.reset_stars(game);
+                (Vec::new(), None)
+            }
             // The sessions report it, or why not, themselves.
             Command::Allow(rule) | Command::Forbid(rule) => {
                 let allowed = matches!(command, Command::Allow(_));

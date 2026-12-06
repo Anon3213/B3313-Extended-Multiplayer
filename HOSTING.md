@@ -227,7 +227,14 @@ as a player arrived. It also keeps there each level and area a player's warp rea
 "Where am I?" takes its rounds to. The server cannot read which stars a save holds from the
 save itself, so this list begins when players of this version first play there. It is kept where the save is,
 and under `forget` only until the server stops. A file the server cannot read is left as it is
-and said in the log, and the list is then kept only until the server stops.
+and said in the log, and the list is then kept only until the server stops. One it cannot
+write is tried again every few seconds, and the log says so.
+
+The list holds at most 32 stars an area and 1024 a version. Once full, a new star takes the
+place of the one seen longest ago that nobody collected, so stars a changed program made up
+cannot keep real ones out; a star someone collected stays. To empty the list alone, keeping
+the shared progress and the session, type `reset stars` at the console or after a `/` in the
+**Server chat**, or a version's word first for one alone, as `a2ae reset stars`.
 
 **The server's own save** suits a public server that strangers drop into: a visitor's own
 save is left exactly as it was. With it:
@@ -380,6 +387,7 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `timer [start \| stop \| reset]` | Says what the session's timer reads and each player's stars since it was reset, or starts it, stops it, or sets it back to 0:00, running, with stars counted afresh |
 | `say <message>` | Sends a message to everyone as `[Server]` |
 | `reset` | Empties the shared progress, kept or not, and the list of stars found, and ends the session for whoever is in it (see [Shared progress](#shared-progress)) |
+| `reset stars` | Empties the list of stars found and places reached alone; the session and the shared progress go on |
 | `invite` | Shows who can join and the join code to give players (in the panel, the Overview's **Invite players** does this) |
 | `restart` | Reads the settings file again and restarts the server with them; players' games join again by themselves. The server keeps running as it was if the settings have a mistake |
 | `end` | Ends every session and stops the server (installed as a Linux service, the service starts it afresh) |
@@ -397,7 +405,7 @@ it lets the network in again.
 To mean one version's session, begin the command with that version's word: `a2ae kick 3`,
 `v102h3 list`, `v102h3ua say back in five`, `a2ae end`.
 
-- Without a word, `list`, `status`, `say`, `reset`, `allow` and `forbid` are for every
+- Without a word, `list`, `status`, `say`, `reset`, `reset stars`, `allow` and `forbid` are for every
   session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A

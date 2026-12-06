@@ -99,6 +99,10 @@ other of new games, so each must be this version or newer.
   still keep that address out for a minute, but typos a minute apart, or before someone there
   joins with the right one, no longer count toward it, and a player kept out is told the
   password was refused instead of hearing nothing.
+- **The list of stars a server keeps can no longer be filled up for good.** Once full, a new
+  star takes the place of the one seen longest ago that nobody collected. The server owner's
+  new `reset stars` (`a2ae reset stars` for one version) empties the list of stars and places
+  alone, keeping the shared progress and the session.
 - **Fixed: `/end game` ended the session.** A chat command that takes nothing, such as `/end`,
   `/list` or `/endgame`, now refuses words after it, as the console does, and `/end` with words
   after it points to `/endgame`.

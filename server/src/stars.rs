@@ -19,7 +19,10 @@
 //! nobody win and end when its time is up. A place is taken only once the server has the
 //! player's own state in it, so a changed bridge can add only a place its Mario stands in,
 //! though not by a warp: a round there takes nobody to it. The record holds a bounded number
-//! of each, so it cannot be made to grow without end.
+//! of each, so it cannot be made to grow without end; once full, a new star takes the place of
+//! the one seen longest ago and never collected (`StarRecord::take`), so stars made up do not
+//! keep real ones out for good. The server's owner empties the record alone with `reset stars`,
+//! and with the shared progress with `reset`.
 //!
 //! It is kept where the shared progress is (`Config::progress_folder`), as a file of its own
 //! beside each game's save, written whole the way the save is; under `progress = forget` it is
@@ -90,22 +93,41 @@ pub struct StarRecord {
 impl StarRecord {
     /// Takes a star a bridge reported, and says whether the record changed. A star collected
     /// is known as collected from then on, at the place it was first collected; one seen adds
-    /// only a star not known. A star past what the record holds is not taken.
+    /// only a star not known.
+    ///
+    /// Past what the record holds, of the area or of the game, a new star takes the place of
+    /// the one seen longest ago and never collected there: stars a changed bridge made up are
+    /// seen once, and real ones again each time someone loads their area, which moves them
+    /// last. A star collected is never given up; with no other there, the new one is not taken.
     pub fn take(&mut self, sighting: Sighting, star: &Star) -> bool {
         let position = star.position.get();
-        if let Some(known) = self.stars.iter_mut().find(|known| known.is(star)) {
+        if let Some(at) = self.stars.iter().position(|known| known.is(star)) {
+            let Some(known) = self.stars.get_mut(at) else {
+                return false;
+            };
             let is_news = sighting == Sighting::Collected && !known.collected;
             if is_news {
                 known.collected = true;
                 known.position = position;
                 self.version += 1;
+            } else if !known.collected {
+                // Seen again: kept the longest of those never collected. Only the order, which
+                // the file need not have, so no news.
+                let seen = self.stars.remove(at);
+                self.stars.push(seen);
             }
             return is_news;
         }
-        let in_area = (self.stars.iter())
-            .filter(|known| (known.level, known.area) == (star.level, star.area))
-            .count();
-        if self.stars.len() >= MOST_STARS || in_area >= MOST_IN_AN_AREA {
+        let of_area = |known: &KnownStar| (known.level, known.area) == (star.level, star.area);
+        let in_area = self.stars.iter().filter(|known| of_area(known)).count();
+        let room = if in_area >= MOST_IN_AN_AREA {
+            self.give_up_oldest_seen(of_area)
+        } else if self.stars.len() >= MOST_STARS {
+            self.give_up_oldest_seen(|_| true)
+        } else {
+            true
+        };
+        if !room {
             return false;
         }
         self.stars.push(KnownStar {
@@ -115,6 +137,25 @@ impl StarRecord {
             position,
             collected: sighting == Sighting::Collected,
         });
+        self.version += 1;
+        true
+    }
+
+    /// Gives up the star seen longest ago and never collected of those `among` takes, and says
+    /// whether there was one.
+    fn give_up_oldest_seen(&mut self, among: impl Fn(&KnownStar) -> bool) -> bool {
+        let oldest = (self.stars.iter()).position(|known| !known.collected && among(known));
+        oldest.map(|at| self.stars.remove(at)).is_some()
+    }
+
+    /// Forgets every star and place, as the server's owner asked, and says whether there was
+    /// any.
+    pub fn clear(&mut self) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        self.stars.clear();
+        self.places.clear();
         self.version += 1;
         true
     }
@@ -263,8 +304,8 @@ pub fn write_record(path: &Path, game: u8, record: &StarRecord) -> std::io::Resu
     let mut text = format!(
         "# B3313 Extended Multiplayer: the stars the players of {} collected or saw on this\n\
          # server, which a race may be for, and the places a warp took them to, which \"Where\n\
-         # am I?\" may go to. The server writes this file; `reset` at its console empties it,\n\
-         # with the shared progress beside it.\n{FORMAT}\n",
+         # am I?\" may go to. The server writes this file; `reset stars` at its console empties\n\
+         # it, and `reset` empties it with the shared progress beside it.\n{FORMAT}\n",
         game::describe(game)
     );
     // Writing to a String cannot fail; a float's own text reads back as the same float.
@@ -355,6 +396,56 @@ mod tests {
             record.take(Sighting::Collected, &star(9, 2, 1, 0.0)),
             "another area's"
         );
+    }
+
+    /// Full, an area takes a new star in place of the one seen longest ago and never
+    /// collected, so stars made up keep no real one out for good; a star seen again is kept
+    /// the longest, and one collected is never given up.
+    #[test]
+    fn a_full_record_gives_up_the_star_seen_longest_ago_for_a_new_one() {
+        let mut record = StarRecord::default();
+        let most = u32::try_from(MOST_IN_AN_AREA).unwrap_or(u32::MAX);
+        record.take(Sighting::Collected, &star(9, 1, 0, 0.0));
+        for parameters in 1..most {
+            record.take(Sighting::Seen, &star(9, 1, parameters, 0.0));
+        }
+        // The first seen is seen again, as when someone loads the area.
+        record.take(Sighting::Seen, &star(9, 1, 1, 0.0));
+        let before = record.version();
+        assert!(record.take(Sighting::Seen, &star(9, 1, 1000, 0.0)));
+        assert!(record.version() > before);
+        let known = |parameters| record.known(&star(9, 1, parameters, 0.0)).copied();
+        assert!(known(2).is_none(), "seen longest ago");
+        assert!(known(1).is_some(), "seen again since");
+        assert!(known(0).is_some_and(|star| star.collected));
+        assert!(known(1000).is_some());
+        assert_eq!(record.pool(Pool::Uncollected).len(), MOST_IN_AN_AREA - 1);
+
+        // An area all collected gives nothing up.
+        let mut collected = StarRecord::default();
+        for parameters in 0..most {
+            collected.take(Sighting::Collected, &star(9, 2, parameters, 0.0));
+        }
+        assert!(!collected.take(Sighting::Seen, &star(9, 2, 1000, 0.0)));
+        assert_eq!(collected.pool(Pool::Collected).len(), MOST_IN_AN_AREA);
+    }
+
+    /// The whole record, of more areas than it holds, gives up the oldest seen anywhere.
+    #[test]
+    fn a_full_record_of_a_game_takes_a_new_area_in_place_of_the_oldest_seen() {
+        let mut record = StarRecord::default();
+        let areas = super::MOST_STARS / MOST_IN_AN_AREA;
+        let most = u32::try_from(MOST_IN_AN_AREA).unwrap_or(u32::MAX);
+        for area in 0..u8::try_from(areas).unwrap_or(u8::MAX) {
+            for parameters in 0..most {
+                record.take(Sighting::Seen, &star(9, area, parameters, 0.0));
+            }
+        }
+        assert_eq!(record.pool(Pool::Uncollected).len(), super::MOST_STARS);
+        assert!(record.take(Sighting::Collected, &star(10, 1, 0, 0.0)));
+        assert!(record.known(&star(9, 0, 0, 0.0)).is_none());
+        assert!(record.clear());
+        assert!(record.is_empty() && !record.clear());
     }
 
     #[test]

@@ -304,6 +304,12 @@ impl Session {
         std::mem::take(&mut self.stars)
     }
 
+    /// Forgets the stars and places the session knows of, as the server's owner asked, and
+    /// says whether there were any. Their file, if kept, is written empty at the next save.
+    pub fn forget_stars(&mut self) -> bool {
+        self.stars.clear()
+    }
+
     /// What the session allows its players now: as chosen, less what a game holds off while
     /// it runs.
     #[must_use]
