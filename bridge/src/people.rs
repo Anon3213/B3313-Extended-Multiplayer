@@ -771,10 +771,10 @@ impl People {
         let is_due = self
             .told_game
             .is_none_or(|told| now.saturating_duration_since(told) >= PEOPLE_REFRESH_INTERVAL)
-            || own_row != self.told_own_row;
+            || own_row != self.told_own_row.as_deref();
         if is_due
             && let Some(mine) = mine
-            && let Some(own_row) = own_row
+            && let Some(own_row) = own_row.map(str::to_owned)
         {
             // A player whose name is kept from a picture has their number in the game, and a
             // hider in a seeker's game has nothing at all over their Mario.

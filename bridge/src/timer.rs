@@ -43,11 +43,29 @@ pub(crate) struct TimerShown {
     shown: bool,
     /// What the server last said, and when it arrived, which a running timer counts on from.
     told: Option<(Timer, Instant)>,
+    /// The own row last made, kept as it is asked for on every pass of the session's loop and
+    /// changes at most once a second.
+    row: Option<OwnRow>,
+}
+
+/// The player's own row, and all it was made from.
+#[derive(Debug)]
+struct OwnRow {
+    name: String,
+    me: PlayerId,
+    /// The timer's whole seconds, which is all `clock` shows; none while there is no timer.
+    second: Option<u64>,
+    stars: Option<u16>,
+    text: String,
 }
 
 impl TimerShown {
     pub(crate) const fn new(shown: bool) -> Self {
-        Self { shown, told: None }
+        Self {
+            shown,
+            told: None,
+            row: None,
+        }
     }
 
     /// Takes the timer the server sent, arrived at `now`, and says whether the stars the game
@@ -73,25 +91,45 @@ impl TimerShown {
     /// What follows `player`'s name for their stars, as " 3*", if they collected any since
     /// the reset and the player wants it shown; nothing otherwise.
     pub(crate) fn after_name(&self, player: PlayerId) -> String {
-        let (timer, _) = match self.told {
-            Some(told) if self.shown => told,
-            _ => return String::new(),
-        };
-        let stars = timer.stars.get(usize::from(player.get())).copied();
-        stars
+        self.stars_of(player)
             .filter(|&stars| stars > 0)
             .map_or_else(String::new, |stars| format!(" {stars}*"))
     }
 
+    /// The stars `player` collected since the reset, if the server told them and the player
+    /// wants them shown.
+    fn stars_of(&self, player: PlayerId) -> Option<u16> {
+        let (timer, _) = self.told.filter(|_| self.shown)?;
+        timer.stars.get(usize::from(player.get())).copied()
+    }
+
     /// The player's own row of the list, `me` named `name`: the name, their stars, and what
     /// the timer reads, as "Mario 3* 12:34", the name cut short as the room left needs; the
-    /// name alone while there is no timer to show.
-    pub(crate) fn own_row(&self, name: &str, me: PlayerId, now: Instant) -> String {
-        let Some(time) = self.reads(now) else {
-            return name.to_owned();
-        };
-        let after = format!("{} {}", self.after_name(me), clock(time));
-        crate::people::name_within(name, &after, own_row_pixels())
+    /// name alone while there is no timer to show. Made anew only when any of that changed.
+    pub(crate) fn own_row(&mut self, name: &str, me: PlayerId, now: Instant) -> &str {
+        let reads = self.reads(now);
+        let second = reads.map(|time| time.as_secs());
+        let stars = self.stars_of(me);
+        let is_kept = self.row.as_ref().is_some_and(|row| {
+            row.name == name && row.me == me && row.second == second && row.stars == stars
+        });
+        if !is_kept {
+            let text = match reads {
+                Some(time) => {
+                    let after = format!("{} {}", self.after_name(me), clock(time));
+                    crate::people::name_within(name, &after, own_row_pixels())
+                }
+                None => name.to_owned(),
+            };
+            self.row = Some(OwnRow {
+                name: name.to_owned(),
+                me,
+                second,
+                stars,
+                text,
+            });
+        }
+        self.row.as_ref().map_or("", |row| row.text.as_str())
     }
 
     /// Forgets what the server said, as when the bridge has lost it: a running timer would
@@ -147,8 +185,25 @@ mod tests {
         shown.take(timer(true, 3600, &[(0, 12)]), now);
         let row = shown.own_row(&"M".repeat(16), id(0), now);
         assert!(row.ends_with("M 12* 1:00:00"), "{row}");
-        assert!(text::width(&row) <= own_row_pixels(), "{row}");
+        assert!(text::width(row) <= own_row_pixels(), "{row}");
         assert!(text::width(&format!("M{row}")) > own_row_pixels(), "{row}");
+    }
+
+    /// Asked again within the same second, the row is the one already made, not made anew;
+    /// the next second, or other stars, make another.
+    #[test]
+    fn the_own_row_is_made_anew_only_when_what_it_shows_changes() {
+        let now = Instant::now();
+        let mut shown = TimerShown::new(true);
+        shown.take(timer(true, 5, &[(0, 1)]), now);
+        let first = shown.own_row("Mario", id(0), now).as_ptr();
+        let again = shown.own_row("Mario", id(0), now + Duration::from_millis(400));
+        assert_eq!((again, again.as_ptr()), ("Mario 1* 0:05", first));
+        let later = now + Duration::from_millis(1000);
+        assert_eq!(shown.own_row("Mario", id(0), later), "Mario 1* 0:06");
+        shown.take(timer(true, 6, &[(0, 2)]), later);
+        assert_eq!(shown.own_row("Mario", id(0), later), "Mario 2* 0:06");
+        assert_eq!(shown.own_row("Luigi", id(0), later), "Luigi 2* 0:06");
     }
 
     /// A name of narrow letters fits the pixels long before the characters run out: it is
