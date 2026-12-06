@@ -221,6 +221,10 @@ pub struct Preferences {
     pub recent_files: Vec<PathBuf>,
     /// The newest crash report the user has been told of, by file name without extension.
     pub seen_crash: Option<String>,
+    /// Settings this panel does not know, as a newer one writes them, by key and value in the
+    /// order read: written back after its own, so that opening an older panel beside a newer
+    /// one does not erase the newer one's preferences.
+    pub unknown: Vec<(String, String)>,
 }
 
 impl Default for Preferences {
@@ -278,6 +282,7 @@ impl Default for Preferences {
             invite_name: None,
             recent_files: Vec::new(),
             seen_crash: None,
+            unknown: Vec::new(),
         }
     }
 }
@@ -387,9 +392,17 @@ fn set_flag(flag: &mut bool, value: &str) {
     }
 }
 
+/// Sets `path` from `value`, keeping it if `value` is empty.
+fn set_path(path: &mut Option<PathBuf>, value: &str) {
+    if !value.is_empty() {
+        *path = Some(PathBuf::from(value));
+    }
+}
+
 impl Preferences {
     /// Reads saved preferences. A missing or unreadable value, such as one from a later
     /// version, keeps its default: a wrong preference is no reason to stop the panel opening.
+    /// A setting it does not know is kept as it was, to be written back.
     #[must_use]
     pub fn parse(text: &str) -> Self {
         let mut preferences = Self::default();
@@ -397,9 +410,12 @@ impl Preferences {
             .lines()
             .filter_map(|line| line.split_once('='))
             .map(|(key, value)| (key.trim(), value.trim()))
+            .filter(|(key, _)| !key.starts_with('#'))
         {
-            if !preferences.read_look(key, value) {
-                preferences.read_behavior(key, value);
+            if !preferences.read_look(key, value) && !preferences.read_behavior(key, value) {
+                preferences
+                    .unknown
+                    .push((key.to_owned(), value.to_owned()));
             }
         }
         preferences.servers.truncate(RECENT_SERVERS);
@@ -469,8 +485,9 @@ impl Preferences {
         true
     }
 
-    /// Reads one of the preferences for how the panel behaves and what it remembers.
-    fn read_behavior(&mut self, key: &str, value: &str) {
+    /// Reads one of the preferences for how the panel behaves and what it remembers, saying
+    /// whether `key` is one.
+    fn read_behavior(&mut self, key: &str, value: &str) -> bool {
         match key {
             "alerts" => set_flag(&mut self.alerts, value),
             "alert_sound" => set_flag(&mut self.alert_sound, value),
@@ -510,10 +527,10 @@ impl Preferences {
                     self.start_page = page;
                 }
             }
-            "rom" if !value.is_empty() => self.rom = Some(PathBuf::from(value)),
-            "sm64_rom" if !value.is_empty() => self.sm64_rom = Some(PathBuf::from(value)),
-            "b3313_patch" if !value.is_empty() => self.b3313_patch = Some(PathBuf::from(value)),
-            "recomp" if !value.is_empty() => self.recomp = Some(PathBuf::from(value)),
+            "rom" => set_path(&mut self.rom, value),
+            "sm64_rom" => set_path(&mut self.sm64_rom, value),
+            "b3313_patch" => set_path(&mut self.b3313_patch, value),
+            "recomp" => set_path(&mut self.recomp, value),
             "player_name" => value.clone_into(&mut self.player_name),
             "player_color" => self.player_outfit = Outfit::named(value),
             // A letter or digit; anything else, as the "off" this writes, is no key.
@@ -568,8 +585,12 @@ impl Preferences {
             "recent_file" if !value.is_empty() && self.recent_files.len() < RECENT_FILES => {
                 self.recent_files.push(PathBuf::from(value));
             }
-            _ => {}
+            // Known, though empty or a recent file past those kept, which are passed over.
+            "server" | "server_password" | "server_host_password" | "listen_address"
+            | "invite_name" | "seen_crash" | "recent_file" => {}
+            _ => return false,
         }
+        true
     }
 
     /// The lines for the player's own game: its chat and its minimap.
@@ -685,6 +706,9 @@ impl Preferences {
                 let _ = writeln!(text, "server_host_password = {password}");
             }
         }
+        for (key, value) in &self.unknown {
+            let _ = writeln!(text, "{key} = {value}");
+        }
         text
     }
 
@@ -779,7 +803,8 @@ impl Preferences {
     /// the bot port and the tables' column widths and sorting. What the panel keeps for itself
     /// stays: where its window was, the recent files, the last listen address and invite name,
     /// the Play page's files, player and servers, the crash reports already seen, and the
-    /// Overview's layout, which its own Reset restores, and the other pages'.
+    /// Overview's layout, which its own Reset restores, and the other pages', and the settings
+    /// of a newer panel, which this one does not know.
     #[must_use]
     pub fn reset(&self) -> Self {
         self.keeping_own(Self::default())
@@ -810,6 +835,8 @@ impl Preferences {
             // Never turned off as a side effect: what it hides would show at once, to
             // whoever is watching, the listen address on this very page among it.
             streamer_mode: self.streamer_mode,
+            // A newer panel's, which this one cannot reset.
+            unknown: self.unknown.clone(),
             ..base
         }
     }
@@ -1112,6 +1139,28 @@ mod tests {
             Preferences::parse("tooltips = true\n").tooltip_seconds,
             TOOLTIP_SECONDS_DEFAULT
         );
+    }
+
+    /// An older panel opened beside a newer one saves its preferences too, and must not erase
+    /// the newer one's.
+    #[test]
+    fn settings_of_a_newer_panel_are_written_back_as_they_were() {
+        let newer = "# The control panel's own preferences.\ntheme = red\n\
+                     future_sound = chime\nrom =\nrecent_file = a.conf\n\
+                     future_list = a = b\nfuture_list = c\n# commented = out\n";
+        let read = Preferences::parse(newer);
+        assert_eq!(read.theme, ThemeName::Red);
+        let kept = [("future_sound", "chime"), ("future_list", "a = b"), ("future_list", "c")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        // Known settings, even empty ones, are not taken for a newer panel's; nor is a comment.
+        assert_eq!(read.unknown, kept);
+        let written = read.format();
+        assert!(
+            written.contains("future_sound = chime\nfuture_list = a = b\nfuture_list = c\n"),
+            "{written}"
+        );
+        assert_eq!(Preferences::parse(&written), read);
+        assert_eq!(read.reset().unknown, kept);
     }
 
     #[test]
