@@ -354,11 +354,11 @@ A session can also play a hunt, which the host starts with `/hunt` (the
 `hunt Luigi, Peach 5 stars 0 lives 30m` has Luigi and Peach run until they have collected five
 stars between them, with no life to spare, for 30 minutes at most. The stars count by the same
 check as a race's, and a star the server was never told of counts where the runner's program
-says it was, beside their Mario.
+says it was, beside their Mario, but only one such star in each area.
 
 A session can also play "Where am I?", which the host starts with `/whereami` (the
 [README](README.md#where-am-i) has its rules), and you with `whereami` at the console, from
-where the first player listed in a level stands: `whereami 5 rounds 20s 6m` plays five rounds, each
+where the first player listed in a place a warp has reached stands: `whereami 5 rounds 20s 6m` plays five rounds, each
 showing a place for 20 seconds and leaving six minutes to find it. Its places are the levels
 and areas a player's warp has reached, which the server keeps with its stars (below): until it
 has some, `whereami` asks players to `/warp` to a few places first.

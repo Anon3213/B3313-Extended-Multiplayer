@@ -85,6 +85,11 @@ fn race_takes_a_length_and_new_in_any_order_and_refuses_what_it_does_not_know() 
         let said = Start::parse(words).err().unwrap_or_default();
         assert!(said.contains(why), "{words}: {said}");
     }
+    // A word as long as a chat line leaves room for the rest of the answer.
+    let long = "w".repeat(b3313_protocol::MAX_MESSAGE_LENGTH - "/race ".len());
+    let said = Start::parse(&long).err().unwrap_or_default();
+    assert!(said.contains("new or many"), "{said}");
+    assert!(said.len() <= b3313_protocol::MAX_MESSAGE_LENGTH, "{said}");
 }
 
 /// With no star known, `/race` says so and what to do, for either kind; only the host
@@ -477,6 +482,29 @@ fn a_series_ends_with_the_most_stars_and_a_tie_is_shared() {
     let said = table.heard(2);
     assert!(contains(&said, "Nobody collected a star."), "{said:?}");
     assert!(!contains(&said, "wins the race"), "{said:?}");
+}
+
+/// A racer's stars in a series are theirs under a name they take during it.
+#[test]
+fn a_racers_stars_follow_them_under_a_new_name() {
+    let mut table = table_knowing_stars(&["Mario", "Luigi", "Peach"], 3);
+    table.say(0, "/race many 10m");
+    assert!(win_one(&mut table, 0));
+    table.say(0, "/name Super");
+    table.heard_by_all();
+    for (star, standing) in three_stars() {
+        table.collect(0, standing, star);
+        if contains(&table.heard(1), "so far!") {
+            break;
+        }
+    }
+    table.pass(Duration::from_mins(10));
+    let said = table.heard(1);
+    assert!(contains(&said, "Stars: Super 2."), "{said:?}");
+    assert!(
+        contains(&said, "Super wins the race with 2 stars!"),
+        "{said:?}"
+    );
 }
 
 /// A star of a series is hinted at on a clock of its own: its level at once, its area two

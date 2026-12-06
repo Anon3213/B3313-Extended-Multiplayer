@@ -2,8 +2,8 @@
 //! packets in, ticks, and what goes out and is said.
 
 use super::{HEAD_START, IT_AWAY_LIMIT, NO_TAG_BACK, Start};
-use crate::hide_and_seek::{AWAY_ALLOWED, TAG_REACH, seekers_outfit};
 use crate::mode::table::{HOME, Table, at, contains, home, id, outfit};
+use crate::mode::{AWAY_ALLOWED, TAG_REACH, seekers_outfit};
 use crate::people::Target;
 use crate::{Event, HitRejection};
 use b3313_protocol::{Mode, Outfit, PlayerId, Rule, Rules, Tag as Told, TagPhase};
@@ -362,16 +362,14 @@ fn a_player_back_by_name_alone_takes_up_their_time_again() {
     let mut table = Table::new(&["Host", "Mario", "Peach"]);
     start_and_tag(&mut table, "/tag Mario 1m");
     table.pass(Duration::from_secs(40));
-    // His bridge knows no token now, and his seat is let go as he takes his name back.
+    // His bridge knows no token now, and his seat is let go as he takes his name back: the
+    // game knows him by the token it kept, as one back by his own.
     table.leave(1, true);
     table.join_as(11, "Mario", (None, None));
     table.settle();
     let said = table.heard(0);
-    assert!(
-        contains(&said, "Mario is back in the game of tag."),
-        "{said:?}"
-    );
     assert!(!contains(&said, "Mario joins"), "{said:?}");
+    assert!(!contains(&said, "Mario is out of the game"), "{said:?}");
     let mario = table.number_of("Mario");
     assert!(mario.is_some());
     assert_eq!(it(&table, 0), mario, "still it");

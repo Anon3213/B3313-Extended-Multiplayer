@@ -402,7 +402,8 @@ a level always hunts.
 
 - **The head start.** For ten seconds each hunter's Mario is held still.
 - **Lives.** Each death of a runner's, and each punch or kick of a hunter's that lands on one,
-  costs the runner a life; for three seconds after, nothing costs another. A runner who loses a
+  costs the runner a life; for three seconds after, nothing costs another, and a death within
+  ten seconds of a hit is that hit's, as the game takes a Mario out. A runner who loses a
   life with none left is caught, and hunts from then on. Runners have one life to spare unless
   the host says, as `0 lives` or `3 lives`.
 - **Stars.** The runners win once they have collected, between them, as many stars as the host
@@ -420,12 +421,13 @@ come. A player who joins hunts.
 Nothing is hidden in a hunt. A program changed not to hold its hunter still gains those
 seconds; one changed to claim stars still needs its Mario where the server knows each star is,
 though a star the server never saw, such as one a box gives, it could claim from anywhere its
-Mario stands.
+Mario stands: of those, one counts in each area.
 
 ### Where am I?
 
-The host starts it with `/whereami` while standing in a level (the server owner with `whereami`
-at the server's console, from where the first player listed in a level stands). Each round
+The host starts it with `/whereami` while standing in a place some player's warp has reached
+(the server owner with `whereami` at the server's console, from where the first player listed
+in such a place stands), as everyone is taken back there by a warp. Each round
 goes:
 
 - **Look.** Everyone's game takes them to a place: a level and area that some player's `/warp`

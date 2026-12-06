@@ -17,9 +17,18 @@ fn told(table: &Table, port: u16) -> Option<Told> {
 /// Another area of the level the tests play in, which a player's warp reached before the game.
 const ELSEWHERE: (i16, u8) = (HOME.0, 2);
 
-/// A table whose second player was taken to `ELSEWHERE` by a warp a moment, and is home again.
+/// The host's warp took them home, where a game starts: everyone is taken back there by one.
+fn host_warped_home(table: &mut Table) {
+    table.warp(0, HOME);
+    table.put(0, Some(home(0)));
+    table.settle();
+}
+
+/// A table whose host was taken home by a warp, and whose second player was taken to
+/// `ELSEWHERE` by one a moment, and is home again.
 fn table_with_a_place(names: &[&str]) -> Table {
     let mut table = Table::new(names);
+    host_warped_home(&mut table);
     table.warp(1, ELSEWHERE);
     table.put(1, Some(home(1)));
     table.settle();
@@ -61,9 +70,45 @@ fn whereami_takes_its_settings_in_any_order_and_refuses_what_is_out_of_range() {
     }
 }
 
-/// With no place known but where everyone stands, there is nowhere to take anyone. A place
-/// is known only once a bridge says a warp took its player there and the server has them
-/// there: not one walked into, nor one a bridge names while its player stands elsewhere.
+/// Everyone is taken back to where a game starts by a warp, so for the server's owner it starts
+/// where the first player listed stands whom a warp took there; with nobody so, it does not.
+#[test]
+fn the_servers_owner_starts_a_game_only_where_a_warp_has_reached() {
+    let mut table = Table::new(&["Mario", "Luigi"]);
+    let start = Start::parse("").unwrap_or_else(|_| unreachable!("the defaults"));
+    let third = (HOME.0, 3);
+    table.warp(1, ELSEWHERE);
+    table.warp(1, third);
+    table.put(1, Some(home(1)));
+    table.settle();
+    let refused = table.session.start_where_am_i(&start, None, table.now);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.contains("none is where a warp has reached")),
+        "{refused:?}"
+    );
+    // Luigi stands where his warp took him; Mario, listed first, where none did.
+    table.put(1, Some(at(third, [0.0, 0.0, 0.0])));
+    table.settle();
+    let started = table.session.start_where_am_i(&start, None, table.now);
+    assert_eq!(started, Ok(()));
+    table.settle();
+    assert_eq!(told(&table, 0).and_then(|game| game.place), Some(ELSEWHERE));
+    table.pass(Duration::from_secs(15));
+    let back = told(&table, 0);
+    assert!(back.is_some_and(|game| game.phase == RoundPhase::Back));
+    assert_eq!(
+        back.and_then(|game| game.place),
+        Some(third),
+        "back where Luigi was"
+    );
+}
+
+/// A game starts where the host stands only once a warp has reached it. With no place known
+/// but where everyone stands, there is nowhere to take anyone. A place is known only once a
+/// bridge says a warp took its player there and the server has them there: not one walked
+/// into, nor one a bridge names while its player stands elsewhere.
 #[test]
 fn a_game_needs_a_place_a_warp_reached_that_nobody_stands_in() {
     let mut table = Table::new(&["Mario", "Luigi"]);
@@ -72,6 +117,9 @@ fn a_game_needs_a_place_a_warp_reached_that_nobody_stands_in() {
         &table.heard(1),
         "Only the host can start or end a game"
     ));
+    table.say(0, "/whereami");
+    assert!(contains(&table.heard(0), "which no warp has reached yet"));
+    host_warped_home(&mut table);
     let no_place = "/warp to a few places first";
     table.say(0, "/whereami");
     assert!(contains(&table.heard(0), no_place));

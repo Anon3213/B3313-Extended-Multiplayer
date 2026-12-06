@@ -129,6 +129,18 @@ impl Table {
         name: &str,
         (outfit, returning): (Option<Outfit>, Option<Token>),
     ) {
+        self.hello(port);
+        let introduce = Packet::Introduce {
+            name: Name::new(name),
+            outfit,
+            host_password: if port == 0 { HOST_PASSWORD } else { "" }.to_owned(),
+            returning,
+        };
+        self.session.receive(client(port), introduce, self.now);
+    }
+
+    /// A bridge from `port` is let in, its game at home, and has not yet said who it is.
+    pub(crate) fn hello(&mut self, port: u16) {
         let hello = Packet::Hello {
             cookie: 0,
             game: 1,
@@ -139,13 +151,6 @@ impl Table {
         {
             self.tokens.insert(port, token);
         }
-        let introduce = Packet::Introduce {
-            name: Name::new(name),
-            outfit,
-            host_password: if port == 0 { HOST_PASSWORD } else { "" }.to_owned(),
-            returning,
-        };
-        self.session.receive(client(port), introduce, self.now);
         self.games.insert(port, Some(home(port)));
         // A new bridge counts deaths from none.
         self.deaths.insert(port, 0);
