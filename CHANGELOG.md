@@ -112,6 +112,9 @@ other of new games, so each must be this version or newer.
   It now says nobody is playing that version, as the owner's other commands do.
 - The server's log says a player whose program will join again "lost their connection", as
   the chat does, instead of that they left or timed out.
+- **Fixed: a host password with a letter outside plain ASCII, or of more than 64 characters,
+  kept its player from being listed at all.** The player is now listed, without the host's
+  role, as with a wrong password.
 
 ## 0.5.2
 
