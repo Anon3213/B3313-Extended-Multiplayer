@@ -483,8 +483,7 @@ impl Preferences {
         true
     }
 
-    /// Reads one of the preferences for how the panel behaves and what it remembers, saying
-    /// whether `key` is one.
+    /// Reads one of the preferences for how the panel behaves, saying whether `key` is one.
     fn read_behavior(&mut self, key: &str, value: &str) -> bool {
         match key {
             "alerts" => set_flag(&mut self.alerts, value),
@@ -551,6 +550,15 @@ impl Preferences {
             "timer" => set_flag(&mut self.timer, value),
             // A port; anything else, as the "off" this writes, is none.
             "bot_port" => self.bot_port = value.parse().ok().filter(|&port| port != 0),
+            _ => return self.read_remembered(key, value),
+        }
+        true
+    }
+
+    /// Reads one of what the panel remembers of servers, files and the server it runs,
+    /// saying whether `key` is one.
+    fn read_remembered(&mut self, key: &str, value: &str) -> bool {
+        match key {
             // Kept past `RECENT_SERVERS` until `parse` cuts the list, so the password lines
             // after a server line too many never land on the server before it.
             "server" if !value.is_empty() => {
