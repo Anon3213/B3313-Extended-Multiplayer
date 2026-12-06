@@ -83,6 +83,8 @@ other of new games, so each must be this version or newer.
   its players play. A program that refuses the ROM is reported in its own words.
 - The command line's bridge says "Started the game" when it starts one, no longer naming
   RetroArch, which it may not be.
+- **Emptying a stopped server's kept progress on the panel forgets its stars too**, as the
+  console's `reset` does: before, the record of the stars collected there stayed behind.
 
 ## 0.5.2
 

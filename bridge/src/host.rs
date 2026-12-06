@@ -4,12 +4,11 @@
 //! The caller sends it console commands and reads back what it reports; neither side waits on
 //! the other.
 
-use b3313_protocol::secure::{PublicKey, ServerKey};
+use b3313_protocol::secure::{PublicKey, SecureError, ServerKey, random_bytes};
 use b3313_server::address::listen_error;
 use b3313_server::key_file::load_or_create;
 use b3313_server::{Command, Config, Order, Report, StopOnDrop, Stopped, serve_with_console};
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
+use std::fmt::Write as _;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,24 +58,34 @@ pub fn server_key(config: &Config, folder: Option<&Path>) -> Result<Option<Serve
     load_or_create(&path).map(Some)
 }
 
-/// Empties the kept progress of a server that is not running: removes each game's save from
-/// where `progress_folder` has them, and says how many there were. A running server is asked
-/// with `Command::Reset` instead, which also ends the sessions that hold the progress.
+/// Empties the kept progress of a server that is not running: removes each game's save, and
+/// the record of its stars kept beside it, from where `progress_folder` has them, and says of
+/// how many games there were either. A running server is asked with `Command::Reset` instead,
+/// which also ends the sessions that hold the progress, and empties the same files.
 ///
 /// # Errors
-/// Fails, with a message for the user, if a save is there and cannot be removed.
+/// Fails, with a message for the user, if a file is there and cannot be removed.
 pub fn empty_kept_progress(config: &Config, folder: Option<&Path>) -> Result<usize, String> {
     let Some(folder) = progress_folder(config, folder) else {
         return Ok(0);
     };
     let mut emptied = 0;
     for (game, _) in b3313_protocol::game::GAMES {
-        let path = folder.join(b3313_server::progress::kept_file_name(*game));
-        match std::fs::remove_file(&path) {
-            Ok(()) => emptied += 1,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("cannot remove {}: {error}", path.display())),
+        let mut had_any = false;
+        // The stars go with the progress, as a running server's reset takes them: kept, they
+        // would say stars are collected that the emptied save no longer has.
+        for name in [
+            b3313_server::progress::kept_file_name(*game),
+            b3313_server::stars::record_file_name(*game),
+        ] {
+            let path = folder.join(name);
+            match std::fs::remove_file(&path) {
+                Ok(()) => had_any = true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("cannot remove {}: {error}", path.display())),
+            }
         }
+        emptied += usize::from(had_any);
     }
     Ok(emptied)
 }
@@ -103,7 +112,8 @@ impl Host {
     pub fn start(address: &str, mut config: Config) -> Result<Self, String> {
         // With none set, one nobody else can know, so the player who hosts is the host.
         if config.host_password.is_empty() {
-            config.host_password = random_password();
+            config.host_password = random_password()
+                .map_err(|error| format!("Cannot make a host password: {error}"))?;
         }
         let password = config.host_password.clone();
         let key = match config.key.take() {
@@ -202,11 +212,15 @@ impl Host {
     }
 }
 
-/// A host password for a server whose settings have none: 32 hexadecimal digits from the
-/// standard library's randomly keyed hasher, which is new to every call.
-fn random_password() -> String {
-    let half = || RandomState::new().build_hasher().finish();
-    format!("{:016x}{:016x}", half(), half())
+/// A host password for a server whose settings have none: 32 hexadecimal digits of the
+/// system's random numbers, which the server's key and its players' tokens are made from.
+fn random_password() -> Result<String, SecureError> {
+    let bytes = random_bytes()?;
+    Ok(bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    }))
 }
 
 impl Drop for Host {
@@ -357,6 +371,13 @@ mod tests {
         save(&folder, 1)?;
         save(&folder, 3)?;
         save(&elsewhere, 2)?;
+        // The stars recorded beside the saves, and those of a game whose save is gone already.
+        let stars = |folder: &std::path::Path, game: u8| {
+            folder.join(b3313_server::stars::record_file_name(game))
+        };
+        for (folder, game) in [(&folder, 1), (&folder, 2), (&elsewhere, 2)] {
+            std::fs::write(stars(folder, game), "stars").map_err(|error| error.to_string())?;
+        }
         let emptied = empty_kept_progress(&ours, Some(&folder));
         let left: Vec<bool> = [(&folder, 1), (&folder, 3), (&elsewhere, 2)]
             .iter()
@@ -366,10 +387,16 @@ mod tests {
                     .exists()
             })
             .collect();
+        let stars_left: Vec<bool> = [(&folder, 1), (&folder, 2), (&elsewhere, 2)]
+            .iter()
+            .map(|(folder, game)| stars(folder, *game).exists())
+            .collect();
         let again = empty_kept_progress(&ours, Some(&folder));
         let _ = std::fs::remove_dir_all(&folder);
-        assert_eq!(emptied, Ok(2));
+        // Three games had something kept in the panel's folder, one only its stars.
+        assert_eq!(emptied, Ok(3));
         assert_eq!(left, [false, false, true]);
+        assert_eq!(stars_left, [false, false, true]);
         assert_eq!(again, Ok(0), "nothing was left to empty");
         Ok(())
     }
