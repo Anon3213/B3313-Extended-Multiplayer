@@ -3,7 +3,7 @@
 
 use super::messages::ToastTone;
 use super::overview::{hint, label};
-use super::play_page::PlayState;
+use super::play::PlayState;
 use super::preferences_page::choice;
 use super::{Page, Panel, page_frame};
 use crate::bot_games::{self, BotGame, Status};

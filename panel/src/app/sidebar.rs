@@ -2,7 +2,7 @@
 //! edge is dragged to change its width, or far enough to collapse it.
 
 use super::arrange::icon_button;
-use super::{NOT_SAVED, Page, Panel, display_name, play_page};
+use super::{NOT_SAVED, Page, Panel, display_name, play};
 use crate::format::clock;
 use crate::icons::{IconName, icon};
 use crate::preferences::{self, SIDEBAR_COLLAPSED_WIDTH};
@@ -314,18 +314,15 @@ impl Panel {
             (Page::Play, _) => {
                 let words = self.play.words();
                 match (&self.play.state, words.standing) {
-                    (play_page::PlayState::Playing { player, .. }, _) => Some(format!(
+                    (play::PlayState::Playing { player, .. }, _) => Some(format!(
                         "Green: playing as {}",
                         self.shown_text(&self.play.called(*player))
                     )),
-                    (_, play_page::Standing::Busy) => Some(format!("Amber: {}", words.meaning)),
+                    (_, play::Standing::Busy) => Some(format!("Amber: {}", words.meaning)),
                     // No mark to explain.
-                    (
-                        _,
-                        play_page::Standing::Out
-                        | play_page::Standing::Playing
-                        | play_page::Standing::Failed,
-                    ) => None,
+                    (_, play::Standing::Out | play::Standing::Playing | play::Standing::Failed) => {
+                        None
+                    }
                 }
             }
             (Page::Players, Some(1)) => Some("1 player in the session".to_owned()),

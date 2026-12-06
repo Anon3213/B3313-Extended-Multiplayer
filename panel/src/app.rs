@@ -12,11 +12,12 @@ mod moderation;
 mod overview;
 mod overview_panels;
 mod page_arrange;
-mod play_page;
+mod play;
 mod players;
 mod preferences_apply;
 mod preferences_behavior;
 mod preferences_page;
+mod roles;
 mod server;
 mod settings_files;
 mod settings_page;
@@ -308,7 +309,7 @@ pub struct Panel {
     /// The sidebar sliding between icons only and in full.
     sidebar_slide: Option<sidebar::Slide>,
     history: messages::History,
-    play: play_page::Play,
+    play: play::Play,
     arranging: arrange::Arranging,
     /// The window's title as last set, so it is set again only when it changes.
     shown_title: String,
@@ -431,7 +432,7 @@ impl Panel {
             column_drag: None,
             sidebar_slide: None,
             history: messages::History::default(),
-            play: play_page::Play::new(preferences.servers.first(), &preferences.player_name, cx),
+            play: play::Play::new(preferences.servers.first(), &preferences.player_name, cx),
             arranging: arrange::Arranging::default(),
             shown_title: String::new(),
             crash_notice: None,
@@ -804,7 +805,7 @@ impl Panel {
             .map(|_| (self.dashboard.player_count(), self.needs_restart()));
         // By name, as the sidebar says it, once the server has listed the player.
         let playing = match &self.play.state {
-            play_page::PlayState::Playing { player, .. } => Some(self.play.called(*player)),
+            play::PlayState::Playing { player, .. } => Some(self.play.called(*player)),
             _ => None,
         };
         let title = window_title(state, playing.as_deref());

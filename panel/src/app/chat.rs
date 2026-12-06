@@ -3,7 +3,7 @@
 //! the Overview's Chat panel all show one.
 
 use super::Panel;
-use super::play_page::role_icon;
+use super::roles::role_icon;
 use crate::format;
 use crate::icons::{IconName, icon};
 use crate::text_input::TextInput;

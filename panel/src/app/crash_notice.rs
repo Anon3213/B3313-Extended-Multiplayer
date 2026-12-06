@@ -3,7 +3,7 @@
 //! told of what the panel is doing.
 
 use super::messages::ToastTone;
-use super::{Panel, display_name, play_page::PlayState};
+use super::{Panel, display_name, play::PlayState};
 use crate::crash::{self, stem_time};
 use crate::format::{self, clock};
 use crate::icons::IconName;
