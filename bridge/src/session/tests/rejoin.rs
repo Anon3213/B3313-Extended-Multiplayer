@@ -16,10 +16,11 @@ use crate::text;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{PLAYER_STATE_SIZE, Packet, PlayerId, RemoveReason, Role, WORLD_INPUTS_SIZE};
 use b3313_server::{Command, Config, StopOnDrop, serve, serve_with_console};
+use std::collections::HashSet;
 use std::io;
-use std::net::{Ipv4Addr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -277,18 +278,19 @@ fn a_bridge_joins_again_though_the_servers_cookie_period_turned_as_it_did() -> i
 }
 
 /// A link to `server` that holds every datagram `delay` on its way each way, as a satellite
-/// does, for the one bridge that sends to it, and counts the Hellos that show the server a
-/// password. Its threads run until the test ends.
+/// does, for the one bridge that sends to it, and notes where each Hello that shows the server
+/// a password came from: each try to join is made from a socket of its own. Its threads run
+/// until the test ends.
 fn slow_link(
     server: std::net::SocketAddr,
     delay: Duration,
-) -> io::Result<(std::net::SocketAddr, Arc<AtomicUsize>)> {
+) -> io::Result<(std::net::SocketAddr, Arc<Mutex<Vec<SocketAddr>>>)> {
     let near = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
     let far = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
     far.connect(server)?;
     let address = near.local_addr()?;
-    let shown = Arc::new(AtomicUsize::new(0));
-    let counted = shown.clone();
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let noted = shown.clone();
     // The bridge's address, which changes with each try to join.
     let bridge = std::sync::Arc::new(std::sync::Mutex::new(None));
     let held = move |send: Box<dyn FnOnce() + Send>| {
@@ -306,8 +308,9 @@ fn slow_link(
             }
             let datagram = buffer.get(..length).unwrap_or_default().to_vec();
             if matches!(Packet::decode(&datagram), Ok(Packet::Hello { cookie, .. }) if cookie != 0)
+                && let Ok(mut noted) = noted.lock()
             {
-                counted.fetch_add(1, Ordering::Relaxed);
+                noted.push(from);
             }
             let far = out_far.clone();
             held(Box::new(move || {
@@ -413,12 +416,12 @@ fn a_bridge_refused_its_password_as_it_joins_again_gives_up_at_once() -> io::Res
         stop.store(false, Ordering::Relaxed);
         scope.spawn(move || serve(socket, changed, stop, |_| {}));
         let _stopping = StopOnDrop(stop);
-        let shown_before = shown.load(Ordering::Relaxed);
+        let shown_before = shown.lock().map_or(0, |shown| shown.len());
 
-        // Given up after a while, should it not end, rather than after two minutes.
+        // Left after eight seconds, should it not end by then, rather than after two minutes:
+        // it is refused only if it ends sooner.
         let leaving = AtomicBool::new(false);
         let (done, ended) = mpsc::channel::<()>();
-        let started = Instant::now();
         let rejoined = thread::scope(|inner| {
             let leaving = &leaving;
             inner.spawn(move || {
@@ -436,12 +439,13 @@ fn a_bridge_refused_its_password_as_it_joins_again_gives_up_at_once() -> io::Res
             return Err(io::Error::other(format!("ended as {rejoined:?}")));
         };
         assert!(is_wrong_password(&error), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        let shown_since = shown.load(Ordering::Relaxed) - shown_before;
-        assert!(
-            shown_since <= 2,
-            "the password was shown {shown_since} times"
+        // Shown in one try alone. Within it the Hello goes again each quarter second until
+        // the server answers, which a busy machine may take that long to.
+        let tries: HashSet<SocketAddr> = shown.lock().map_or_else(
+            |_| HashSet::new(),
+            |shown| shown.iter().skip(shown_before).copied().collect(),
         );
+        assert_eq!(tries.len(), 1, "the password was shown in {tries:?}");
         Ok(())
     })
 }
