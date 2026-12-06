@@ -1007,7 +1007,7 @@ impl Session {
             // name and role are then kept for them.
             Packet::Bye { returning: true } => {
                 self.hold_seat(index, now);
-                self.remove(index, Event::Left, "lost their connection");
+                self.remove(index, Event::TimedOut, "lost their connection");
             }
             Packet::Bye { returning: false } => self.remove(index, Event::Left, "left"),
             _ => {}
@@ -2098,7 +2098,9 @@ impl Session {
     /// Takes one interaction from the player at `from`, unless it repeats one already taken: their
     /// Mario attacked or picked up a copy of an object another game runs, so their game has
     /// claimed it. The claim is granted if the sender is in that area and near the object as its
-    /// owner last reported it; a tampered client can still take only objects near its player.
+    /// owner last reported it. Where its player is, is its own word, which the server holds
+    /// only to the limit on jumps: so a tampered client can take objects anywhere in its area,
+    /// a jump's worth at a time, but none in another.
     fn take_interaction(&mut self, from: usize, interaction: Interaction, now: Instant) {
         let Some(sender) = self.players.get_mut(from).and_then(Option::as_mut) else {
             return;
@@ -2136,9 +2138,6 @@ impl Session {
     }
 }
 
-/// The bit of every player in the session who is somewhere: whose game has said where its
-/// Mario is, and not since that it has none to show. A bridge stops showing a player whose
-/// bit is not set, and who else is in the session it knows from the roster.
 /// What a player who pinged is told: how many have the place on their minimaps, being in the
 /// level, and how many elsewhere were told of it in words.
 fn ping_receipt(marked: usize, elsewhere: usize) -> String {
@@ -2167,6 +2166,9 @@ fn ping_receipt(marked: usize, elsewhere: usize) -> String {
     }
 }
 
+/// The bit of every player in the session who is somewhere: whose game has said where its
+/// Mario is, and not since that it has none to show. A bridge stops showing a player whose
+/// bit is not set, and who else is in the session it knows from the roster.
 fn states_present(players: &[Option<Player>]) -> u16 {
     players
         .iter()
@@ -3919,9 +3921,12 @@ mod tests {
         let mut session = named_session(now);
         let peach = token_of(&mut session, 2, now);
         send(&mut session, client(0), &GONE, now);
-        // Peach's bridge says it is coming back.
+        // Peach's bridge says it is coming back: lost, not gone, as the chat says.
+        session.take_events();
         let returning = Packet::Bye { returning: true };
         send(&mut session, client(2), &returning, now);
+        let lost = session.take_events();
+        assert!(lost.contains(&Event::TimedOut(id(2))), "{lost:?}");
 
         join_knowing_the_host_password(&mut session, 3, now);
         join_again(&mut session, (4, "Peach"), (None, false), now);

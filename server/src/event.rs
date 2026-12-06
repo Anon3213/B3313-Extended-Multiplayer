@@ -103,6 +103,8 @@ pub struct Status {
 pub enum Event {
     Joined(PlayerId, SocketAddr),
     Left(PlayerId),
+    /// Lost to the session but may come back, their seat kept: gone silent, joined again by
+    /// another connection, or their bridge said it would be back.
     TimedOut(PlayerId),
     WorldSet(PlayerId),
     /// A player's link over the last `REPORT_INTERVAL`. Boxed: it is far larger than the others.
@@ -275,7 +277,9 @@ impl fmt::Display for Event {
         match self {
             Self::Joined(player, from) => write!(f, "Player {} joined from {from}", player.get()),
             Self::Left(player) => write!(f, "Player {} left", player.get()),
-            Self::TimedOut(player) => write!(f, "Player {} timed out", player.get()),
+            Self::TimedOut(player) => {
+                write!(f, "Player {} lost their connection", player.get())
+            }
             Self::WorldSet(player) => {
                 write!(f, "The session's world comes from player {}", player.get())
             }

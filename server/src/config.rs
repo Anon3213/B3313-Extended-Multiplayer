@@ -104,8 +104,9 @@ pub const SETTINGS: [Setting; 17] = [
                empty, and closed when they leave; their own save is never touched.\n`reset` \
                at the server's \
                console empties what keep or own has kept; under own, everyone then starts\n\
-               from nothing. keep and own also keep the stars players found, which /race is \
-               for,\nin a file beside each save; reset empties those too.",
+               from nothing. keep and own also keep the stars and places players found, which \
+               races,\nhunts and \"Where am I?\" go by, in a file beside each save; reset \
+               empties those too, and\nreset stars those alone.",
     },
     Setting {
         key: "allow_warps",

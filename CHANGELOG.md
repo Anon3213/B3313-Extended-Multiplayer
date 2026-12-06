@@ -110,6 +110,8 @@ other of new games, so each must be this version or newer.
   many made-up places, or by skipping its packets' numbers ahead, before landing far off.
 - **Fixed: the server owner's `say` to a version nobody plays did nothing and said nothing.**
   It now says nobody is playing that version, as the owner's other commands do.
+- The server's log says a player whose program will join again "lost their connection", as
+  the chat does, instead of that they left or timed out.
 
 ## 0.5.2
 

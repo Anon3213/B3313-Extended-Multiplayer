@@ -9,8 +9,9 @@
 //! Objects whose position the server has not heard yet belong to the area's longest-present
 //! player, whose game reports them.
 //!
-//! Only an object's owner may send its state or report it gone, so a tampered client can move or
-//! remove only objects near its own player.
+//! Only an object's owner may send its state or report it gone. Where a player is, is their own
+//! game's word, held only to the server's limit on jumps, so a tampered client can come to own,
+//! and so move or remove, objects anywhere in its own area, but none in another.
 //!
 //! An enemy a numbered object spawned is run by whoever runs its spawner, under a name every game
 //! gives it alike. Which of them are alive is state, as the gone set is: the server sends each
