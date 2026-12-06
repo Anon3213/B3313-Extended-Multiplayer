@@ -449,7 +449,8 @@ fn current_rom(
 }
 
 /// Makes `copy` a copy of the ROM at `rom`, unless it is one already: as long, and written
-/// since `rom` was. The 1.0.2 ROMs are 96 MB, so a bot's copy is not made again each time.
+/// since `rom` was. The 1.0.2 ROMs are 96 MB, so a bot's copy is not made again each time; it
+/// is put in place only once whole, as one cut short would pass that look for good.
 fn copy_rom(rom: &Path, copy: &Path) -> Result<(), String> {
     let is_current = || -> io::Result<bool> {
         let (from, to) = (std::fs::metadata(rom)?, std::fs::metadata(copy)?);
@@ -462,7 +463,7 @@ fn copy_rom(rom: &Path, copy: &Path) -> Result<(), String> {
         if let Some(folder) = copy.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        std::fs::copy(rom, copy).map(|_| ())
+        crate::files::copy_file(rom, copy)
     };
     made().map_err(|error| {
         format!(

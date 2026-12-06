@@ -62,9 +62,56 @@ pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
 /// As `replace_file`, for a file that is not text; the server's ban file is written the same way.
 pub use b3313_server::saving::replace_file_bytes;
 
+/// Copies the file at `from` to `to`, which keeps what it had until the whole copy is on the
+/// disk, as `replace_file` writes: a copy cut short, by a crash or a program closed half way,
+/// is never left at `to` to be taken for whole.
+///
+/// # Errors
+/// Fails if the file cannot be copied or put in place.
+pub fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut beside = to.as_os_str().to_owned();
+    beside.push(".b3313-copying");
+    let beside = PathBuf::from(beside);
+    std::fs::copy(from, &beside)
+        // Opened to write, as Windows flushes no file opened only to read.
+        .and_then(|_| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&beside)?
+                .sync_all()
+        })
+        .and_then(|()| std::fs::rename(&beside, to))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&beside);
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::read_settings;
+    use super::{copy_file, read_settings};
+
+    #[test]
+    fn a_copy_is_put_in_place_whole_or_not_at_all() -> std::io::Result<()> {
+        let folder = std::env::temp_dir().join(format!("b3313-copy-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder)?;
+        let (from, to) = (folder.join("from.z64"), folder.join("to.z64"));
+        std::fs::write(&from, b"the whole game")?;
+        std::fs::write(&to, b"what was there")?;
+        copy_file(&from, &to)?;
+        assert_eq!(std::fs::read(&to)?, b"the whole game");
+        // A copy that fails leaves what was there, and nothing of its own beside it.
+        let failed = copy_file(&folder.join("no such file"), &to);
+        let left: Vec<_> = std::fs::read_dir(&folder)?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        let kept = std::fs::read(&to)?;
+        std::fs::remove_dir_all(&folder)?;
+        assert!(failed.is_err());
+        assert_eq!(kept, b"the whole game");
+        assert_eq!(left.len(), 2, "{left:?}");
+        Ok(())
+    }
 
     #[test]
     fn settings_saved_in_another_encoding_are_still_read() -> std::io::Result<()> {
