@@ -3,6 +3,7 @@
 
 use crate::Event;
 use crate::config::ConfigError;
+use crate::limits::holder_of;
 use crate::saving::replace_file_bytes;
 use std::io;
 use std::net::IpAddr;
@@ -75,10 +76,10 @@ impl BanList {
         let mut bans = read_ban_file(&path)?;
         let kept = bans.len();
         for ip in unkept {
-            // In one form, as `update` and the gate compare them: an IPv4 address written as
-            // IPv6 (`::ffff:a.b.c.d`) is the same address.
-            let canonical = ip.to_canonical();
-            if !bans.iter().any(|banned| banned.to_canonical() == canonical) {
+            // As `update` and the gate compare them: an IPv4 address written as IPv6
+            // (`::ffff:a.b.c.d`) is the same address, and an IPv6 ban is of its network.
+            let holder = holder_of(*ip);
+            if !bans.iter().any(|banned| holder_of(*banned) == holder) {
                 bans.push(*ip);
             }
         }
@@ -106,19 +107,20 @@ impl BanList {
     /// Fails if the file cannot be written; the list in memory, like the server's, has changed
     /// anyway, and the ban holds until the server stops.
     pub fn update(&mut self, event: &Event) -> Result<(), String> {
-        // In one form, as the server holds them: an IPv4 address written as an IPv6 one is
-        // the same address, and an unban of either must take the other out of the file.
+        // As the server's gate compares them, by who holds the address (`holder_of`): an IPv4
+        // address written as an IPv6 one is the same address, and a ban of an IPv6 address is
+        // of its network, so an unban of any address of it takes the ban out of the file.
         match event {
             Event::Banned(_, ip) | Event::AddressBanned(ip) => {
-                let ip = ip.to_canonical();
-                if self.bans.iter().any(|banned| banned.to_canonical() == ip) {
+                let holder = holder_of(*ip);
+                if self.bans.iter().any(|banned| holder_of(*banned) == holder) {
                     return Ok(());
                 }
-                self.bans.push(ip);
+                self.bans.push(ip.to_canonical());
             }
             Event::Unbanned(ip) => {
-                let ip = ip.to_canonical();
-                self.bans.retain(|banned| banned.to_canonical() != ip);
+                let holder = holder_of(*ip);
+                self.bans.retain(|banned| holder_of(*banned) != holder);
             }
             _ => return Ok(()),
         }
@@ -213,6 +215,20 @@ mod tests {
         assert_eq!(list.update(&Event::AddressBanned(ip)), Ok(()));
         assert_eq!(list.bans(), [ip], "one ban, however written");
         assert_eq!(list.update(&Event::Unbanned(mapped)), Ok(()));
+        let none: [IpAddr; 0] = [];
+        assert_eq!(list.bans(), none);
+    }
+
+    /// A ban of an IPv6 address is of its network of 64 bits, as the server holds it: the file
+    /// keeps the address banned, and an unban of any address of the network takes it out.
+    #[test]
+    fn an_ipv6_ban_in_the_file_is_of_its_network() {
+        let of_network = |host| IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, host));
+        let mut list = BanList::new(None, Vec::new());
+        assert_eq!(list.update(&Event::AddressBanned(of_network(1))), Ok(()));
+        assert_eq!(list.update(&Event::AddressBanned(of_network(2))), Ok(()));
+        assert_eq!(list.bans(), [of_network(1)], "one ban for the network");
+        assert_eq!(list.update(&Event::Unbanned(of_network(3))), Ok(()));
         let none: [IpAddr; 0] = [];
         assert_eq!(list.bans(), none);
     }

@@ -142,6 +142,11 @@ impl Kind {
             | Event::Ended
             | Event::ProgressKept(_)
             | Event::SaveNotPlayed { .. } => Self::Session,
+            Event::ProgressNotKept(trouble) | Event::StarsNotKept(trouble)
+                if trouble.is_over() =>
+            {
+                Self::Session
+            }
             Event::Kicked(_)
             | Event::Banned(..)
             | Event::AddressBanned(_)

@@ -10,7 +10,8 @@ use std::net::IpAddr;
 /// What the console's `help` prints.
 pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
                         | unban <IP address> | bans | mod <player> | unmod <player> | \
-                        host <player> | allow <rule> | forbid <rule> | say <message> | reset | \
+                        host <player> | allow <rule> | forbid <rule> | say <message> | \
+                        reset [stars] | \
                         hide [player] [30s] [3m] | race [10m] [new] [many] | \
                         hunt [players] [2 runners] [3 stars] [1 life] [20m] | \
                         whereami [3 rounds] [15s] [4m] | tag [player] [3m] | endgame | \
@@ -29,7 +30,8 @@ pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or
                         a touch or hit, and whoever is it longest in the minutes given loses; \
                         endgame ends any game; timer says what the session's timer reads and \
                         the stars each player collected since it was reset, and starts, stops \
-                        or resets it. The server has a \
+                        or resets it; reset empties the shared progress and the stars and places \
+                        recorded, and reset stars those alone. The server has a \
                         session for each version of the game: begin a command with a \
                         version's word (a2ae, v102h3, v102h3ua, or other for a version this \
                         server does not know) to mean that session alone, as `a2ae kick 3` \
@@ -91,6 +93,9 @@ pub enum Command {
     /// knows of, and end the session for whoever is in it: one left in would hand the old
     /// progress straight back.
     Reset,
+    /// Empty the record of stars and places a game's races, hunts and "Where am I?" go by, in
+    /// its file too, leaving the shared progress and the session as they are.
+    ResetStars,
     /// End the session: every player is told it has ended. Of one game's session, it begins
     /// afresh with whoever joins next; of the whole server's, the server stops, unless a
     /// service manager starts it again, as the Linux service does.
@@ -168,6 +173,7 @@ impl Command {
             // The console's own, which the chat has not.
             ["status"] => Ok(Self::Status),
             ["reset"] => Ok(Self::Reset),
+            ["reset", which] if which.eq_ignore_ascii_case("stars") => Ok(Self::ResetStars),
             ["bans"] => Ok(Self::Bans),
             ["invite"] => Ok(Self::Invite),
             ["restart"] => Ok(Self::Restart),
@@ -358,7 +364,13 @@ mod tests {
         assert_eq!(Command::parse("bans"), Ok(Command::Bans));
         assert_eq!(Command::parse("/invite"), Ok(Command::Invite));
         assert_eq!(Command::parse("restart"), Ok(Command::Restart));
-        for word in ["status", "bans", "invite", "restart"] {
+        assert_eq!(Command::parse("reset Stars"), Ok(Command::ResetStars));
+        assert_eq!(
+            Order::parse("a2ae /reset stars"),
+            Ok(Order::of_game(1, Command::ResetStars))
+        );
+        assert_eq!(Command::parse("reset everything"), Err(HELP.to_owned()));
+        for word in ["status", "bans", "invite", "restart", "reset stars"] {
             assert!(HELP.contains(word), "{word}");
         }
     }

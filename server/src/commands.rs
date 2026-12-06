@@ -58,7 +58,7 @@ const RULE_MAKER: Rule = only(
 /// console, where the server's owner types the same word if the console has the command.
 #[derive(Debug)]
 enum Form {
-    /// Nothing; anything after the word is ignored.
+    /// Nothing; anything after the word is refused, in the chat and at the console.
     Alone {
         chat: fn() -> ChatCommand,
         console: Option<fn() -> Command>,
@@ -278,6 +278,17 @@ pub fn read(text: &str) -> Result<(ChatCommand, Rule), String> {
         return Err(format!("/{name} is not a command; /help lists them."));
     };
     let command = match word.form {
+        // Refused, as the console refuses it: words after it may mean another command, and
+        // "/end game" ends the session where the game was meant.
+        Form::Alone { .. } if !rest.is_empty() => {
+            return Err(if word.names.first() == Some(&"end") {
+                format!(
+                    "/{name} ends the session and takes nothing after it; /endgame ends a game."
+                )
+            } else {
+                format!("/{name} takes nothing after it.")
+            });
+        }
         Form::Alone { chat, .. } => chat(),
         Form::Player { .. } if rest.is_empty() => {
             return Err(format!(
@@ -532,6 +543,25 @@ mod tests {
             Ok(Command::Timer(Order::Stop))
         );
         assert!(Command::parse("timer later").is_err());
+    }
+
+    /// A command that takes nothing refuses words after it, which may mean another command:
+    /// "/end game" would otherwise end the session where the game was meant.
+    #[test]
+    fn a_command_that_takes_nothing_refuses_words_after_it() {
+        let why = read("/END game").err().unwrap_or_default();
+        assert!(why.contains("/endgame"), "{why}");
+        assert!(why.len() <= 100, "{why}");
+        for word in &WORDS {
+            if let Form::Alone { chat, .. } = word.form {
+                for name in word.names {
+                    let alone = read(&format!("/{name} ")).map(|(command, _)| command);
+                    assert_eq!(alone, Ok(chat()), "/{name}");
+                    let why = read(&format!("/{name} please")).err().unwrap_or_default();
+                    assert!(why.contains("nothing after it"), "/{name}: {why}");
+                }
+            }
+        }
     }
 
     #[test]

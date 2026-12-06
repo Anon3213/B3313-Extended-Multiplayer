@@ -918,8 +918,13 @@ impl Packet {
                 out.push(KIND_INTRODUCE);
                 encode_text(out, name.as_ref().map_or("", Name::as_str));
                 out.push(outfit.map_or(NO_OUTFIT, Outfit::code));
-                let password = host_password.get(..MAX_HOST_PASSWORD_LENGTH);
-                encode_text(out, password.unwrap_or(host_password));
+                // None unless one the decoder takes: any other would have the whole packet
+                // refused, name and token too, and a password cut short is a wrong one.
+                let is_sendable = host_password.len() <= MAX_HOST_PASSWORD_LENGTH
+                    && host_password
+                        .bytes()
+                        .all(|byte| (0x20..=0x7E).contains(&byte));
+                encode_text(out, if is_sendable { host_password } else { "" });
                 // A length, as a text's, of none or one whole token.
                 let token = returning.as_ref().map_or(&[][..], |token| token.bytes());
                 out.push(u8::try_from(token.len()).unwrap_or(0));
@@ -1655,12 +1660,13 @@ impl Reader<'_> {
 mod tests {
     use super::{
         Ack, ChatLine, Coin, DecodeError, HideAndSeek, Hit, HitKind, Hunt, HuntPhase, Hurt,
-        Interaction, MAX_COIN_VALUE, MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, MAX_PHASE_SECONDS,
-        Message, Mode, Name, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, Outfit,
-        PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping, PlayerId, PlayerSet, PlayerState,
-        PlayerUpdate, Position, Progress, Race, RejectReason, RemoveReason, Role, RosterEntry,
-        RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream, Tag, TagPhase, Terms, Timer,
-        WORLD_INPUTS_SIZE, WhereAmI, Whereabouts, WorldInputs, is_newer_id,
+        Interaction, MAX_COIN_VALUE, MAX_HOST_PASSWORD_LENGTH, MAX_OBJECTS_PER_PACKET,
+        MAX_PACKET_SIZE, MAX_PHASE_SECONDS, Message, Mode, Name, OBJECT_STATE_SIZE, ObjectSet,
+        ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping,
+        PlayerId, PlayerSet, PlayerState, PlayerUpdate, Position, Progress, Race, RejectReason,
+        RemoveReason, Role, RosterEntry, RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream,
+        Tag, TagPhase, Terms, Timer, WORLD_INPUTS_SIZE, WhereAmI, Whereabouts, WorldInputs,
+        is_newer_id,
     };
 
     fn message(text: &str) -> Message {
@@ -2331,6 +2337,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A host password the decoder would refuse goes as none, so the name and token with it
+    /// still arrive.
+    #[test]
+    fn an_introduction_with_a_host_password_that_cannot_be_sent_goes_without_it() {
+        for password in ["é", "tab\there", &"x".repeat(MAX_HOST_PASSWORD_LENGTH + 1)] {
+            let introduce = |host_password: &str| Packet::Introduce {
+                name: Name::new("Luigi"),
+                outfit: None,
+                host_password: host_password.to_owned(),
+                returning: Some(token(8)),
+            };
+            let decoded = Packet::decode(&introduce(password).encode());
+            assert_eq!(decoded, Ok(introduce("")), "{password:?}");
+        }
+        let longest = "x".repeat(MAX_HOST_PASSWORD_LENGTH);
+        let introduce = Packet::Introduce {
+            name: None,
+            outfit: None,
+            host_password: longest,
+            returning: None,
+        };
+        assert_eq!(Packet::decode(&introduce.encode()), Ok(introduce));
     }
 
     #[test]

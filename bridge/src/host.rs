@@ -215,7 +215,7 @@ impl Host {
 /// A host password for a server whose settings have none: 32 hexadecimal digits of the
 /// system's random numbers, which the server's key and its players' tokens are made from.
 fn random_password() -> Result<String, SecureError> {
-    let bytes = random_bytes()?;
+    let bytes: [u8; 16] = random_bytes()?;
     Ok(bytes.iter().fold(String::new(), |mut text, byte| {
         // Writing to a String cannot fail.
         let _ = write!(text, "{byte:02x}");

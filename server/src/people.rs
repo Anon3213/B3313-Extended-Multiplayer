@@ -12,7 +12,7 @@
 //! from the IP address its player was lost from, and nothing more.
 
 use crate::commands::{self, Rule};
-use crate::limits::Bucket;
+use crate::limits::{Bucket, holder_of};
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
     Ack, ChatLine, Inbox, MAX_LINES_PER_PACKET, MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH, Message, Name,
@@ -315,6 +315,13 @@ impl People {
         }
     }
 
+    /// A number raised whenever anything the roster tells changes: who is listed, their
+    /// names, roles and outfits.
+    #[must_use]
+    pub const fn roster_version(&self) -> u64 {
+        self.roster_version
+    }
+
     /// The token `player` was given as they joined.
     #[must_use]
     pub fn token_of(&self, player: PlayerId) -> Option<Token> {
@@ -355,10 +362,11 @@ impl People {
     }
 
     /// Gives up the seats of players lost from `ip`, as when it is banned: none of them may
-    /// come back to their name or role, from there or from anywhere else.
+    /// come back to their name or role, from there or from anywhere else. A ban of an IPv6
+    /// address is of its network (`holder_of`), and so are the seats given up.
     pub fn give_up_seats_at(&mut self, ip: IpAddr) {
-        let ip = ip.to_canonical();
-        self.seats.retain(|seat| seat.ip != ip);
+        let holder = holder_of(ip);
+        self.seats.retain(|seat| holder_of(seat.ip) != holder);
     }
 
     /// Whether a seat is kept for the player whose token `token` is, who may so come back.

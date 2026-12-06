@@ -5,7 +5,7 @@ use crate::coins::{CoinAllowance, CollectedCoins};
 use crate::commands;
 use crate::hide_and_seek::{HideAndSeek, Start};
 use crate::hunt::{self, Hunt};
-use crate::limits::LogLimit;
+use crate::limits::{LogLimit, holder_of};
 use crate::mode::{Collected, Judged, Present as InGame, Said, SessionMode};
 use crate::movement::{Movement, Verdict};
 use crate::objects::{self, Objects, Present, Report};
@@ -219,7 +219,9 @@ pub struct Session {
     progress: SessionProgress,
     /// The progress and coin allowances of each address players play from, shared by all of
     /// them and kept after they leave, the one used last last: leaving and joining again, or
-    /// joining twice, is no way to full ones, and what is shared can never be taken back.
+    /// joining twice, is no way to full ones, and what is shared can never be taken back. By
+    /// who holds the address (`holder_of`), or another address of one machine's IPv6 network
+    /// would be fresh ones.
     allowances: Vec<(IpAddr, Allowances)>,
     people: People,
     /// Removals the host or a moderator asked for in the chat, for `serve` to carry out: it
@@ -233,6 +235,10 @@ pub struct Session {
     pings_made: u16,
     /// The game the session plays, if any, which each player's bridge is sent.
     mode: SessionMode,
+    /// The versions of the game played and of the roster as the last tick's `follow_mode` left
+    /// them: what each player wears follows from those alone, so a tick that finds them the same
+    /// has nothing to dress anew.
+    mode_followed: Option<(u64, u64)>,
     /// The stars of its game the server knows of, which a race may be for.
     stars: StarRecord,
     /// The places its players' bridges said a warp took them to, waiting for their own states
@@ -300,6 +306,12 @@ impl Session {
     /// Takes the stars the session knows of, for a session of the same game begun later.
     pub fn take_stars(&mut self) -> StarRecord {
         std::mem::take(&mut self.stars)
+    }
+
+    /// Forgets the stars and places the session knows of, as the server's owner asked, and
+    /// says whether there were any. Their file, if kept, is written empty at the next save.
+    pub fn forget_stars(&mut self) -> bool {
+        self.stars.clear()
     }
 
     /// What the session allows its players now: as chosen, less what a game holds off while
@@ -663,7 +675,12 @@ impl Session {
         let may_come_back = |token| people.has_seat_for(token);
         self.mode.tick(&roll, &may_come_back, now, &mut said);
         self.say(said);
-        self.follow_mode();
+        let versions = (self.mode.version(), self.people.roster_version());
+        if self.mode_followed != Some(versions) {
+            self.follow_mode();
+            // Dressing raises the roster's version, which is then as followed.
+            self.mode_followed = Some((self.mode.version(), self.people.roster_version()));
+        }
     }
 
     /// Notes that the session is empty, if it is, for the timer, which forgets the stars of
@@ -990,7 +1007,7 @@ impl Session {
             // name and role are then kept for them.
             Packet::Bye { returning: true } => {
                 self.hold_seat(index, now);
-                self.remove(index, Event::Left, "lost their connection");
+                self.remove(index, Event::TimedOut, "lost their connection");
             }
             Packet::Bye { returning: false } => self.remove(index, Event::Left, "left"),
             _ => {}
@@ -1306,14 +1323,14 @@ impl Session {
         }
     }
 
-    /// Whether `actor` may ban `target` in the chat. A ban is of an address, and removes
-    /// everyone who plays from it: not the actor themself, then, nor anyone the actor could
-    /// not remove alone.
+    /// Whether `actor` may ban `target` in the chat. A ban is of an address, or for IPv6 of
+    /// its network (`holder_of`), and removes everyone who plays from it: not the actor
+    /// themself, then, nor anyone the actor could not remove alone.
     fn may_ban_address_of(&self, actor: PlayerId, target: PlayerId) -> Result<(), String> {
         let ip_of = |player: PlayerId| {
             let slot = self.players.get(usize::from(player.get()));
             slot.and_then(Option::as_ref)
-                .map(|player| player.address.ip().to_canonical())
+                .map(|player| holder_of(player.address.ip()))
         };
         let banned = ip_of(target);
         let name = self.people.name_of(target);
@@ -1490,15 +1507,22 @@ impl Session {
     /// Not one of a player who has left since: whoever has their number now was not meant,
     /// and who asked is told that nobody was removed.
     pub fn take_orders(&mut self) -> Vec<Command> {
+        let asked = self.take_orders_asked().into_iter();
+        asked.map(|(order, _)| order).collect()
+    }
+
+    /// As `take_orders`, each with who asked for it, if it was a removal: to be told if it is
+    /// refused after all.
+    pub fn take_orders_asked(&mut self) -> Vec<(Command, Option<PlayerId>)> {
         let mut carried_out = Vec::new();
         for (order, meant) in std::mem::take(&mut self.orders) {
             let (Command::Kick(player) | Command::Ban(player)) = order else {
-                carried_out.push(order);
+                carried_out.push((order, None));
                 continue;
             };
             match meant {
-                Some((joined, _)) if self.joined_of(player) == Some(joined) => {
-                    carried_out.push(order);
+                Some((joined, actor)) if self.joined_of(player) == Some(joined) => {
+                    carried_out.push((order, Some(actor)));
                 }
                 Some((_, actor)) => self
                     .people
@@ -1507,6 +1531,17 @@ impl Session {
             }
         }
         carried_out
+    }
+
+    /// Tells `asker` that their ban of `target` is refused: a ban is the whole server's, and
+    /// someone in another game's session plays from that address, whom only the server's
+    /// owner may shut out with them.
+    pub fn refuse_ban_of_shared_address(&mut self, asker: PlayerId, target: PlayerId) {
+        let name = self.people.name_of(target);
+        let why = format!(
+            "{name} shares an address with another version's player: /kick, or ask the server owner."
+        );
+        self.people.tell(asker, &why);
     }
 
     /// Everyone listed, with their roles and names.
@@ -1815,7 +1850,7 @@ impl Session {
     /// passes it to every other player in that level, within the allowance of the collector's
     /// address.
     fn take_coin(&mut self, from: usize, coin: Coin, now: Instant) {
-        let address_of = |player: &Player| player.address.ip().to_canonical();
+        let address_of = |player: &Player| holder_of(player.address.ip());
         let collector = self.players.get(from).and_then(Option::as_ref);
         let Some(address) = collector.map(address_of) else {
             return;
@@ -2063,7 +2098,9 @@ impl Session {
     /// Takes one interaction from the player at `from`, unless it repeats one already taken: their
     /// Mario attacked or picked up a copy of an object another game runs, so their game has
     /// claimed it. The claim is granted if the sender is in that area and near the object as its
-    /// owner last reported it; a tampered client can still take only objects near its player.
+    /// owner last reported it. Where its player is, is its own word, which the server holds
+    /// only to the limit on jumps: so a tampered client can take objects anywhere in its area,
+    /// a jump's worth at a time, but none in another.
     fn take_interaction(&mut self, from: usize, interaction: Interaction, now: Instant) {
         let Some(sender) = self.players.get_mut(from).and_then(Option::as_mut) else {
             return;
@@ -2101,9 +2138,6 @@ impl Session {
     }
 }
 
-/// The bit of every player in the session who is somewhere: whose game has said where its
-/// Mario is, and not since that it has none to show. A bridge stops showing a player whose
-/// bit is not set, and who else is in the session it knows from the roster.
 /// What a player who pinged is told: how many have the place on their minimaps, being in the
 /// level, and how many elsewhere were told of it in words.
 fn ping_receipt(marked: usize, elsewhere: usize) -> String {
@@ -2132,6 +2166,9 @@ fn ping_receipt(marked: usize, elsewhere: usize) -> String {
     }
 }
 
+/// The bit of every player in the session who is somewhere: whose game has said where its
+/// Mario is, and not since that it has none to show. A bridge stops showing a player whose
+/// bit is not set, and who else is in the session it knows from the roster.
 fn states_present(players: &[Option<Player>]) -> u16 {
     players
         .iter()
@@ -2141,14 +2178,16 @@ fn states_present(players: &[Option<Player>]) -> u16 {
         .fold(0, |mask, id| mask | id.bit())
 }
 
-/// The allowances of address `ip`, from `allowances`, where they are made full if they are not
-/// there yet, and moved last as the ones used last; those used longest ago go to make room.
+/// The allowances of whoever holds address `ip` (`holder_of`: for IPv6 its network of 64
+/// bits, from any address of which one machine can join), from `allowances`, where they are
+/// made full if they are not there yet, and moved last as the ones used last; those used
+/// longest ago go to make room.
 fn shared_allowances(
     allowances: &mut Vec<(IpAddr, Allowances)>,
     ip: IpAddr,
     now: Instant,
 ) -> &mut Allowances {
-    let ip = ip.to_canonical();
+    let ip = holder_of(ip);
     let kept = if let Some(index) = allowances.iter().position(|&(kept, _)| kept == ip) {
         allowances.remove(index).1
     } else {
@@ -3378,6 +3417,20 @@ mod tests {
         session.take_events();
         send(&mut session, also, &everything, now);
         assert_eq!(added(&mut session), 0);
+
+        // Nor by another address of the IPv6 network one machine holds.
+        let of_network = |host: u16| {
+            let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, host);
+            SocketAddr::from((ip, 4000))
+        };
+        let mut fresh = Session::new();
+        send(&mut fresh, of_network(1), &hello(), now);
+        send(&mut fresh, of_network(1), &everything, now);
+        assert!(added(&mut fresh) > 0);
+        send(&mut fresh, of_network(2), &hello(), now);
+        fresh.take_events();
+        send(&mut fresh, of_network(2), &everything, now);
+        assert_eq!(added(&mut fresh), 0);
     }
 
     /// Coins shared count for everyone at once, so leaving and joining again is no way to a
@@ -3868,9 +3921,12 @@ mod tests {
         let mut session = named_session(now);
         let peach = token_of(&mut session, 2, now);
         send(&mut session, client(0), &GONE, now);
-        // Peach's bridge says it is coming back.
+        // Peach's bridge says it is coming back: lost, not gone, as the chat says.
+        session.take_events();
         let returning = Packet::Bye { returning: true };
         send(&mut session, client(2), &returning, now);
+        let lost = session.take_events();
+        assert!(lost.contains(&Event::TimedOut(id(2))), "{lost:?}");
 
         join_knowing_the_host_password(&mut session, 3, now);
         join_again(&mut session, (4, "Peach"), (None, false), now);

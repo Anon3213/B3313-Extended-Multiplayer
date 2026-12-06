@@ -2,6 +2,7 @@
 //! reads for it.
 
 use crate::health::{self, Health};
+use crate::limits::holder_of;
 use crate::movement::{MovementReport, Verdict};
 use b3313_protocol::metrics::{LinkReport, Timings};
 use b3313_protocol::{HitKind, Message, Name, PlayerId, Role, Rule, Rules, game};
@@ -102,6 +103,8 @@ pub struct Status {
 pub enum Event {
     Joined(PlayerId, SocketAddr),
     Left(PlayerId),
+    /// Lost to the session but may come back, their seat kept: gone silent, joined again by
+    /// another connection, or their bridge said it would be back.
     TimedOut(PlayerId),
     WorldSet(PlayerId),
     /// A player's link over the last `REPORT_INTERVAL`. Boxed: it is far larger than the others.
@@ -174,9 +177,8 @@ pub enum Event {
     Ended,
     /// A game's session begins with this much progress, kept from before in its save.
     ProgressKept(u32),
-    /// A game's session keeps its progress only until the server stops, though it was to be
-    /// kept: its save could not be read or written, for the reason given.
-    ProgressNotKept(String),
+    /// A game's save, though it was to be kept, could not be: or, once more, it could.
+    ProgressNotKept(Trouble),
     /// The server's owner emptied a game's shared progress.
     ProgressReset,
     /// Someone at `address` was not let in: the session's save is the server's own, and
@@ -202,9 +204,31 @@ pub enum Event {
     /// in another area, too far from it, or with no Mario running. It did not count, for the
     /// stars the server knows nor for a race. Logged at most every two seconds per player.
     StarRefused(PlayerId),
-    /// A game's record of the stars its players found is kept only until the server stops,
-    /// though it was to be kept: its file could not be read or written, for the reason given.
-    StarsNotKept(String),
+    /// A game's record of the stars its players found, though it was to be kept, could not be:
+    /// or, once more, it could.
+    StarsNotKept(Trouble),
+}
+
+/// What became of a file a session keeps: its save, or its record of stars.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trouble {
+    /// It could not be read or emptied, for the reason given, and is left as it is: what it
+    /// was to keep is kept only until the server stops.
+    NotOpened(String),
+    /// It could not be written, for the reason given, as while another program holds it. It
+    /// is tried again at every save; said again at most once a minute while it fails.
+    NotWritten(String),
+    /// It was written again after it could not be. Told under the failure's own event, which
+    /// a program that knows only of failures then shows as one more.
+    WrittenAgain,
+}
+
+impl Trouble {
+    /// Whether this is the end of a trouble, not one.
+    #[must_use]
+    pub const fn is_over(&self) -> bool {
+        matches!(self, Self::WrittenAgain)
+    }
 }
 
 /// Something a server reports, and which of its sessions it is about.
@@ -253,7 +277,9 @@ impl fmt::Display for Event {
         match self {
             Self::Joined(player, from) => write!(f, "Player {} joined from {from}", player.get()),
             Self::Left(player) => write!(f, "Player {} left", player.get()),
-            Self::TimedOut(player) => write!(f, "Player {} timed out", player.get()),
+            Self::TimedOut(player) => {
+                write!(f, "Player {} lost their connection", player.get())
+            }
             Self::WorldSet(player) => {
                 write!(f, "The session's world comes from player {}", player.get())
             }
@@ -288,7 +314,7 @@ impl fmt::Display for Event {
             Self::Status(status) => write!(f, "{status}"),
             Self::Bans(bans) if bans.is_empty() => write!(f, "Nobody is banned"),
             Self::Bans(bans) => {
-                let listed: Vec<String> = bans.iter().map(IpAddr::to_string).collect();
+                let listed: Vec<String> = bans.iter().map(banned_address).collect();
                 write!(f, "Banned: {}", listed.join(", "))
             }
             Self::CommandFailed(message) => write!(f, "{message}"),
@@ -364,20 +390,36 @@ impl Event {
                 "The session begins with {count} progress kept from before (stars, keys, \
                  switches or doors), which whoever joins is given; `reset` empties it"
             ),
-            Self::ProgressNotKept(why) => write!(
+            Self::ProgressNotKept(Trouble::NotOpened(why)) => write!(
                 f,
                 "The session's progress is kept only until the server stops: {why}"
             ),
+            Self::ProgressNotKept(Trouble::NotWritten(why)) => write!(
+                f,
+                "The session's progress could not be saved, and is tried again every few \
+                 seconds: {why}"
+            ),
+            Self::ProgressNotKept(Trouble::WrittenAgain) => {
+                write!(f, "The session's progress is saved again")
+            }
             Self::ProgressReset => write!(
                 f,
                 "The session's shared progress was emptied; nothing was taken from any \
                  player's own save"
             ),
-            Self::StarsNotKept(why) => write!(
+            Self::StarsNotKept(Trouble::NotOpened(why)) => write!(
                 f,
                 "The stars the session's players find, which a race may be for, are kept only \
                  until the server stops: {why}"
             ),
+            Self::StarsNotKept(Trouble::NotWritten(why)) => write!(
+                f,
+                "The stars the session's players find could not be saved, and are tried again \
+                 every few seconds: {why}"
+            ),
+            Self::StarsNotKept(Trouble::WrittenAgain) => {
+                write!(f, "The stars the session's players find are saved again")
+            }
             Self::RulesChanged { rule, allowed, by } => {
                 let who = by.map_or_else(
                     || "The server's owner".to_owned(),
@@ -524,6 +566,15 @@ pub fn span(time: Duration) -> String {
     }
 }
 
+/// A banned address as `bans` lists it: an IPv6 one with the network of 64 bits its ban keeps
+/// out (`holder_of`), so the server's owner knows that `unban` of any address in it lifts it.
+fn banned_address(ip: &IpAddr) -> String {
+    match holder_of(*ip) {
+        IpAddr::V6(network) => format!("{ip} (all of {network}/64)"),
+        IpAddr::V4(_) => ip.to_string(),
+    }
+}
+
 fn millis(time: Duration) -> f64 {
     time.as_secs_f64() * 1000.0
 }
@@ -624,7 +675,7 @@ fn columns<const N: usize>(rows: &[[String; N]]) -> String {
 mod tests {
     use super::{Event, Listed, Status, TickReport, span};
     use b3313_protocol::{PlayerId, Role};
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::time::Duration;
 
     #[test]
@@ -663,6 +714,17 @@ mod tests {
         let twelve_at = lines.get(2).and_then(|line| column(line, "Player 12"));
         assert_eq!(twelve_at, name_at);
         assert!(text.contains("host") && text.contains("1m 30s"));
+    }
+
+    #[test]
+    fn the_bans_listed_say_an_ipv6_ban_is_of_its_network() {
+        let ipv4 = IpAddr::from(Ipv4Addr::new(203, 0, 113, 9));
+        let ipv6 = IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, 5));
+        let text = Event::Bans(vec![ipv4, ipv6]).to_string();
+        assert_eq!(
+            text,
+            "Banned: 203.0.113.9, 2001:db8:0:7::5 (all of 2001:db8:0:7::/64)"
+        );
     }
 
     #[test]

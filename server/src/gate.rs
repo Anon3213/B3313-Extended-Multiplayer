@@ -9,11 +9,11 @@ use crate::Session;
 use crate::config::Config;
 use crate::limits::{Limits, holder_of};
 use b3313_protocol::secure::{
-    Binding, Channel, Key, Responder, Salt, SecureError, ServerKey, derive_key,
+    Binding, Channel, Key, MacKey, Responder, Salt, SecureError, ServerKey, derive_key,
+    random_bytes,
 };
 use b3313_protocol::{Claim, DecodeError, Packet, RejectReason, Standing, Terms, is_unsealed_kind};
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -83,8 +83,9 @@ struct Failures {
 #[derive(Debug)]
 pub struct Gate {
     limits: Limits,
-    /// A random key, new for every server run, that cookies are made with.
-    cookie_key: RandomState,
+    /// A key from the system's random numbers, new for every server run, that cookies are
+    /// made with: a keyed cryptographic hash, so that no number of cookies seen tells another.
+    cookie_key: MacKey,
     cookie_start: Instant,
     salt: Salt,
     key: Key,
@@ -93,19 +94,9 @@ pub struct Gate {
     peers: HashMap<SocketAddr, Peer>,
     failures: HashMap<IpAddr, Failures>,
     rate_limited: u64,
-    /// Banned IP addresses, which get no answer at all.
+    /// Banned IP addresses, as they were banned, which get no answer at all; an IPv6 one with
+    /// its network (`is_banned`).
     bans: HashSet<IpAddr>,
-}
-
-/// A salt that differs on every server run. It need not be secret, only fresh, so the hashes of
-/// two randomly keyed hashers are enough.
-fn fresh_salt() -> Salt {
-    let mut salt = [0; 16];
-    for (chunk, seed) in salt.chunks_mut(8).zip(0_u8..) {
-        let hash = RandomState::new().hash_one(seed);
-        chunk.copy_from_slice(&hash.to_be_bytes());
-    }
-    salt
 }
 
 impl Gate {
@@ -114,9 +105,10 @@ impl Gate {
     ///
     /// # Errors
     /// Fails only if Argon2 rejects its own parameters, or the system gives no random numbers
-    /// for a key.
+    /// for a key or the salt.
     pub fn new(config: &Config, now: Instant) -> Result<Self, SecureError> {
-        let salt = fresh_salt();
+        // Fresh on every run, so a handshake key derived for one is good for no other.
+        let salt: Salt = random_bytes()?;
         let identity = match &config.key {
             Some(key) => key.clone(),
             None => ServerKey::generate()?,
@@ -124,7 +116,7 @@ impl Gate {
         Ok(Self {
             identity,
             limits: Limits::new(config.packets_per_second, config.joins_per_second, now),
-            cookie_key: RandomState::new(),
+            cookie_key: MacKey::generate()?,
             cookie_start: now,
             salt,
             key: derive_key(&config.password, &salt)?,
@@ -214,7 +206,7 @@ impl Gate {
         handshake: &[u8],
         now: Instant,
     ) -> Option<Vec<u8>> {
-        if self.bans.contains(&from.ip().to_canonical()) {
+        if self.is_banned(from.ip()) {
             return None;
         }
         // Nothing is kept for a stranger until it proves it receives at its address, not even
@@ -241,7 +233,11 @@ impl Gate {
         // otherwise guess from a new address of it each time and never be locked out.
         let guesser = holder_of(from.ip());
         if self.is_locked_out(guesser, now) {
-            return None;
+            // Told, as a player who mistyped would otherwise wait out their bridge's tries in
+            // silence: costing no Argon2 derivation, from what strangers share, and no larger
+            // than any Hello (`a_locked_out_joiner_is_told_no_more_than_it_sent`).
+            let refusal = Packet::Rejected(RejectReason::WrongPassword).encode();
+            return self.allow_stranger(now).then_some(refusal);
         }
         if !self.limits.allow_join(now) {
             self.rate_limited += 1;
@@ -255,6 +251,8 @@ impl Gate {
             self.record_failure(guesser, now);
             return Some(Packet::Rejected(RejectReason::WrongPassword).encode());
         };
+        // Whoever holds the address knows the password: their typos before are no guessing.
+        self.failures.remove(&guesser);
         // What the session of their game asks of the save a game plays, and how they stand
         // with it by what they say of theirs.
         let (claim, terms) = (Claim::decode(&said), session.terms(game));
@@ -300,20 +298,36 @@ impl Gate {
         self.peers.remove(&address);
     }
 
-    /// Refuses `ip` from now on, and drops the channels of everyone joined from it.
+    /// Whether `ip` is banned: by a ban of who holds it (`holder_of`), so a ban of an IPv6
+    /// address keeps out its whole network of 64 bits, any address of which one machine can
+    /// send from. Without that, a banned player would join again from the next address.
+    fn is_banned(&self, ip: IpAddr) -> bool {
+        let holder = holder_of(ip);
+        self.bans.iter().any(|banned| holder_of(*banned) == holder)
+    }
+
+    /// Refuses `ip` from now on, and drops the channels of everyone joined from it. A ban of
+    /// another address of a network banned already changes nothing.
     ///
     /// Bans are kept in one form: a socket that hears both kinds of address gives an IPv4
     /// sender's as an IPv6 one, which a ban of the IPv4 address must still match.
     pub fn ban(&mut self, ip: IpAddr) {
         let ip = ip.to_canonical();
-        self.bans.insert(ip);
+        if !self.is_banned(ip) {
+            self.bans.insert(ip);
+        }
+        let holder = holder_of(ip);
         self.peers
-            .retain(|address, _| address.ip().to_canonical() != ip);
+            .retain(|address, _| holder_of(address.ip()) != holder);
     }
 
-    /// Lets `ip` join again, returning whether it was banned.
+    /// Lets `ip` join again, returning whether it was banned: any address of a banned IPv6
+    /// network lifts the ban of it.
     pub fn unban(&mut self, ip: IpAddr) -> bool {
-        self.bans.remove(&ip.to_canonical())
+        let holder = holder_of(ip);
+        let before = self.bans.len();
+        self.bans.retain(|banned| holder_of(*banned) != holder);
+        self.bans.len() != before
     }
 
     /// The addresses banned, in order.
@@ -338,11 +352,24 @@ impl Gate {
 
     /// The cookie for `address` in cookie period `period`: a keyed hash, so only this server can
     /// make one, and it needs nothing stored per address. Never 0, which means "no cookie".
-    fn cookie(&self, address: SocketAddr, period: u64) -> u64 {
-        let mut hasher = self.cookie_key.build_hasher();
-        address.hash(&mut hasher);
-        period.hash(&mut hasher);
-        hasher.finish() | 1
+    fn cookie(&mut self, address: SocketAddr, period: u64) -> u64 {
+        // The address as the socket gave it, its family told apart, then the period.
+        let (family, ip) = match address.ip() {
+            IpAddr::V4(ip) => (4, ip.to_ipv6_mapped().octets()),
+            IpAddr::V6(ip) => (6, ip.octets()),
+        };
+        let mut data = [0; 1 + 16 + 2 + 8];
+        let fields = [
+            &[family][..],
+            &ip,
+            &address.port().to_be_bytes(),
+            &period.to_be_bytes(),
+        ];
+        let bytes = fields.into_iter().flatten();
+        for (slot, byte) in data.iter_mut().zip(bytes) {
+            *slot = *byte;
+        }
+        self.cookie_key.mac(&data) | 1
     }
 
     fn cookie_period(&self, now: Instant) -> u64 {
@@ -350,7 +377,7 @@ impl Gate {
     }
 
     /// Whether `cookie` is the one `address` was given in this cookie period or the one before.
-    fn is_valid_cookie(&self, address: SocketAddr, cookie: u64, now: Instant) -> bool {
+    fn is_valid_cookie(&mut self, address: SocketAddr, cookie: u64, now: Instant) -> bool {
         let period = self.cookie_period(now);
         let before = period.checked_sub(1);
         cookie != 0
@@ -379,6 +406,11 @@ impl Gate {
             count: 0,
             last: now,
         });
+        // Failures a lockout's length apart are each a typo, not guessing: counted afresh, or
+        // a few typos over an evening at one address would lock it out.
+        if now.saturating_duration_since(failures.last) >= LOCKOUT {
+            failures.count = 0;
+        }
         failures.count += 1;
         failures.last = now;
     }
@@ -745,9 +777,9 @@ mod tests {
             let refused = join(&mut gate, &mut session, client(port), "letmein", start).err();
             assert_eq!(refused, Some(wrong.clone()));
         }
-        // Even the right password from the same machine is now unanswered for a while.
+        // Even the right password from the same machine is now refused for a while, unchecked.
         let locked = join(&mut gate, &mut session, client(9), "hunter2", start).err();
-        assert_eq!(locked, Some(None));
+        assert_eq!(locked, Some(wrong.clone()));
         assert!(!session.is_player(client(9)));
         // Nor is a guesser who changes address within the one IPv6 network it holds.
         let of_network = |host: u16| {
@@ -759,7 +791,7 @@ mod tests {
             assert_eq!(refused, Some(wrong.clone()));
         }
         let locked = join(&mut gate, &mut session, of_network(99), "hunter2", start).err();
-        assert_eq!(locked, Some(None));
+        assert_eq!(locked, Some(wrong.clone()));
         // Another machine is not kept out for those guesses.
         let elsewhere = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 9));
         let joined = join(&mut gate, &mut session, elsewhere, "hunter2", start);
@@ -771,6 +803,52 @@ mod tests {
         let answer = joined.ok().map(|(answer, _)| answer);
         assert_eq!(welcomed(answer), Some(id(0)));
         Ok(())
+    }
+
+    /// Typos a lockout's length apart, or before the right password, are no guessing: a
+    /// machine is locked out only by failures close together, with none let in among them.
+    #[test]
+    fn typos_apart_or_before_the_right_password_lock_nobody_out() -> TestResult {
+        let start = Instant::now();
+        let mut gate = Gate::new(&with_password("hunter2"), start)?;
+        let mut session = Session::new();
+        let wrong = Some(Packet::Rejected(RejectReason::WrongPassword));
+        let failures = u16::try_from(MAX_FAILURES)?;
+        // One short of a lockout, then the right password, then one more typo.
+        for port in 1..failures {
+            let refused = join(&mut gate, &mut session, client(port), "letmein", start).err();
+            assert_eq!(refused, Some(wrong.clone()));
+        }
+        assert!(join(&mut gate, &mut session, client(20), "hunter2", start).is_ok());
+        join(&mut gate, &mut session, client(21), "letmein", start).ok();
+        assert!(
+            join(&mut gate, &mut session, client(22), "hunter2", start).is_ok(),
+            "the count began again when someone there was let in"
+        );
+        // A typo a lockout's length after the last, as many times as would lock it out at
+        // once: the right password just after the last is let in.
+        let mut gate = Gate::new(&with_password("hunter2"), start)?;
+        let mut now = start;
+        for port in 0..failures {
+            now += LOCKOUT;
+            join(&mut gate, &mut session, client(30 + port), "letmein", now).ok();
+        }
+        let joined = join(&mut gate, &mut session, client(50), "hunter2", now);
+        assert!(joined.is_ok(), "{:?}", joined.err());
+        Ok(())
+    }
+
+    /// A locked-out joiner is told, but never with more than it sent: the refusal is smaller
+    /// than the smallest Hello, one with no handshake at all.
+    #[test]
+    fn a_locked_out_joiner_is_told_no_more_than_it_sent() {
+        let smallest = Packet::Hello {
+            cookie: 1,
+            game: 0,
+            handshake: Vec::new(),
+        };
+        let refusal = Packet::Rejected(RejectReason::WrongPassword);
+        assert!(refusal.encode().len() <= smallest.encode().len());
     }
 
     #[test]
@@ -884,6 +962,43 @@ mod tests {
         let as_ipv6 = SocketAddr::from((Ipv4Addr::LOCALHOST.to_ipv6_mapped(), 5));
         let refused = join(&mut gate, &mut session, as_ipv6, "", now).err();
         assert_eq!(refused, Some(None));
+        Ok(())
+    }
+
+    /// A machine commonly holds a whole IPv6 network of 64 bits and can send from any address
+    /// of it: a ban of one of them keeps out the rest, and an unban of any of them lifts it.
+    #[test]
+    fn a_ban_of_an_ipv6_address_is_of_its_network() -> TestResult {
+        let now = Instant::now();
+        let of_network = |host: u16| {
+            let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, host);
+            SocketAddr::from((ip, 4000))
+        };
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut session = Session::new();
+        let (_, mut channel) = join(&mut gate, &mut session, of_network(1), "", now)
+            .map_err(|reply| format!("refused: {reply:?}"))?;
+        gate.ban(of_network(2).ip());
+        let (nonce, sealed) = channel.seal(&Packet::Ping { id: 1 }.encode())?;
+        let ping = Packet::Sealed { nonce, sealed }.encode();
+        assert_eq!(
+            gate.receive(&mut session, of_network(1), &ping, now),
+            None,
+            "dropped with the network"
+        );
+        let refused = join(&mut gate, &mut session, of_network(3), "", now).err();
+        assert_eq!(refused, Some(None));
+        // Another ban in it is the same ban, and the list shows one.
+        gate.ban(of_network(4).ip());
+        assert_eq!(gate.bans(), [of_network(2).ip()]);
+        // Another network is another machine.
+        let next_door = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 8, 0, 0, 0, 1);
+        let next_door = SocketAddr::from((next_door, 4000));
+        assert!(join(&mut gate, &mut session, next_door, "", now).is_ok());
+
+        assert!(gate.unban(of_network(9).ip()), "any address of it");
+        assert_eq!(gate.bans(), Vec::<std::net::IpAddr>::new());
+        assert!(join(&mut gate, &mut session, of_network(3), "", now).is_ok());
         Ok(())
     }
 

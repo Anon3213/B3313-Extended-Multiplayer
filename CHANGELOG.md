@@ -158,6 +158,38 @@ other of new games, so each must be this version or newer.
   nothing.
 - On Linux, the panel no longer waits on GNOME's settings each time the desktop's appearance
   or its own preferences change.
+- **Fixed: a server's save that could not be written once stopped being kept.** It is now
+  tried again every few seconds, and the log says when it fails, once a minute while it
+  lasts, and when it is saved again. Before, a server that keeps the save its players play
+  stopped asking for it, so players coming back were refused. The stars kept beside it are
+  saved the same way.
+- **A ban of an IPv6 address keeps out its network of 64 bits**, from any address of which one
+  machine can join; `bans` shows the network, and `unban` with any address of it lifts the
+  ban. The ban file is written as before. Shared progress and coins are limited for that
+  network as one player too.
+- **A host's or moderator's `/ban` no longer reaches other versions' sessions:** it is refused,
+  and they are told, when a player of another version plays from that address. `/kick` works
+  as before, and the server owner can still ban the address.
+- **Wrong passwords lock an address out less readily.** Five wrong passwords close together
+  still keep that address out for a minute, but typos a minute apart, or before someone there
+  joins with the right one, no longer count toward it, and a player kept out is told the
+  password was refused instead of hearing nothing.
+- **The list of stars a server keeps can no longer be filled up for good.** Once full, a new
+  star takes the place of the one seen longest ago that nobody collected. The server owner's
+  new `reset stars` (`a2ae reset stars` for one version) empties the list of stars and places
+  alone, keeping the shared progress and the session.
+- **Fixed: `/end game` ended the session.** A chat command that takes nothing, such as `/end`,
+  `/list` or `/endgame`, now refuses words after it, as the console does, and `/end` with words
+  after it points to `/endgame`.
+- **Fixed: a changed program could get past the server's limit on jumps** by stepping through
+  many made-up places, or by skipping its packets' numbers ahead, before landing far off.
+- **Fixed: the server owner's `say` to a version nobody plays did nothing and said nothing.**
+  It now says nobody is playing that version, as the owner's other commands do.
+- The server's log says a player whose program will join again "lost their connection", as
+  the chat does, instead of that they left or timed out.
+- **Fixed: a host password with a letter outside plain ASCII, or of more than 64 characters,
+  kept its player from being listed at all.** The player is now listed, without the host's
+  role, as with a wrong password.
 
 ## 0.5.2
 

@@ -3,6 +3,7 @@
 //! owner and of the chat carried out between.
 
 use crate::gate::Gate;
+use crate::limits::holder_of;
 use crate::sessions::Sessions;
 use crate::{Command, Config, Event, Order, Report, TICK_INTERVAL};
 use b3313_protocol::{MAX_DATAGRAM_SIZE, Packet, PlayerId, RemoveReason, is_oversized_datagram};
@@ -123,13 +124,14 @@ impl Server<'_> {
     }
 
     /// Bans `ip`, and removes everyone playing from it in any session, each told why: a ban
-    /// is of an address, and the gate hears nobody from it afterwards, whoever was meant. Nor
-    /// is anything kept for players lost from it, who could otherwise come back to their
-    /// name and role from another.
+    /// is of an address, or for IPv6 of its network (`holder_of`), and the gate hears nobody
+    /// from it afterwards, whoever was meant. Nor is anything kept for players lost from it,
+    /// who could otherwise come back to their name and role from another.
     fn ban_address(&mut self, ip: IpAddr) {
         let ip = ip.to_canonical();
+        let holder = holder_of(ip);
         for (game, player, address) in self.sessions.players() {
-            if address.ip().to_canonical() == ip {
+            if holder_of(address.ip()) == holder {
                 self.remove_player(game, player, RemoveReason::Banned);
             }
         }
@@ -285,6 +287,11 @@ impl Server<'_> {
             Command::Reset => {
                 let ended = self.sessions.reset(game);
                 self.tell_ended(ended);
+                (Vec::new(), None)
+            }
+            // The sessions report it, or that there was nothing, themselves.
+            Command::ResetStars => {
+                self.sessions.reset_stars(game);
                 (Vec::new(), None)
             }
             // The sessions report it, or why not, themselves.
