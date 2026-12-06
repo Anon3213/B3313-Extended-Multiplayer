@@ -13,7 +13,8 @@ use gpui::{AnyElement, Context, Div, PathPromptOptions, SharedString, Window, di
 #[cfg(windows)]
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc::{self, TryRecvError},
 };
 #[cfg(windows)]
 use std::time::Duration;
@@ -137,8 +138,9 @@ impl Panel {
         .detach();
     }
 
-    /// Downloads the recompiled game this panel pins, off the panel's own thread, and chooses
-    /// it once it is checked and unpacked; one already unpacked is chosen at once.
+    /// Downloads the recompiled game this panel pins, on a thread of its own, and chooses it
+    /// once it is checked and unpacked; one already unpacked is chosen at once. The player's
+    /// saves and settings come from the release chosen now, if it is an earlier one.
     #[cfg(windows)]
     fn download_recomp(&mut self, cx: &mut Context<Self>) {
         use b3313_bridge::recomp_download::RELEASE;
@@ -149,87 +151,223 @@ impl Panel {
             self.report_problem("There is no folder to keep the recompiled game in.".to_owned());
             return;
         };
-        let progress = Arc::new(AtomicU64::new(0));
-        self.play.downloading = Some(Arc::clone(&progress));
+        let download = RecompDownload::default();
         // A program the player chooses meanwhile is theirs, and stays.
         let chosen_before = self.preferences.recomp.clone();
-        let fetched = Arc::clone(&progress);
-        let installed = cx
-            .background_executor()
-            .spawn(async move { RELEASE.install(&folder, &fetched) });
-        // The bytes shown go on changing while the download runs.
+        let (progress, cancel) = (Arc::clone(&download.progress), Arc::clone(&download.cancel));
+        let last_used = chosen_before.clone();
+        let (sender, received) = mpsc::channel();
+        // Not on the executor, whose few threads the rest of the panel's work waits for: a
+        // download takes minutes on a slow connection.
+        let started = std::thread::Builder::new()
+            .name("b3313-recomp-download".to_owned())
+            .spawn(move || {
+                let installed =
+                    RELEASE.install_from(&folder, &progress, last_used.as_deref(), &cancel);
+                let _ = sender.send(installed);
+            });
+        if let Err(error) = started {
+            self.report_problem(format!("Could not start the download: {error}."));
+            return;
+        }
+        self.play.downloading = Some(download);
+        // The bytes shown go on changing while the download runs, until it ends.
         cx.spawn(async move |this, cx| {
-            loop {
+            let installed = loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
-                let going = this.update(cx, |this, cx| {
-                    cx.notify();
-                    this.play.downloading.is_some()
-                });
-                if !matches!(going, Ok(true)) {
-                    break;
+                match received.try_recv() {
+                    Ok(installed) => break installed,
+                    // The thread ended without an answer, as by a panic.
+                    Err(TryRecvError::Disconnected) => {
+                        break Err("The download stopped unexpectedly.".to_owned());
+                    }
+                    Err(TryRecvError::Empty) => {
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            return;
+                        }
+                    }
                 }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            let installed = installed.await;
+            };
             let _ = this.update(cx, |this, cx| {
-                this.play.downloading = None;
-                match installed {
-                    Ok(program) if this.preferences.recomp == chosen_before => {
-                        this.preferences.recomp = Some(program);
-                        this.save_preferences();
-                        let ready = format!("B3313 Recompiled {} is ready", RELEASE.version);
-                        this.show_toast(ToastTone::Success, ready);
-                    }
-                    Ok(program) => {
-                        let ready = format!(
-                            "B3313 Recompiled {} is downloaded, as {}; the program you \
-                             chose meanwhile stays chosen",
-                            RELEASE.version,
-                            display_name(&program)
-                        );
-                        this.show_toast(ToastTone::Success, ready);
-                    }
-                    Err(message) => this.report_problem(message),
-                }
+                this.recomp_downloaded(installed, chosen_before.as_ref());
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// The button that downloads the recompiled game, or how far its download is.
+    /// Takes in how the download of the recompiled game ended: the program, to choose unless
+    /// the player chose another since it began (`chosen_before`), or why there is none.
     #[cfg(windows)]
-    fn recomp_download_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn recomp_downloaded(
+        &mut self,
+        installed: Result<std::path::PathBuf, String>,
+        chosen_before: Option<&std::path::PathBuf>,
+    ) {
+        use b3313_bridge::recomp_download::RELEASE;
+        let download = self.play.downloading.take();
+        let cancelled = download.is_some_and(|download| download.cancel.load(Ordering::Relaxed));
+        let chosen_since = self.preferences.recomp.as_ref() != chosen_before;
+        match Downloaded::of(installed, cancelled, chosen_since) {
+            Downloaded::Stopped => {
+                let stopped = format!(
+                    "Stopped the download of B3313 Recompiled {}; nothing was changed",
+                    RELEASE.version
+                );
+                self.show_toast(ToastTone::Success, stopped);
+            }
+            Downloaded::Chosen(program) => {
+                self.preferences.recomp = Some(program);
+                self.save_preferences();
+                let ready = format!("B3313 Recompiled {} is ready", RELEASE.version);
+                self.show_toast(ToastTone::Success, ready);
+            }
+            Downloaded::Beside(program) => {
+                let ready = format!(
+                    "B3313 Recompiled {} is downloaded, as {}; the program you chose meanwhile \
+                     stays chosen",
+                    RELEASE.version,
+                    display_name(&program)
+                );
+                self.show_toast(ToastTone::Success, ready);
+            }
+            Downloaded::Failed(message) => self.report_problem(message),
+        }
+    }
+
+    /// The button that downloads the recompiled game as `offer` says, or how far its download
+    /// is, with a button that stops it.
+    #[cfg(windows)]
+    fn recomp_download_button(&self, offer: RecompOffer, cx: &mut Context<Self>) -> AnyElement {
         use b3313_bridge::recomp_download::RELEASE;
         // By kilobytes, which a u32 holds for any download.
         let megabytes =
             |bytes: u64| f64::from(u32::try_from(bytes / 1024).unwrap_or(u32::MAX)) / 1024.0;
-        if let Some(progress) = &self.play.downloading {
-            let got = progress.load(Ordering::Relaxed);
-            let text = format!(
-                "Downloading… {:.1} of {:.1} MB",
-                megabytes(got),
-                megabytes(RELEASE.size)
-            );
-            return div().one_line().child(text).into_any_element();
+        if let Some(download) = &self.play.downloading {
+            let stopping = download.cancel.load(Ordering::Relaxed);
+            let text = if stopping {
+                "Stopping the download…".to_owned()
+            } else {
+                format!(
+                    "Downloading… {:.1} of {:.1} MB",
+                    megabytes(download.progress.load(Ordering::Relaxed)),
+                    megabytes(RELEASE.size)
+                )
+            };
+            let cancel = Arc::clone(&download.cancel);
+            return div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .min_w_0()
+                .child(div().min_w_0().one_line().child(text))
+                .child(
+                    Button::new("recomp-download-cancel", "Cancel")
+                        .small()
+                        .tone(Tone::Secondary)
+                        .enabled(!stopping)
+                        .tooltip("Stops the download; the game chosen stays as it was")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cancel.store(true, Ordering::Relaxed);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
         }
-        Button::new("recomp-download", "Download")
+        let size = megabytes(RELEASE.size);
+        let (id, text, tooltip, offered) = match offer {
+            RecompOffer::Update => (
+                "recomp-update",
+                format!("Update to B3313 Recompiled {}", RELEASE.version),
+                format!(
+                    "Downloads B3313 Recompiled {} ({size:.0} MB) from its GitHub releases, \
+                     checks it and plays it in place of the release chosen, with that one's \
+                     saves and settings. The earlier release stays where it is.",
+                    RELEASE.version
+                ),
+                true,
+            ),
+            RecompOffer::Download => (
+                "recomp-download",
+                "Download".to_owned(),
+                format!(
+                    "Downloads B3313 Recompiled {} ({size:.0} MB) from its GitHub releases, \
+                     checks it and plays it in place of the emulator. It plays {} alone.",
+                    RELEASE.version,
+                    recomp_plays()
+                ),
+                true,
+            ),
+            RecompOffer::Unplayable(why) => ("recomp-download", "Download".to_owned(), why, false),
+        };
+        Button::new(id, text)
             .small()
-            .tooltip(format!(
-                "Downloads B3313 Recompiled {} ({:.0} MB) from its GitHub releases, checks it \
-                 and plays it in place of the emulator. It plays the A2AE version alone.",
-                RELEASE.version,
-                megabytes(RELEASE.size)
-            ))
+            .enabled(offered)
+            .tooltip(tooltip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.download_recomp(cx);
                 cx.notify();
             }))
             .into_any_element()
+    }
+
+    /// What the recompiled game's row offers to download: the game, until one is chosen, or an
+    /// update of an earlier release downloaded here; or the download under way, whatever is
+    /// chosen meanwhile. Nothing is downloaded but on Windows, where the program runs.
+    fn recomp_download(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        #[cfg(windows)]
+        {
+            if self.play.downloading.is_some() {
+                return Some(self.recomp_download_button(RecompOffer::Download, cx));
+            }
+            self.recomp_offer()
+                .map(|offer| self.recomp_download_button(offer, cx))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = cx;
+            None
+        }
+    }
+
+    /// What the Game card offers of the pinned release of the recompiled game: to download it
+    /// with none chosen, or to update an earlier release chosen to it. None while a program
+    /// the player keeps elsewhere is chosen.
+    #[cfg(windows)]
+    fn recomp_offer(&self) -> Option<RecompOffer> {
+        recomp_offer(
+            self.preferences.recomp.as_deref(),
+            b3313_bridge::files::folder().as_deref(),
+            self.recomp_cannot_play_rom(),
+        )
+    }
+
+    /// Why the pinned release of the recompiled game cannot play the player's game, if the
+    /// panel built it and the release does not play that version: said in place of offering
+    /// it.
+    #[cfg(windows)]
+    fn recomp_cannot_play_rom(&self) -> Option<String> {
+        use b3313_bridge::recomp_download::RELEASE;
+        let game = game_setup::built_at(self.preferences.rom.as_deref()?)?;
+        (!RELEASE.plays(game.number())).then(|| {
+            format!(
+                "B3313 Recompiled {} plays {} alone, and your game is B3313 {}: play it in \
+                 Parallel Launcher's emulator, or choose the patch of a version it plays.",
+                RELEASE.version,
+                recomp_plays(),
+                game.name
+            )
+        })
+    }
+
+    /// Why the recompiled game chosen cannot play the player's game, if it is the release this
+    /// panel downloads and does not play that version, in the bridge's words: said beside the
+    /// choice, and by Join, which starts nothing for it.
+    pub(super) fn recomp_refusal(&self) -> Option<String> {
+        let program = self.preferences.recomp.as_deref()?;
+        crate::join::recomp_cannot_play(program, self.preferences.rom.as_deref()?)
     }
 
     /// The name other players see, which the next Join uses.
@@ -357,18 +495,23 @@ impl Panel {
                     cx.notify();
                 }))
         });
-        // The recompiled game can be downloaded in place of chosen, until it is chosen.
-        #[cfg(windows)]
-        let download =
-            (file == GameFile::Recomp && path.is_none()).then(|| self.recomp_download_button(cx));
-        #[cfg(not(windows))]
-        let download: Option<AnyElement> = None;
+        let download = (file == GameFile::Recomp)
+            .then(|| self.recomp_download(cx))
+            .flatten();
         let text = match path {
             _ if file == GameFile::OwnRom && self.play.building => "Building…".to_owned(),
             Some(path) => display_name(path),
             None => missing.to_owned(),
         };
-        let tip = path.map_or_else(|| tooltip.clone(), |path| self.shown_path(path));
+        // A recompiled game that cannot play the player's game says so where it is named.
+        let refusal = (file == GameFile::Recomp)
+            .then(|| self.recomp_refusal())
+            .flatten();
+        let tip = match (refusal, path) {
+            (Some(refusal), _) => refusal,
+            (None, Some(path)) => self.shown_path(path),
+            (None, None) => tooltip.clone(),
+        };
         div()
             .flex()
             .flex_col()
@@ -569,7 +712,11 @@ impl Panel {
             .child(hint(theme, &self.version_hint()))
             .child(self.game_file_row(theme, GameFile::Recomp, cx))
             .when(self.preferences.recomp.is_some(), |fields| {
-                fields.child(hint(theme, RECOMP_MEANING))
+                // Join refuses it with the same words, starting nothing.
+                fields.child(match self.recomp_refusal() {
+                    Some(refusal) => hint(theme, &refusal).text_color(theme.danger),
+                    None => hint(theme, RECOMP_MEANING),
+                })
             })
             .when(self.preferences.recomp.is_none(), |fields| {
                 fields.child(
@@ -585,6 +732,88 @@ impl Panel {
                 )
             })
     }
+}
+
+/// The versions of B3313 the pinned release of the recompiled game plays, by name.
+#[cfg(windows)]
+fn recomp_plays() -> String {
+    use b3313_bridge::recomp_download::RELEASE;
+    let names: Vec<&str> = game_setup::GAMES
+        .iter()
+        .filter(|game| RELEASE.plays(game.number()))
+        .map(|game| game.name)
+        .collect();
+    names.join(" and ")
+}
+
+/// What the Game card offers of the recompiled game this panel downloads.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecompOffer {
+    /// To download it, with no recompiled game chosen.
+    Download,
+    /// To download it in place of an earlier release chosen.
+    Update,
+    /// Nothing, as it cannot play the player's game, for this reason.
+    Unplayable(String),
+}
+
+/// What the Game card offers of the recompiled game this panel downloads, with `chosen` the
+/// program chosen, `folder` the panel's and `unplayable` why the release cannot play the
+/// player's game, if it cannot: to download it with none chosen, or to update an earlier release
+/// downloaded here to it. Nothing while a program the player keeps elsewhere is chosen.
+#[cfg(windows)]
+fn recomp_offer(
+    chosen: Option<&std::path::Path>,
+    folder: Option<&std::path::Path>,
+    unplayable: Option<String>,
+) -> Option<RecompOffer> {
+    use b3313_bridge::recomp_download::RELEASE;
+    match chosen {
+        None => Some(unplayable.map_or(RecompOffer::Download, RecompOffer::Unplayable)),
+        // An update the player's game cannot play either is no update for them.
+        Some(program) => (RELEASE.replaces(program, folder?) && unplayable.is_none())
+            .then_some(RecompOffer::Update),
+    }
+}
+
+/// How a download of the recompiled game came out, for the Game card to take in.
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum Downloaded {
+    /// The player stopped it: nothing is chosen for it, even if it was done before it could
+    /// stop, as the player asked for no change.
+    Stopped,
+    /// The program, to choose.
+    Chosen(std::path::PathBuf),
+    /// The program, left beside the one the player chose by hand while it downloaded.
+    Beside(std::path::PathBuf),
+    Failed(String),
+}
+
+#[cfg(windows)]
+impl Downloaded {
+    fn of(
+        installed: Result<std::path::PathBuf, String>,
+        cancelled: bool,
+        chosen_since: bool,
+    ) -> Self {
+        match installed {
+            _ if cancelled => Self::Stopped,
+            Ok(program) if chosen_since => Self::Beside(program),
+            Ok(program) => Self::Chosen(program),
+            Err(why) => Self::Failed(why),
+        }
+    }
+}
+
+/// The recompiled game's download under way: the bytes in so far, and whether the player asked
+/// for it to stop.
+#[cfg(windows)]
+#[derive(Debug, Default)]
+pub(super) struct RecompDownload {
+    progress: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
 }
 
 /// Why Join cannot go ahead with what is to run the game, if it cannot: of the `RetroArch`
@@ -611,6 +840,65 @@ pub(super) fn emulator_blocker(
 #[cfg(test)]
 mod tests {
     use super::emulator_blocker;
+
+    /// The pinned release is offered to download with nothing chosen, and as an update of an
+    /// earlier release downloaded here; never over a program the player keeps elsewhere, nor
+    /// for a game it cannot play, which says why in place of the download.
+    #[cfg(windows)]
+    #[test]
+    fn the_recompiled_game_is_offered_to_download_or_to_update_an_earlier_release() {
+        use super::{RecompOffer, recomp_offer};
+        use std::path::Path;
+        let folder = Path::new("panel");
+        let earlier = folder
+            .join("recomp")
+            .join("B3313Recompiled-0.0.9-windows-x64")
+            .join("B3313LiveRecompiled.exe");
+        let own = Path::new("built").join("Game.exe");
+        let why = || Some("plays another version".to_owned());
+        assert_eq!(
+            recomp_offer(None, Some(folder), None),
+            Some(RecompOffer::Download)
+        );
+        assert_eq!(
+            recomp_offer(None, Some(folder), why()),
+            Some(RecompOffer::Unplayable("plays another version".to_owned()))
+        );
+        assert_eq!(
+            recomp_offer(Some(&earlier), Some(folder), None),
+            Some(RecompOffer::Update)
+        );
+        assert_eq!(recomp_offer(Some(&earlier), Some(folder), why()), None);
+        assert_eq!(recomp_offer(Some(&own), Some(folder), None), None);
+    }
+
+    /// A download the player stopped chooses nothing, done or not; one done chooses its program
+    /// unless the player chose another by hand meanwhile.
+    #[cfg(windows)]
+    #[test]
+    fn a_stopped_download_changes_nothing_and_a_finished_one_respects_a_choice_since() {
+        use super::Downloaded;
+        use std::path::PathBuf;
+        let program = PathBuf::from("Game.exe");
+        let stopped = || Err("The download was stopped.".to_owned());
+        assert_eq!(Downloaded::of(stopped(), true, false), Downloaded::Stopped);
+        assert_eq!(
+            Downloaded::of(Ok(program.clone()), true, false),
+            Downloaded::Stopped
+        );
+        assert_eq!(
+            Downloaded::of(Ok(program.clone()), false, false),
+            Downloaded::Chosen(program.clone())
+        );
+        assert_eq!(
+            Downloaded::of(Ok(program.clone()), false, true),
+            Downloaded::Beside(program)
+        );
+        assert!(matches!(
+            Downloaded::of(stopped(), false, false),
+            Downloaded::Failed(_)
+        ));
+    }
 
     #[test]
     fn join_needs_a_retroarch_or_parallel_launcher_unless_the_recompiled_game_is_chosen() {

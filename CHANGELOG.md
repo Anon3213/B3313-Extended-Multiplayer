@@ -115,7 +115,14 @@ other of new games, so each must be this version or newer.
   second or 30 seconds without reaching GitHub, where it waited for good.
 - **The downloaded recompiled game is not started for a version it does not play:** B3313
   Recompiled 0.1.0 plays Unabandoned A2 Anniversary Edition only, and joining with another
-  version's game says so, where the program ended at once.
+  version's game says so, where the program ended at once. The Play page says so beside the
+  choice and Join is refused before anything starts, and **Download** is not offered for
+  another version, its tip saying why.
+- **The recompiled game's download can be stopped**, by **Cancel** beside it, which changes
+  nothing. Your saves and settings come from the release you have chosen.
+- **An earlier release of the recompiled game can be updated:** when it is the one chosen,
+  **Update to B3313 Recompiled …** on the Play page downloads the release this program pins
+  and plays it in its place, with your saves and settings.
 - **Security, for bots:** a bot could give a command only the host or a moderator may, as
   `/end`, by putting a character the chat cannot carry, or a space, before its slash. The
   line is now judged as the server will read it. Every such command is refused to a bot,

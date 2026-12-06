@@ -86,6 +86,15 @@ impl Release {
         (marked.trim() == self.sha256 && program.is_file()).then_some(program)
     }
 
+    /// Whether `program` is the program of another release downloaded under the panel's folder,
+    /// an earlier one, which this release is to take the place of. By its path alone, as the
+    /// panel asks each time it draws the choice.
+    #[must_use]
+    pub fn replaces(&self, program: &Path, panel_folder: &Path) -> bool {
+        program.starts_with(Self::shelf(panel_folder))
+            && !program.starts_with(self.home(panel_folder))
+    }
+
     /// Whether this release plays the game numbered `game`, as `b3313_protocol::game` numbers
     /// them.
     #[must_use]
@@ -576,6 +585,21 @@ mod tests {
         let by_hand = Path::new("built").join(super::PROGRAM);
         assert_eq!(RELEASE.refuses(&by_hand, panel, other), None);
         assert_eq!(RELEASE.refuses(&own, panel, 0), None);
+    }
+
+    /// Only the program of another release downloaded beside this one is one this release
+    /// takes the place of: not its own, nor one the player keeps anywhere else.
+    #[test]
+    fn a_release_replaces_only_another_downloaded_release() {
+        let panel = Path::new("panel");
+        let shelf = panel.join("recomp");
+        let earlier = shelf
+            .join("B3313Recompiled-0.0.9-windows-x64")
+            .join(super::PROGRAM);
+        assert!(RELEASE.replaces(&earlier, panel));
+        assert!(!RELEASE.replaces(&RELEASE.home(panel).join(super::PROGRAM), panel));
+        let by_hand = Path::new("built").join(super::PROGRAM);
+        assert!(!RELEASE.replaces(&by_hand, panel));
     }
 
     /// A download is ended once it is asked to stop, and says so.

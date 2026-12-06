@@ -27,13 +27,13 @@ use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
 use b3313_protocol::{HitKind, Outfit, PlayerId, RosterEntry};
 pub(super) use game_files::GAME_MEANING;
+#[cfg(windows)]
+use game_files::RecompDownload;
 use game_files::emulator_blocker;
 use gpui::{AnyElement, Context, Entity, Subscription, prelude::*};
 use server_fields::{Filled, Secret, SecretField};
 use status::{chat_refusal, hit_noted, hit_text};
 use std::collections::VecDeque;
-#[cfg(windows)]
-use std::sync::{Arc, atomic::AtomicU64};
 use std::time::{Duration, Instant};
 
 /// How often the page looks for the emulator while not joined.
@@ -184,9 +184,9 @@ pub(super) struct Play {
     changes: Option<Result<Vec<Change>, String>>,
     /// Whether the multiplayer ROM is being built from the player's files right now.
     building: bool,
-    /// The bytes of the recompiled game downloaded so far, while it is being downloaded.
+    /// The recompiled game's download, while it is under way.
     #[cfg(windows)]
-    downloading: Option<Arc<AtomicU64>>,
+    downloading: Option<RecompDownload>,
     pub(super) bridge: Option<Bridge>,
     /// Games beside the player's for bots to play in the same session (the Bots page).
     pub(super) bots: BotGames,
@@ -675,37 +675,42 @@ impl Panel {
     }
 
     /// Why Join cannot go ahead yet, if it cannot.
-    fn join_blocker(&self, cx: &Context<Self>) -> Option<&'static str> {
-        if self.play.bridge.is_some() {
+    fn join_blocker(&self, cx: &Context<Self>) -> Option<String> {
+        let blocker = if self.play.bridge.is_some() {
             let leaving = matches!(self.play.state, PlayState::Ended { left: true, .. });
-            Some(if leaving {
+            if leaving {
                 "Still leaving the last session"
             } else {
                 "Already joined"
-            })
+            }
         } else if self.play.building {
-            Some("The game is still being built")
+            "The game is still being built"
         } else if self.preferences.rom.is_none() {
-            Some("Set up the game first: choose your Super Mario 64 ROM and a B3313 patch")
+            "Set up the game first: choose your Super Mario 64 ROM and a B3313 patch"
+        } else if let Some(refusal) = self.recomp_refusal() {
+            // Said before anything starts, as the session would refuse it after the server
+            // was looked up.
+            return Some(refusal);
         } else if let Some(blocker) = emulator_blocker(
             self.preferences.recomp.is_some(),
             &self.play.emulators,
             self.play.emulator(),
             self.play.launcher.is_some(),
         ) {
-            Some(blocker)
+            blocker
         } else if self.play.address.read(cx).text().trim().is_empty() {
-            Some("Paste an invite, or type the server's address")
+            "Paste an invite, or type the server's address"
         } else {
-            None
-        }
+            return None;
+        };
+        Some(blocker.to_owned())
     }
 
     /// Joins the server in the fields with the chosen ROM and emulator. The server is
     /// remembered once it is joined.
     fn join(&mut self, cx: &mut Context<Self>) {
         if let Some(blocker) = self.join_blocker(cx) {
-            self.show_toast(ToastTone::Error, blocker.to_owned());
+            self.show_toast(ToastTone::Error, blocker);
             cx.notify();
             return;
         }
@@ -880,10 +885,9 @@ impl Panel {
                 .icon(IconName::Play)
                 .tone(Tone::Primary)
                 .enabled(blocker.is_none())
-                .tooltip(blocker.map_or_else(
-                    || "Joins the server with this PC's game (Enter in the fields)".to_owned(),
-                    str::to_owned,
-                ))
+                .tooltip(blocker.unwrap_or_else(|| {
+                    "Joins the server with this PC's game (Enter in the fields)".to_owned()
+                }))
                 .on_click(cx.listener(|this, _, _, cx| this.join(cx)))
         };
         if small { button.small() } else { button }.into_any_element()

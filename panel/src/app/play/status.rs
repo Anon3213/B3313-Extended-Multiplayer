@@ -56,9 +56,10 @@ impl Panel {
         let words = self.play.words();
         let headline = words.headline.to_owned();
         let blocker = self.join_blocker(cx);
+        let ready = self.play.state == PlayState::Idle && blocker.is_none();
         let (title, detail) = match &self.play.state {
             PlayState::Idle => match blocker {
-                Some(blocker) => (headline, blocker.to_owned()),
+                Some(blocker) => (headline, blocker),
                 None => (
                     "Ready to join".to_owned(),
                     "Select Join, or press Enter in a field.".to_owned(),
@@ -89,7 +90,7 @@ impl Panel {
             ),
             PlayState::Ended { reason, .. } => (headline, self.shown_text(reason)),
         };
-        let color = if self.play.state == PlayState::Idle && blocker.is_none() {
+        let color = if ready {
             theme.accent
         } else {
             standing_color(theme, words.standing)
