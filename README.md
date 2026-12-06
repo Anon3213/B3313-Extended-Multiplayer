@@ -178,8 +178,10 @@ that:
 - The multiplayer game keeps its own save, separate from the one you use to play B3313 alone.
 - The panel copies your save aside each time you join, into the `save-backups` folder of its
   own (`%APPDATA%\B3313 Extended Multiplayer` on Windows,
-  `~/.local/share/b3313-extended-multiplayer` on Linux), so you can undo a session. It keeps
-  the last 30, and makes no new one when your save is as the last copy has it.
+  `~/.local/share/b3313-extended-multiplayer` on Linux), so you can undo a session: in a
+  folder for each game, named after its ROM, or `B3313 Recompiled` for the recompiled game.
+  It keeps the last 30 of each, and makes no new one when your save is as the last copy has
+  it. Copies made by earlier versions stay where they were, straight in `save-backups`.
 
 Some servers keep the save their players play, and your own is then left out of it
 altogether. The panel asks the server as you join, and says so on the **Play** page:

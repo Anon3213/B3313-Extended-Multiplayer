@@ -93,6 +93,10 @@ other of new games, so each must be this version or newer.
 - **Your emulator hotkeys on Escape do nothing while you can type the chat in the game**, as
   those on typing keys already did, but for the one that closes the emulator, which takes two
   presses: Escape closes a line of chat, and a menu or pause on it acted on the same press.
+- **Each game's save copies are kept in a folder of their own** under `save-backups`, named
+  after its ROM, and the recompiled game's in `B3313 Recompiled`, 30 of each. Kept together,
+  joining with one version after another copied each save again every time, and 30 joins of
+  one version pushed out the copies of the others. Copies made before stay where they were.
 
 ## 0.5.2
 

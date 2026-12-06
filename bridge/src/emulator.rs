@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// How many copies of the save are kept, one made at each join.
+/// How many copies of each game's save are kept, one made at each join.
 const BACKUPS_KEPT: usize = 30;
 
 /// One thing the panel changes in the emulator for a game it starts: what, in the player's
@@ -659,9 +659,10 @@ impl Install {
         spawn(command)
     }
 
-    /// Copies `rom`'s save files into a new folder under `backups`, named by the time, and
-    /// returns how many there were. A session adds what anyone in it gets to the player's own
-    /// save for good, so each join keeps the save as it was before.
+    /// Copies `rom`'s save files into a new folder, named by the time, in the folder under
+    /// `backups` named after the ROM, and returns how many there were. A session adds what
+    /// anyone in it gets to the player's own save for good, so each join keeps the save as it
+    /// was before.
     ///
     /// # Errors
     /// Fails if a save is there but cannot be copied.
@@ -670,6 +671,9 @@ impl Install {
         let (Some(saves), Some(game)) = (save_directory(&settings), rom.file_stem()) else {
             return Ok(0);
         };
+        // Each game's copies apart: kept together, a join of one game after another's would
+        // copy it again each time, and thirty joins of one would push the other's out.
+        let backups = backups.join(game);
         // The emulator names each save after the ROM: its name, then the kind of save.
         let of_this_game = |path: &PathBuf| path.file_stem() == Some(game) && path.is_file();
         let found: Vec<PathBuf> = match std::fs::read_dir(saves) {
@@ -681,7 +685,7 @@ impl Install {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
-        back_up(&found, backups)
+        back_up(&found, &backups)
     }
 }
 
@@ -1183,15 +1187,19 @@ mod tests {
             settings,
             core: PathBuf::from("core.dll"),
         };
-        let backups = work.join("backups");
+        let all_backups = work.join("backups");
+        // This game's are kept apart, in a folder of its name.
+        let backups = all_backups.join("game");
         // Older backups than are kept: only the newest stay, and nothing else there is touched.
         for old in 1..=BACKUPS_KEPT {
             std::fs::create_dir_all(backups.join(old.to_string()))?;
         }
         std::fs::create_dir_all(backups.join("the player's own folder"))?;
+        // Copies made before each game had a folder are never removed.
+        std::fs::create_dir_all(all_backups.join("1"))?;
 
         assert_eq!(
-            install.back_up_saves(Path::new("C:/games/game.z64"), &backups)?,
+            install.back_up_saves(Path::new("C:/games/game.z64"), &all_backups)?,
             2
         );
 
@@ -1202,6 +1210,7 @@ mod tests {
         assert!(!backups.join("1").exists());
         assert!(backups.join("2").exists());
         assert!(backups.join("the player's own folder").exists());
+        assert!(all_backups.join("1").exists());
         let copied = made.iter().find(|folder| folder.join("game.srm").exists());
         let Some(copied) = copied else {
             unreachable!("the save was not copied");
@@ -1218,19 +1227,35 @@ mod tests {
         let earlier = backups.join((seconds - 10).to_string());
         std::fs::rename(copied, &earlier)?;
         assert_eq!(
-            install.back_up_saves(Path::new("C:/games/game.z64"), &backups)?,
+            install.back_up_saves(Path::new("C:/games/game.z64"), &all_backups)?,
             2
         );
         assert!(backups.join("2").exists());
         assert_eq!(std::fs::read_dir(&backups)?.count(), BACKUPS_KEPT + 1);
+        // Another game's join between two of this one's neither copies this one again nor
+        // pushes its copies out.
+        assert_eq!(
+            install.back_up_saves(Path::new("C:/games/another game.z64"), &all_backups)?,
+            1
+        );
+        assert_eq!(
+            install.back_up_saves(Path::new("C:/games/game.z64"), &all_backups)?,
+            2
+        );
+        assert_eq!(std::fs::read_dir(&backups)?.count(), BACKUPS_KEPT + 1);
+        assert_eq!(
+            std::fs::read_dir(all_backups.join("another game"))?.count(),
+            1
+        );
         // Changed since, they are backed up again.
         std::fs::write(saves.join("game.srm"), b"further")?;
-        install.back_up_saves(Path::new("C:/games/game.z64"), &backups)?;
+        install.back_up_saves(Path::new("C:/games/game.z64"), &all_backups)?;
         assert!(!backups.join("2").exists());
         assert!(earlier.exists());
+        assert!(all_backups.join("another game").exists());
         // A game never played has nothing to copy, and that is no failure.
         assert_eq!(
-            install.back_up_saves(Path::new("unplayed.z64"), &backups)?,
+            install.back_up_saves(Path::new("unplayed.z64"), &all_backups)?,
             0
         );
         std::fs::remove_dir_all(work)

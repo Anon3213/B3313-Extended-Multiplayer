@@ -25,6 +25,10 @@ pub(crate) fn runs_as(pid: u32) -> bool {
     })
 }
 
+/// The folder its save copies are kept in, under the panel's, beside the emulator's, which are
+/// named after their ROMs.
+const BACKUPS: &str = "B3313 Recompiled";
+
 /// How long the program takes at most to refuse a ROM and end: it checks the ROM's hash before
 /// it opens its window.
 const REFUSES_WITHIN: Duration = Duration::from_secs(3);
@@ -117,13 +121,13 @@ impl Recomp {
         }
     }
 
-    /// Copies its saves into a new folder under `backups`, as `Install::back_up_saves` does
-    /// the emulator's, and returns how many there were.
+    /// Copies its saves into a new folder, in a folder of its own under `backups`, as
+    /// `Install::back_up_saves` does the emulator's, and returns how many there were.
     ///
     /// # Errors
     /// Fails if a save is there but cannot be copied.
     pub fn back_up_saves(&self, backups: &Path) -> io::Result<usize> {
-        crate::emulator::back_up(&self.saves()?, backups)
+        crate::emulator::back_up(&self.saves()?, &backups.join(BACKUPS))
     }
 }
 
