@@ -86,6 +86,11 @@ the game's ROM, and the game's own code is left as it is.
    uv run --no-sync python scripts/make_patch.py
    ```
 
+   With them it writes `sources.sha256`, the code the patches were made from: a test fails
+   while `TrollEngine/Multiplayer/` differs from it, so that no release carries patches older
+   than the code. A change that leaves the built ROMs as they were (a comment, say) needs only
+   `make_patch.py --sources`.
+
 ### Another version of B3313
 
 Most versions of B3313 were built from engine sources nobody published, so where a version
