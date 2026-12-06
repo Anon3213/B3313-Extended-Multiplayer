@@ -402,13 +402,15 @@ impl Panel {
                         // be taken for the panel's own. The failure does not say which command
                         // it was, but the server carries out each within a tick of its coming.
                         self.pending.bans_asked = self.pending.bans_asked.saturating_sub(1);
-                        self.show_toast(ToastTone::Error, message.clone());
+                        let noted = crate::crash::Noted::event(&report.event);
+                        self.show_noted(ToastTone::Error, message.clone(), &noted);
                     }
                     // The answers to `/list`, `/status` and `/bans`, which the Log keeps among
                     // its reports, out of sight unless asked for: shown, or the command would
                     // seem to do nothing.
                     Event::Players(_) | Event::Status(_) | Event::Bans(_) => {
-                        self.show_toast(ToastTone::Success, report.to_string());
+                        let noted = crate::crash::Noted::event(&report.event);
+                        self.show_noted(ToastTone::Success, report.to_string(), &noted);
                     }
                     _ => {}
                 }

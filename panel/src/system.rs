@@ -47,12 +47,6 @@ pub fn local_time_of_day() -> Duration {
     }
 }
 
-/// Wraps a time of day past midnight back into one day.
-#[must_use]
-pub fn wrap_to_day(time: Duration) -> Duration {
-    Duration::from_secs(time.as_secs() % DAY) + Duration::from_nanos(u64::from(time.subsec_nanos()))
-}
-
 #[cfg(windows)]
 fn windows_time_of_day() -> Duration {
     use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -591,7 +585,7 @@ mod linux {
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalTime, describe_windows, local_time_of_day, utc_from_unix, wrap_to_day};
+    use super::{LocalTime, describe_windows, local_time_of_day, utc_from_unix};
     use std::time::Duration;
 
     #[test]
@@ -626,10 +620,6 @@ mod tests {
     #[test]
     fn the_time_of_day_is_within_a_day() {
         assert!(local_time_of_day() < Duration::from_hours(24));
-        assert_eq!(
-            wrap_to_day(Duration::from_secs(25 * 3600 + 5)),
-            Duration::from_secs(3600 + 5)
-        );
     }
 
     #[cfg(target_os = "linux")]

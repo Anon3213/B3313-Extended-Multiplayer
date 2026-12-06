@@ -16,7 +16,7 @@ mod native;
 mod native;
 mod report;
 
-pub use report::{DUMP_WARNING, State, chat_note, stem_time};
+pub use report::{DUMP_WARNING, Noted, State, chat_note, stem_time};
 
 use crate::{preferences, privacy, system};
 use report::{Report, What};
@@ -44,9 +44,10 @@ const TEST_VARIABLE: &str = "B3313_PANEL_CRASH_TEST";
 #[cfg(windows)]
 const README: &str = "Crash reports from the B3313 Extended Multiplayer control panel.\r\n\r\n\
     crash-*.txt  A report of what failed, where, and what the panel was doing. IP addresses,\r\n\
-    \x20            server names and your user folder are hidden, paths give only file names,\r\n\
-    \x20            and passwords, players' names and what was said in the chat are left out,\r\n\
-    \x20            so it can be shared, as in a bug report.\r\n\r\n\
+    \x20            server names and your user folder are hidden, settings that name a file\r\n\
+    \x20            give only its name, and passwords, players' names, what was said in the\r\n\
+    \x20            chat and the words of the panel's messages are left out, so it can be\r\n\
+    \x20            shared, as in a bug report.\r\n\r\n\
     crash-*.dmp  A minidump, for a crash only Windows could catch. It is NOT redacted: it holds\r\n\
     \x20            the panel's memory as it was, which may include IP addresses, server names\r\n\
     \x20            and passwords. Share it only with someone you trust. Open it in WinDbg or\r\n\
@@ -57,9 +58,10 @@ const README: &str = "Crash reports from the B3313 Extended Multiplayer control 
 #[cfg(not(windows))]
 const README: &str = "Crash reports from the B3313 Extended Multiplayer control panel.\n\n\
     crash-*.txt  A report of what failed, where, and what the panel was doing. IP addresses,\n\
-    \x20            server names and your user folder are hidden, paths give only file names,\n\
-    \x20            and passwords, players' names and what was said in the chat are left out,\n\
-    \x20            so it can be shared, as in a bug report.\n\n\
+    \x20            server names and your user folder are hidden, settings that name a file\n\
+    \x20            give only its name, and passwords, players' names, what was said in the\n\
+    \x20            chat and the words of the panel's messages are left out, so it can be\n\
+    \x20            shared, as in a bug report.\n\n\
     The panel keeps the newest 20 reports. Any of these files can be deleted.\n";
 
 static OPENED: OnceLock<Instant> = OnceLock::new();
@@ -104,13 +106,20 @@ fn folder() -> Option<PathBuf> {
 
 /// Keeps something the panel did, for a report to show what led to a crash. `area` says what
 /// it is about, such as `play` or a log entry's kind.
-pub fn note(area: &str, text: &str) {
-    let line = report::activity_line(system::local_time_of_day(), area, text);
+pub fn record(area: &str, noted: &Noted) {
+    let line = report::activity_line(system::local_time_of_day(), area, noted.as_str());
     let mut activity = lock(&ACTIVITY);
     if activity.len() == ACTIVITY_LINES {
         activity.pop_front();
     }
     activity.push_back(line);
+}
+
+/// Keeps that the panel showed `text`, by its length alone, as `Noted::message` does: text
+/// from anywhere may name a player or a folder. Whoever can say more without that gives
+/// `record` a `Noted` of its own.
+pub fn note(area: &str, text: &str) {
+    record(area, &Noted::message(text));
 }
 
 /// Changes what the panel says it is doing, for a report to give.
@@ -213,11 +222,31 @@ fn unused_path(folder: &Path, stem: &str) -> Option<PathBuf> {
 }
 
 /// `text` with what a report keeps back hidden wherever it appears: the servers joined, and
-/// the user's folder.
-fn hidden(text: &str) -> String {
-    let servers = try_lock(&STATE).map_or_default(|state| state.servers.clone());
+/// the user's folder. The servers are those the panel last said and those its `preferences`
+/// keep: during a crash another thread may hold the panel's state, and the preferences are
+/// read from their file.
+fn hidden(text: &str, preferences: Option<&str>) -> String {
+    let mut servers = try_lock(&STATE).map_or_default(|state| state.servers.clone());
+    servers.extend(preferences.map_or_default(saved_servers));
     let text = privacy::hide_servers(text, servers.iter().map(String::as_str));
     privacy::hide_in_text(&text, system::home_folder().as_deref())
+}
+
+/// The servers `preferences` keep, each as joined and by its address alone.
+fn saved_servers(preferences: &str) -> Vec<String> {
+    preferences::Preferences::parse(preferences)
+        .servers
+        .into_iter()
+        .flat_map(|server| {
+            let place = preferences::server_parts(&server.address).0.to_owned();
+            [server.address, place]
+        })
+        .collect()
+}
+
+/// The panel's preferences file as it is, if it can be read.
+fn preferences_text() -> Option<String> {
+    preferences::path().and_then(|path| b3313_bridge::files::read_settings(&path).ok())
 }
 
 /// Saves a report of what the panel is doing and did lately, as a crash's report gives it and
@@ -235,7 +264,9 @@ pub fn save_session_report() -> io::Result<PathBuf> {
     fs::create_dir_all(&folder)?;
     let path = unused_path(&folder, &report::session_stem(system::local_now()))
         .ok_or_else(|| io::Error::other("too many reports were saved this second"))?;
-    fs::write(&path, hidden(&gather(&What::Asked, None, None)))?;
+    let preferences = preferences_text();
+    let text = gather(&What::Asked, None, None, preferences.as_deref());
+    fs::write(&path, hidden(&text, preferences.as_deref()))?;
     remove_old_session_reports(&folder);
     Ok(path)
 }
@@ -275,12 +306,13 @@ fn save(
     };
     let opened_for = OPENED.get().map_or_default(Instant::elapsed);
     let adding = written.as_ref().is_some_and(|written| written.is_some());
+    let preferences = preferences_text();
     let text = if adding {
         report::another(what, opened_for, backtrace, dump)
     } else {
-        gather(what, backtrace, dump)
+        gather(what, backtrace, dump, preferences.as_deref())
     };
-    let text = hidden(&text);
+    let text = hidden(&text, preferences.as_deref());
     if let Some(folder) = path.parent() {
         let _ = fs::create_dir_all(folder);
         let readme = folder.join("README.txt");
@@ -300,12 +332,15 @@ fn save(
     }
 }
 
-/// A full report, from what the panel last said it was doing.
-fn gather(what: &What, backtrace: Option<&str>, dump: Option<Result<&str, &str>>) -> String {
+/// A full report, from what the panel last said it was doing and its `preferences` file.
+fn gather(
+    what: &What,
+    backtrace: Option<&str>,
+    dump: Option<Result<&str, &str>>,
+    preferences: Option<&str>,
+) -> String {
     let state = try_lock(&STATE);
     let activity = try_lock(&ACTIVITY).map(|activity| activity.iter().cloned().collect::<Vec<_>>());
-    let preferences =
-        preferences::path().and_then(|path| b3313_bridge::files::read_settings(&path).ok());
     let system = system::system_version();
     let commit = env!("B3313_PANEL_COMMIT");
     let build = format!(
@@ -329,7 +364,7 @@ fn gather(what: &What, backtrace: Option<&str>, dump: Option<Result<&str, &str>>
         backtrace,
         dump,
         activity: activity.as_deref(),
-        preferences: preferences.as_deref(),
+        preferences,
     }
     .text()
 }
@@ -377,7 +412,13 @@ impl Test {
 
     #[expect(clippy::panic, reason = "crashing is this test's purpose")]
     pub fn run(self) {
-        note("panel", &format!("Crashing on purpose: {self:?}"));
+        let which = match self {
+            Self::Panic => "panic",
+            Self::Thread => "thread",
+            Self::Native => "native",
+            Self::Overflow => "overflow",
+        };
+        record("panel", &Noted::fixed("Crashing on purpose: ").then(which));
         match self {
             Self::Panic => panic!("a crash test, on the panel's thread"),
             Self::Thread => {
