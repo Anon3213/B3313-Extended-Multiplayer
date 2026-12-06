@@ -12,7 +12,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-/// What a session needs: the multiplayer ROM's bytes, to find the game in the emulator's
+/// What a session needs: the start of the multiplayer ROM, to find the game in the emulator's
 /// memory, the emulator's process, and the server to join.
 #[derive(Clone, Debug)]
 #[expect(
@@ -20,6 +20,8 @@ use std::time::Duration;
     reason = "independent on/off preferences of the player's, each its own switch"
 )]
 pub struct Options {
+    /// The multiplayer ROM's first 0x1040 bytes (`join::rom_for_session`), which hold the
+    /// game's code the session knows the game by in the emulator's memory; more is not read.
     pub rom: Vec<u8>,
     pub pid: u32,
     pub server: SocketAddr,
@@ -79,24 +81,32 @@ pub struct Options {
 /// What the player is told of a host password the server could never be given.
 pub(super) const HOST_PASSWORD_UNSENDABLE: &str = "The host password may hold only plain characters \
     (letters, digits, punctuation and spaces), up to 64 of them";
+// The words name the protocol's limit.
 const _: () = assert!(b3313_protocol::MAX_HOST_PASSWORD_LENGTH == 64);
+
+/// Refuses a host password the server can never be told, which would make its player the host
+/// of nothing: one of characters other than printable ASCII, or too long.
+///
+/// # Errors
+/// Fails so, with `HOST_PASSWORD_UNSENDABLE`.
+pub(crate) fn check_host_password(password: &str) -> io::Result<()> {
+    if b3313_protocol::chat::is_sendable_host_password(password.as_bytes()) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            HOST_PASSWORD_UNSENDABLE,
+        ))
+    }
+}
 
 impl Options {
     /// Refuses options the session could not be played with, before anything is started.
     ///
     /// # Errors
-    /// Fails for a host password the server can never be told, which would make this player
-    /// the host of nothing: one of characters other than printable ASCII, or too long.
+    /// Fails for a host password the server can never be told (`check_host_password`).
     pub(super) fn check(&self) -> io::Result<()> {
-        let password = &self.host_password;
-        let is_printable = password.bytes().all(|byte| (0x20..=0x7E).contains(&byte));
-        if password.len() > b3313_protocol::MAX_HOST_PASSWORD_LENGTH || !is_printable {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                HOST_PASSWORD_UNSENDABLE,
-            ));
-        }
-        Ok(())
+        check_host_password(&self.host_password)
     }
 
     /// What the bridge joins with, its game being the version numbered `game`.

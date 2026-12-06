@@ -10,6 +10,7 @@ mod api;
 mod finding;
 mod rejoin;
 
+pub(crate) use api::check_host_password;
 pub use api::{
     End, Event, GAME_FOUND, HEADLINE_MOST, Input, LOOKING_FOR_GAME, Options, describe_wrong_rom,
 };

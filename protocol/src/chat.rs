@@ -14,6 +14,14 @@ pub const MAX_HOST_PASSWORD_LENGTH: usize = 64;
 /// The most chat lines one packet carries; more wait for the next.
 pub const MAX_LINES_PER_PACKET: usize = 4;
 
+/// Whether `password` is a host password a bridge can send and a server take: at most
+/// `MAX_HOST_PASSWORD_LENGTH` bytes of printable ASCII, spaces anywhere included.
+#[must_use]
+pub fn is_sendable_host_password(password: &[u8]) -> bool {
+    password.len() <= MAX_HOST_PASSWORD_LENGTH
+        && password.iter().all(|byte| (0x20..=0x7E).contains(byte))
+}
+
 /// Whether `text` is printable ASCII throughout, with no space at either end.
 fn is_clean(text: &str) -> bool {
     text.bytes().all(|byte| (0x20..=0x7E).contains(&byte)) && text.trim() == text

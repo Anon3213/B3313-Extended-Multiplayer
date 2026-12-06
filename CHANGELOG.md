@@ -223,8 +223,9 @@ other of new games, so each must be this version or newer.
   about two seconds after.
 - **A game reset as another version of B3313** ends the session at once, with nothing of the
   session written into it.
-- **A host password the server could never take is refused before joining**, in words that say
-  what it may hold: up to 64 letters, digits, punctuation and spaces.
+- **A host password the server could never take is refused before joining**, and before the
+  game is started for it, in words that say what it may hold: up to 64 letters, digits,
+  punctuation and spaces.
 - A game paused, or behind the emulator's menu, for a long time is looked for elsewhere in the
   emulator's memory less and less often, at most once a minute; once the game is seen loaded
   again elsewhere, it is found a second later. A game reset while the server is away is no
