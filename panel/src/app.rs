@@ -554,6 +554,16 @@ impl Panel {
     // --- The window ---
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Closing already, after the bot games: closed now, they would be closed on this
+        // thread, the window standing still meanwhile.
+        if self.play.bots.window_waits(Instant::now()) {
+            self.show_toast(
+                messages::ToastTone::Success,
+                "Closing the bot games first; the panel closes once they have".to_owned(),
+            );
+            cx.notify();
+            return false;
+        }
         let server_players = self.running.as_ref().map(|_| self.dashboard.player_count());
         let losses = closing_losses(
             server_players,
