@@ -3,6 +3,7 @@
 //! Every setting has a safe default, and every value is checked against a range, so a typo fails
 //! at startup instead of weakening the server. `server/server.example.conf` lists them all.
 
+use b3313_protocol::chat::is_sendable_host_password;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{MAX_HOST_PASSWORD_LENGTH, MAX_PLAYERS, Rule, Rules};
 use std::fmt;
@@ -516,9 +517,7 @@ impl Config {
             "password" => value.clone_into(&mut self.password),
             "host_password" => {
                 // What a bridge can send: anything else would never match what one gives.
-                let fits = value.len() <= MAX_HOST_PASSWORD_LENGTH
-                    && value.bytes().all(|byte| (0x20..=0x7E).contains(&byte));
-                if !fits {
+                if !is_sendable_host_password(value.as_bytes()) {
                     return Err(format!(
                         "the host password must be at most {MAX_HOST_PASSWORD_LENGTH} plain \
                          characters (letters, digits, punctuation and spaces)"

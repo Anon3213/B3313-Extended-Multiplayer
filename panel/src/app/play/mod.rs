@@ -1057,7 +1057,7 @@ mod tests {
                 since: until,
             },
             PlayState::Ended {
-                headline: "Wrong password",
+                headline: "Password refused",
                 reason: String::new(),
                 left: false,
                 detail: None,
