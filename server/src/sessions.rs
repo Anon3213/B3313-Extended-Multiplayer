@@ -21,7 +21,7 @@
 
 use crate::config::Keeping;
 use crate::console::{Command, Order};
-use crate::event::{Event, Report};
+use crate::event::{Event, Report, Trouble};
 use crate::gate::Door;
 use crate::progress::{KeptSave, kept_file_name, read_kept, write_kept};
 use crate::stars::{StarRecord, read_record, record_file_name, write_record};
@@ -34,6 +34,10 @@ use std::time::{Duration, Instant};
 /// A kept save is written at most this often: progress comes a star at a time, and each write
 /// waits for the disk between two ticks.
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// A file that goes on failing to be written is said again at most this often, so a log is
+/// not filled with it every `SAVE_INTERVAL`.
+const FAILURE_REMINDER: Duration = Duration::from_mins(1);
 
 /// The game of the session for games this program does not know.
 const OTHER: u8 = 0;
@@ -48,6 +52,8 @@ struct Kept {
     written: u64,
     /// When the file was last written, or tried.
     at: Option<Instant>,
+    /// When a failure to write it was last said, while writing it fails.
+    failing: Option<Instant>,
 }
 
 /// Where a session's record of stars is kept, and how much of it is there.
@@ -58,6 +64,31 @@ struct KeptStars {
     written: u64,
     /// When the file was last written, or tried.
     at: Option<Instant>,
+    /// When a failure to write it was last said, while writing it fails.
+    failing: Option<Instant>,
+}
+
+/// What to say of a try at writing a kept file, if anything: a failure when it begins and
+/// once a minute while it lasts, and its end. `failing` is when it was last said, while it
+/// lasts. The file is kept whatever happened, to be tried again at the next save: a failure
+/// may pass, as when a virus scanner held the file, and a save the server owns must keep its
+/// number for the players who play it.
+fn judge_write(
+    failing: &mut Option<Instant>,
+    written: Result<(), String>,
+    now: Instant,
+) -> Option<Trouble> {
+    match written {
+        Ok(()) => failing.take().map(|_| Trouble::WrittenAgain),
+        Err(why) => {
+            let due =
+                failing.is_none_or(|said| now.saturating_duration_since(said) >= FAILURE_REMINDER);
+            due.then(|| {
+                *failing = Some(now);
+                Trouble::NotWritten(why)
+            })
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -188,20 +219,23 @@ impl Sessions {
                     path,
                     written: record.version(),
                     at: None,
+                    failing: None,
                 };
                 (record, Some(kept))
             }
             Err(why) => {
+                let trouble = Trouble::NotOpened(why);
                 self.reports
-                    .push(Report::of_game(game, Event::StarsNotKept(why)));
+                    .push(Report::of_game(game, Event::StarsNotKept(trouble)));
                 (StarRecord::default(), None)
             }
         }
     }
 
     fn not_kept(&mut self, game: u8, why: String) {
+        let trouble = Trouble::NotOpened(why);
         self.reports
-            .push(Report::of_game(game, Event::ProgressNotKept(why)));
+            .push(Report::of_game(game, Event::ProgressNotKept(trouble)));
     }
 
     /// The kept save of `game` at `path` as a session is to begin with it: what the file
@@ -252,6 +286,7 @@ impl Sessions {
                     number: save.number,
                     written: session.progress().1,
                     at: None,
+                    failing: None,
                 };
                 (session, Some(kept))
             }
@@ -291,7 +326,7 @@ impl Sessions {
     }
 
     /// Writes the record of stars of the session at `index`, if it is kept and has changed. A
-    /// record that cannot be written is said once and kept no longer.
+    /// record that cannot be written is tried again at the next save (`judge_write`).
     fn save_stars(&mut self, index: usize, now: Instant) {
         let Some(run) = self.running.get_mut(index) else {
             return;
@@ -306,19 +341,17 @@ impl Sessions {
             return;
         };
         kept.at = Some(now);
-        match write_record(&kept.path, run.game, record) {
-            Ok(()) => kept.written = version,
-            Err(error) => {
-                let why = format!("cannot write {}: {error}", kept.path.display());
-                self.reports
-                    .push(Report::of_game(run.game, Event::StarsNotKept(why)));
-                run.stars_kept = None;
-            }
+        let written = write_record(&kept.path, run.game, record)
+            .map(|()| kept.written = version)
+            .map_err(|error| format!("cannot write {}: {error}", kept.path.display()));
+        if let Some(trouble) = judge_write(&mut kept.failing, written, now) {
+            self.reports
+                .push(Report::of_game(run.game, Event::StarsNotKept(trouble)));
         }
     }
 
     /// Writes the save of the session at `index`, if it is kept and has grown. A save that
-    /// cannot be written is said once and kept no longer.
+    /// cannot be written is tried again at the next save (`judge_write`).
     fn save_progress(&mut self, index: usize, now: Instant) {
         let Some(run) = self.running.get_mut(index) else {
             return;
@@ -332,14 +365,12 @@ impl Sessions {
             number: kept.number,
             progress: *progress,
         };
-        match write_kept(&kept.path, run.game, &save) {
-            Ok(()) => kept.written = version,
-            Err(error) => {
-                let why = format!("cannot write {}: {error}", kept.path.display());
-                self.reports
-                    .push(Report::of_game(run.game, Event::ProgressNotKept(why)));
-                run.kept = None;
-            }
+        let written = write_kept(&kept.path, run.game, &save)
+            .map(|()| kept.written = version)
+            .map_err(|error| format!("cannot write {}: {error}", kept.path.display()));
+        if let Some(trouble) = judge_write(&mut kept.failing, written, now) {
+            self.reports
+                .push(Report::of_game(run.game, Event::ProgressNotKept(trouble)));
         }
     }
 
@@ -491,8 +522,9 @@ impl Sessions {
                 .map_err(|error| format!("cannot remove {}: {error}", path.display())),
         };
         if let Err(why) = emptied {
+            let trouble = Trouble::NotOpened(why);
             self.reports
-                .push(Report::of_game(game, Event::StarsNotKept(why)));
+                .push(Report::of_game(game, Event::StarsNotKept(trouble)));
         }
         true
     }
@@ -693,11 +725,11 @@ impl Door for Sessions {
 
 #[cfg(test)]
 mod tests {
-    use super::{SAVE_INTERVAL, Sessions};
+    use super::{FAILURE_REMINDER, SAVE_INTERVAL, Sessions};
     use crate::Config;
     use crate::config::Keeping;
     use crate::console::Command;
-    use crate::event::{Event, Report};
+    use crate::event::{Event, Report, Trouble};
     use crate::gate::Door as _;
     use crate::progress::{kept_file_name, read_kept};
     use crate::stars::{Pool, record_file_name};
@@ -860,6 +892,83 @@ mod tests {
         Ok(())
     }
 
+    /// A save and a record of stars that cannot be written for a while stay the session's:
+    /// tried again at each save, said when it begins, once a minute while it lasts and when it
+    /// ends, and the save the server owns is still the one asked of its players.
+    #[test]
+    fn a_kept_file_that_cannot_be_written_for_a_while_is_tried_again_and_still_asked_for()
+    -> Result<(), String> {
+        let folder = Folder::new("own-unwritten");
+        let start = Instant::now();
+        let mut sessions = Sessions::new(folder.owning());
+        let save = sessions
+            .terms(2)
+            .save
+            .ok_or("the save is not the server's")?;
+        join(&mut sessions, 1, 2, start);
+        take_a_star(&mut sessions, 1, start);
+        sessions.receive(client(1), Packet::Progress(Box::new(stars(4))), start);
+        // What is written goes beside each file first: a folder there makes the writing fail,
+        // as another program holding the file would.
+        let blocker = |path: PathBuf| {
+            let mut name = path.into_os_string();
+            name.push(".b3313-saving");
+            PathBuf::from(name)
+        };
+        let blockers = [
+            blocker(folder.save_of(2)),
+            blocker(folder.0.join(record_file_name(2))),
+        ];
+        for path in &blockers {
+            std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
+        }
+        sessions.take_reports();
+        let troubles = |sessions: &mut Sessions| -> Vec<Trouble> {
+            let events = events_of(sessions, Some(2)).into_iter();
+            let troubles = events.filter_map(|event| match event {
+                Event::ProgressNotKept(trouble) | Event::StarsNotKept(trouble) => Some(trouble),
+                _ => None,
+            });
+            troubles.collect()
+        };
+        let failed = |troubles: &[Trouble]| {
+            troubles.len() == 2
+                && troubles
+                    .iter()
+                    .all(|trouble| matches!(trouble, Trouble::NotWritten(_)))
+        };
+
+        sessions.tick(start);
+        let said = troubles(&mut sessions);
+        assert!(failed(&said), "said as it begins: {said:?}");
+        assert_eq!(
+            sessions.terms(2).save,
+            Some(save),
+            "still the server's save"
+        );
+        sessions.tick(start + SAVE_INTERVAL);
+        assert_eq!(troubles(&mut sessions), [], "not said at every try");
+        sessions.tick(start + FAILURE_REMINDER);
+        let said = troubles(&mut sessions);
+        assert!(failed(&said), "said again a minute on: {said:?}");
+
+        for path in &blockers {
+            std::fs::remove_dir(path).map_err(|error| error.to_string())?;
+        }
+        let later = start + FAILURE_REMINDER + SAVE_INTERVAL;
+        sessions.tick(later);
+        assert_eq!(
+            troubles(&mut sessions),
+            [Trouble::WrittenAgain, Trouble::WrittenAgain]
+        );
+        let kept = read_kept(&folder.save_of(2))?.ok_or("not kept")?;
+        assert_eq!((kept.number, kept.progress), (save, stars(4)));
+        assert!(folder.0.join(record_file_name(2)).exists());
+        sessions.tick(later + SAVE_INTERVAL);
+        assert_eq!(troubles(&mut sessions), [], "said once");
+        Ok(())
+    }
+
     #[test]
     fn a_server_asks_for_no_save_unless_it_owns_one_it_can_keep() {
         let folder = Folder::new("asks-none");
@@ -884,7 +993,7 @@ mod tests {
         assert_eq!(sessions.terms(2).save, None);
         let events = events_of(&mut sessions, Some(2));
         assert!(
-            matches!(events.as_slice(), [Event::ProgressNotKept(why)] if why.contains("not a save")),
+            matches!(events.as_slice(), [Event::ProgressNotKept(Trouble::NotOpened(why))] if why.contains("not a save")),
             "{events:?}"
         );
         // Nor does emptying it write over what may be something else.
@@ -1010,7 +1119,7 @@ mod tests {
         join(&mut sessions, 1, 2, now);
         let events = events_of(&mut sessions, Some(2));
         let said = events.iter().any(|event| {
-            matches!(event, Event::StarsNotKept(why) if why.contains("not a record of stars"))
+            matches!(event, Event::StarsNotKept(Trouble::NotOpened(why)) if why.contains("not a record of stars"))
         });
         assert!(said, "{events:?}");
         take_a_star(&mut sessions, 1, now);
@@ -1167,7 +1276,7 @@ mod tests {
         assert!(is_welcome(join(&mut sessions, 1, 2, now).as_ref()));
         let events = events_of(&mut sessions, Some(2));
         let said = events.iter().any(
-            |event| matches!(event, Event::ProgressNotKept(why) if why.contains("not a save")),
+            |event| matches!(event, Event::ProgressNotKept(Trouble::NotOpened(why)) if why.contains("not a save")),
         );
         assert!(said, "{events:?}");
 

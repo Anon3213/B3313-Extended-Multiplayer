@@ -83,6 +83,11 @@ other of new games, so each must be this version or newer.
   its players play. A program that refuses the ROM is reported in its own words.
 - The command line's bridge says "Started the game" when it starts one, no longer naming
   RetroArch, which it may not be.
+- **Fixed: a server's save that could not be written once stopped being kept.** It is now
+  tried again every few seconds, and the log says when it fails, once a minute while it
+  lasts, and when it is saved again. Before, a server that keeps the save its players play
+  stopped asking for it, so players coming back were refused. The stars kept beside it are
+  saved the same way.
 
 ## 0.5.2
 

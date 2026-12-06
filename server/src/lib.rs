@@ -40,7 +40,7 @@ pub mod where_am_i;
 
 pub use config::Config;
 pub use console::{Command, Order};
-pub use event::{Event, HitRejection, Listed, Report, Status, TickReport, span};
+pub use event::{Event, HitRejection, Listed, Report, Status, TickReport, Trouble, span};
 pub use kind::Kind;
 pub use serve::{StopOnDrop, Stopped, serve, serve_with_console};
 pub use session::{
