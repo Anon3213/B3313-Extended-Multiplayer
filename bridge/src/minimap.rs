@@ -417,12 +417,7 @@ impl Canvas {
 
     /// Fills the triangle as `triangle` does, telling `each` of every pixel filled. Floors,
     /// hundreds of them twenty times a second, keep no list of their pixels.
-    fn fill_triangle(
-        &mut self,
-        corners: [[f32; 2]; 3],
-        ink: u8,
-        mut each: impl FnMut([i32; 2]),
-    ) {
+    fn fill_triangle(&mut self, corners: [[f32; 2]; 3], ink: u8, mut each: impl FnMut([i32; 2])) {
         let [a, b, c] = corners;
         let edge = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
             (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
@@ -667,7 +662,11 @@ pub fn draw(terrain: &Terrain, view: &View, marks: &[Mark]) -> Picture {
     };
     for floor in &terrain.floors {
         if view.reaches(floor.low, floor.high, FLOORS_BELOW, FLOORS_ABOVE) && near(&floor.corners) {
-            canvas.fill_triangle(floor.corners.map(|corner| view.place(corner)), FLOOR, |_| {});
+            canvas.fill_triangle(
+                floor.corners.map(|corner| view.place(corner)),
+                FLOOR,
+                |_| {},
+            );
         }
     }
     for wall in &terrain.walls {

@@ -131,7 +131,11 @@ fn emulator(
 
 /// The key an option names, as `--chat-key` and `--map-key` take one: a letter or digit, or
 /// `off` for none; `saved`, the panel's, if `named` is none. Anything else is refused.
-fn key_option(named: Option<String>, option: &str, saved: Option<char>) -> Result<Option<char>, String> {
+fn key_option(
+    named: Option<String>,
+    option: &str,
+    saved: Option<char>,
+) -> Result<Option<char>, String> {
     let Some(named) = named else {
         return Ok(saved);
     };
@@ -596,7 +600,9 @@ mod tests {
         for wrong in ["F2", "/", "tab"] {
             let refused = key_option(named(wrong), "chat-key", Some('t'));
             assert!(
-                refused.as_ref().is_err_and(|why| why.contains("--chat-key")),
+                refused
+                    .as_ref()
+                    .is_err_and(|why| why.contains("--chat-key")),
                 "{wrong}: {refused:?}"
             );
         }

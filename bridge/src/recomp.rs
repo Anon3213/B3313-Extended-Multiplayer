@@ -169,11 +169,16 @@ fn data_folder() -> Option<PathBuf> {
 /// `APP_FOLDER_PATH` names, or else `~/.config/<its name>`.
 #[cfg(not(windows))]
 fn data_folder() -> Option<PathBuf> {
-    let named = |name| std::env::var_os(name).filter(|value: &std::ffi::OsString| !value.is_empty());
+    let named =
+        |name| std::env::var_os(name).filter(|value: &std::ffi::OsString| !value.is_empty());
     if let Some(folder) = named("APP_FOLDER_PATH") {
         return Some(PathBuf::from(folder));
     }
-    Some(PathBuf::from(named("HOME")?).join(".config").join(PROGRAM_ID))
+    Some(
+        PathBuf::from(named("HOME")?)
+            .join(".config")
+            .join(PROGRAM_ID),
+    )
 }
 
 /// Starts the program with no console window of its own, which a program built as a console
@@ -258,7 +263,10 @@ mod tests {
             unreachable!("this PC has a folder for programs' data");
         };
         assert_ne!(kept, folder.join("saves"));
-        assert!(kept.ends_with(Path::new(super::PROGRAM_ID).join("saves")), "{kept:?}");
+        assert!(
+            kept.ends_with(Path::new(super::PROGRAM_ID).join("saves")),
+            "{kept:?}"
+        );
         Ok(())
     }
 

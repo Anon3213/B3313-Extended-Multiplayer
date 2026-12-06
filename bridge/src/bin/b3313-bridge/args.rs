@@ -198,7 +198,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Flags), 
         .iter()
         .map(|word| word.to_string_lossy().into_owned())
         .collect();
-    let path = |at: usize| words.get(at).cloned().map(PathBuf::from).unwrap_or_default();
+    let path = |at: usize| words.get(at).cloned().map_or_default(PathBuf::from);
     let text_at = |at: usize| text(words.get(at).cloned().unwrap_or_default());
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
     let mode = match shown.as_slice() {
@@ -280,7 +280,7 @@ mod tests {
         );
         let attach = with(&[], &["1234", "here:1"]).map(|(mode, _)| mode);
         assert!(
-            matches!(&attach, Ok(Mode::Attach { rom, .. }) if *rom == PathBuf::from(&odd)),
+            matches!(&attach, Ok(Mode::Attach { rom, .. }) if rom.as_os_str() == odd),
             "{attach:?}"
         );
         // A name or a server is no path, and is said to be unreadable, where it would stop the
