@@ -9,11 +9,11 @@ use crate::Session;
 use crate::config::Config;
 use crate::limits::{Limits, holder_of};
 use b3313_protocol::secure::{
-    Binding, Channel, Key, Responder, Salt, SecureError, ServerKey, derive_key,
+    Binding, Channel, Key, MacKey, Responder, Salt, SecureError, ServerKey, derive_key,
+    random_bytes,
 };
 use b3313_protocol::{Claim, DecodeError, Packet, RejectReason, Standing, Terms, is_unsealed_kind};
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -83,8 +83,9 @@ struct Failures {
 #[derive(Debug)]
 pub struct Gate {
     limits: Limits,
-    /// A random key, new for every server run, that cookies are made with.
-    cookie_key: RandomState,
+    /// A key from the system's random numbers, new for every server run, that cookies are
+    /// made with: a keyed cryptographic hash, so that no number of cookies seen tells another.
+    cookie_key: MacKey,
     cookie_start: Instant,
     salt: Salt,
     key: Key,
@@ -98,26 +99,16 @@ pub struct Gate {
     bans: HashSet<IpAddr>,
 }
 
-/// A salt that differs on every server run. It need not be secret, only fresh, so the hashes of
-/// two randomly keyed hashers are enough.
-fn fresh_salt() -> Salt {
-    let mut salt = [0; 16];
-    for (chunk, seed) in salt.chunks_mut(8).zip(0_u8..) {
-        let hash = RandomState::new().hash_one(seed);
-        chunk.copy_from_slice(&hash.to_be_bytes());
-    }
-    salt
-}
-
 impl Gate {
     /// Sets up the gate, deriving the handshake key from the config's password. A config with
     /// no server key gets one that lasts as long as the gate.
     ///
     /// # Errors
     /// Fails only if Argon2 rejects its own parameters, or the system gives no random numbers
-    /// for a key.
+    /// for a key or the salt.
     pub fn new(config: &Config, now: Instant) -> Result<Self, SecureError> {
-        let salt = fresh_salt();
+        // Fresh on every run, so a handshake key derived for one is good for no other.
+        let salt: Salt = random_bytes()?;
         let identity = match &config.key {
             Some(key) => key.clone(),
             None => ServerKey::generate()?,
@@ -125,7 +116,7 @@ impl Gate {
         Ok(Self {
             identity,
             limits: Limits::new(config.packets_per_second, config.joins_per_second, now),
-            cookie_key: RandomState::new(),
+            cookie_key: MacKey::generate()?,
             cookie_start: now,
             salt,
             key: derive_key(&config.password, &salt)?,
@@ -361,11 +352,24 @@ impl Gate {
 
     /// The cookie for `address` in cookie period `period`: a keyed hash, so only this server can
     /// make one, and it needs nothing stored per address. Never 0, which means "no cookie".
-    fn cookie(&self, address: SocketAddr, period: u64) -> u64 {
-        let mut hasher = self.cookie_key.build_hasher();
-        address.hash(&mut hasher);
-        period.hash(&mut hasher);
-        hasher.finish() | 1
+    fn cookie(&mut self, address: SocketAddr, period: u64) -> u64 {
+        // The address as the socket gave it, its family told apart, then the period.
+        let (family, ip) = match address.ip() {
+            IpAddr::V4(ip) => (4, ip.to_ipv6_mapped().octets()),
+            IpAddr::V6(ip) => (6, ip.octets()),
+        };
+        let mut data = [0; 1 + 16 + 2 + 8];
+        let fields = [
+            &[family][..],
+            &ip,
+            &address.port().to_be_bytes(),
+            &period.to_be_bytes(),
+        ];
+        let bytes = fields.into_iter().flatten();
+        for (slot, byte) in data.iter_mut().zip(bytes) {
+            *slot = *byte;
+        }
+        self.cookie_key.mac(&data) | 1
     }
 
     fn cookie_period(&self, now: Instant) -> u64 {
@@ -373,7 +377,7 @@ impl Gate {
     }
 
     /// Whether `cookie` is the one `address` was given in this cookie period or the one before.
-    fn is_valid_cookie(&self, address: SocketAddr, cookie: u64, now: Instant) -> bool {
+    fn is_valid_cookie(&mut self, address: SocketAddr, cookie: u64, now: Instant) -> bool {
         let period = self.cookie_period(now);
         let before = period.checked_sub(1);
         cookie != 0

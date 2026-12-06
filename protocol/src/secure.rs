@@ -66,6 +66,66 @@ pub fn derive_key(password: &str, salt: &Salt) -> Result<Key, SecureError> {
     Ok(key)
 }
 
+/// `N` bytes of the system's random numbers, the source keys are made from: for what must be
+/// fresh and not guessed, such as a server's salt, which a hasher's seed is not made to be.
+///
+/// # Errors
+/// Fails if the system gives no random numbers.
+pub fn random_bytes<const N: usize>() -> Result<[u8; N], SecureError> {
+    use snow::resolvers::{CryptoResolver as _, DefaultResolver};
+    let mut random = DefaultResolver
+        .resolve_rng()
+        .ok_or_else(|| SecureError("the system gives no random numbers".to_owned()))?;
+    let mut bytes = [0; N];
+    random.try_fill_bytes(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// A secret key for `MacKey::mac`: a keyed hash that only its holder can make or check, as
+/// the server's cookies are.
+///
+/// Never shown: its `Debug` says nothing of it.
+pub struct MacKey {
+    key: [u8; 32],
+    /// BLAKE2s, the hash the handshake already uses.
+    hash: Box<dyn snow::types::Hash>,
+}
+
+impl fmt::Debug for MacKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MacKey(..)")
+    }
+}
+
+impl MacKey {
+    /// A new key, from the system's random numbers.
+    ///
+    /// # Errors
+    /// Fails if the system gives no random numbers, or `snow` has no BLAKE2s.
+    pub fn generate() -> Result<Self, SecureError> {
+        use snow::params::HashChoice;
+        use snow::resolvers::{CryptoResolver as _, DefaultResolver};
+        let hash = DefaultResolver
+            .resolve_hash(&HashChoice::Blake2s)
+            .ok_or_else(|| SecureError("no BLAKE2s to make a keyed hash with".to_owned()))?;
+        Ok(Self {
+            key: random_bytes()?,
+            hash,
+        })
+    }
+
+    /// The first eight bytes of the HMAC-BLAKE2s of `data` under this key.
+    pub fn mac(&mut self, data: &[u8]) -> u64 {
+        let mut out = [0; 32];
+        self.hash.hmac(&self.key, data, &mut out);
+        let mut first = [0; 8];
+        for (byte, from) in first.iter_mut().zip(out) {
+            *byte = from;
+        }
+        u64::from_be_bytes(first)
+    }
+}
+
 /// What a client's first handshake message is made for, and good for nothing else: the cookie
 /// the server gave the client's address, and the game the client says it plays, both sent in
 /// the clear beside the message in its `Hello`.
@@ -569,8 +629,8 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::{
-        Binding, Channel, Initiator, KEY_TEXT_LENGTH, Key, PublicKey, Responder, SecureError,
-        ServerKey, Token, derive_key, join_code, split_join_code,
+        Binding, Channel, Initiator, KEY_TEXT_LENGTH, Key, MacKey, PublicKey, Responder,
+        SecureError, ServerKey, Token, derive_key, join_code, random_bytes, split_join_code,
     };
 
     const SALT: [u8; 16] = [7; 16];
@@ -717,6 +777,27 @@ mod tests {
         }
         // Nothing of it in a log line, nor in a packet's, which shows its fields.
         assert_eq!(format!("{token:?}"), "Token(..)");
+        Ok(())
+    }
+
+    /// A keyed hash is the same for the same key and data, and another for other data or
+    /// another key; the key is never shown.
+    #[test]
+    fn a_keyed_hash_depends_on_its_key_and_its_data() -> Result<(), SecureError> {
+        let (mut key, mut other) = (MacKey::generate()?, MacKey::generate()?);
+        let data = b"203.0.113.9 50000 7";
+        assert_eq!(key.mac(data), key.mac(data));
+        assert_ne!(key.mac(data), key.mac(b"203.0.113.9 50000 8"));
+        assert_ne!(key.mac(data), other.mac(data));
+        assert_eq!(format!("{key:?}"), "MacKey(..)");
+        let salts: Result<Vec<[u8; 16]>, _> = (0..8).map(|_| random_bytes()).collect();
+        let salts = salts?;
+        assert!(
+            salts
+                .iter()
+                .enumerate()
+                .all(|(at, salt)| { salts.iter().skip(at + 1).all(|later| later != salt) })
+        );
         Ok(())
     }
 
