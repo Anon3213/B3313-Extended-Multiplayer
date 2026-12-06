@@ -515,7 +515,7 @@ your PC, open **Show what changes** under **Game** on the **Play** page.
 | Run-ahead, preemptive frames and rewind are off, and no saved state loads at startup | Each of these would put your game at a different moment from everyone else's |
 | Hotkeys for loading states, rewinding, frame stepping, fast forward, slow motion, run-ahead and preemptive frames do nothing | A game that jumps in time or changes speed falls out of step with the others |
 | The key that closes the emulator must be pressed twice | In Parallel Launcher's settings, that key is Escape, which also closes the chat line you're typing |
-| Your hotkeys on keys you type with do nothing | Otherwise typing a chat message would trigger them (for example, P pauses and ~ resets). This applies only while typing in the game is on in **Preferences** |
+| Your hotkeys on keys you type with do nothing, and those on Escape but the one that closes the emulator | Otherwise typing a chat message would trigger them (for example, P pauses and ~ resets), and Escape, which closes the line, would open the menu or pause if those were on it. This applies only while typing in the game is on in **Preferences** |
 | RetroArch takes no commands over the network | It would accept them from any PC on your network |
 | RetroArch doesn't save its settings when it closes | So none of these changes reaches your own settings |
 | On a server that keeps the save its players play, the game is started with a save of that server's, kept in a folder of the panel's and begun empty, and the game is closed when you leave the session | Your own save is then never opened: nothing the server's players got is added to it, and nothing is taken from it. See [Your save file](#your-save-file) |

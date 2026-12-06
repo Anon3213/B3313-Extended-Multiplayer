@@ -90,6 +90,9 @@ other of new games, so each must be this version or newer.
   `B3313_HOST_PASSWORD` and `B3313_SERVER_KEY` set but empty no longer override the panel's
   saved ones, a path that is not Unicode no longer stops the program, and a bot game that did
   not start is said once, not again at each change to the list of players.
+- **Your emulator hotkeys on Escape do nothing while you can type the chat in the game**, as
+  those on typing keys already did, but for the one that closes the emulator, which takes two
+  presses: Escape closes a line of chat, and a menu or pause on it acted on the same press.
 
 ## 0.5.2
 

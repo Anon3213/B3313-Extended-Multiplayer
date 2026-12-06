@@ -272,6 +272,11 @@ fn is_typing_key(key: &str) -> bool {
     is_letter || is_digit || TYPING_KEYS.contains(&key)
 }
 
+/// The hotkey left on Escape, which a line of chat is also closed with: the emulator's exit,
+/// which `quit_press_twice` keeps from acting on one press. Any other hotkey on Escape, as the
+/// menu or pause, would act on the press that closes the line.
+const EXIT_HOTKEY: &str = "input_exit_emulator";
+
 /// Every hotkey `settings` has on a key that a line of chat is typed with, as the setting's
 /// name and the key. The player types the chat in the game's own window, and the emulator
 /// sees those keys too: with its usual settings a "p" would pause it and a "~" reset the game.
@@ -293,7 +298,8 @@ fn typing_hotkeys(settings: &str) -> Vec<(&str, &str)> {
                 && !["_btn", "_axis", "_mbtn", "_driver"]
                     .iter()
                     .any(|kind| name.ends_with(kind));
-            (is_hotkey && is_typing_key(key)).then_some((name, key))
+            let is_typed = is_typing_key(key) || key == "escape" && name != EXIT_HOTKEY;
+            (is_hotkey && is_typed).then_some((name, key))
         })
         .collect()
 }
@@ -1084,6 +1090,7 @@ mod tests {
                       input_state_slot_increase = \"num7\"\n\
                       input_menu_toggle = \"f1\"\n\
                       input_exit_emulator = \"escape\"\n\
+                      input_close_content = \"escape\"\n\
                       input_toggle_fullscreen = \"f11\"\n\
                       input_screenshot = \"nul\"\n\
                       input_player1_a = \"x\"\n\
@@ -1102,7 +1109,8 @@ mod tests {
             "input_pause_toggle = \"nul\"\n\
              input_reset = \"nul\"\n\
              input_volume_up = \"nul\"\n\
-             input_state_slot_increase = \"nul\""
+             input_state_slot_increase = \"nul\"\n\
+             input_close_content = \"nul\""
         );
     }
 
