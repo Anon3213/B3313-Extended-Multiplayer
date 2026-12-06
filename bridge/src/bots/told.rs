@@ -489,7 +489,12 @@ pub fn picture(rgb: &[u8], scale: u8, bits: u8, format: Format, blanked: &Blanke
     let (width, height) = (side(FRAME_WIDTH), side(FRAME_HEIGHT));
     let coarser = (bits < PICTURE_BITS_MOST).then(|| picture::coarser(rgb, bits));
     let rgb = coarser.as_deref().unwrap_or(rgb);
-    let larger = picture::enlarged(FRAME_WIDTH, rgb, usize::from(scale));
+    // At the game's own size, the picture as it is: no copy of it.
+    let larger = if scale == 1 {
+        std::borrow::Cow::Borrowed(rgb)
+    } else {
+        std::borrow::Cow::Owned(picture::enlarged(FRAME_WIDTH, rgb, usize::from(scale)))
+    };
     Value::object([
         ("type", "picture".into()),
         ("format", format.name().into()),

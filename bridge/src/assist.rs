@@ -19,6 +19,9 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 const NOT_IN_A_LEVEL: &str = "Mario is not in a level now.";
+/// What a bot asking to heal Mario is told while the game played counts deaths.
+const NO_HEALING_IN_GAME: &str =
+    "The game being played counts deaths: a bot may not heal Mario until it ends.";
 
 /// How often the game is looked at for a bot that asks nothing, and Mario is sent nowhere: for
 /// the news of who moved where, and the state it watches, which it is sent no oftener.
@@ -47,8 +50,9 @@ fn take_picture<M: ProcessMemory>(
     let Some(pixels) = game::frame(mailbox.ram())? else {
         bots.refuse(
             ticket,
-            "The game's memory holds no picture now. If it never does, this emulator draws \
-             only on the graphics card: BOTS.md says which settings keep one.",
+            "The game's memory holds no picture now: the screen may be black, as it is \
+             between two areas, so ask again in a moment. If it never holds one, this \
+             emulator draws only on the graphics card: BOTS.md says which settings keep one.",
         );
         return Ok(());
     };
@@ -277,8 +281,14 @@ impl Assist {
             // For no bot: one that says hello later is not to be told what was said before.
             people.take_heard();
         }
-        // The chat heard meanwhile waits in `people` for the next look.
+        // The chat heard meanwhile waits in `people` for the next look. What the bot was told
+        // all the same, as a request refused before its hello, goes now.
         if is_idle && !is_look_due {
+            if self.bots.as_mut().is_some_and(Bots::flush) {
+                // Let go for not reading: seen to at the next turn, as one that went while
+                // the game was not ready.
+                self.held.bot_left = true;
+            }
             return Ok(());
         }
         if !mailbox.is_ready()? {
@@ -421,9 +431,15 @@ impl Assist {
         rules: Rules,
     ) -> io::Result<()> {
         let warps_allowed = rules.allows(Rule::Warps);
+        let for_game = people.game().holds_warps_off();
         let passes = self.travel.origin().is_some_and(Origin::passes_warps_off);
         if !warps_allowed && self.travel.may_warp() && !passes {
-            let reports = self.travel.halt(travel::STOPPED_FOR_WARPS, moves)?;
+            let why = if for_game {
+                travel::STOPPED_FOR_GAME
+            } else {
+                travel::STOPPED_FOR_WARPS
+            };
+            let reports = self.travel.halt(why, moves)?;
             self.report(people, &reports);
         }
         for order in orders {
@@ -445,7 +461,7 @@ impl Assist {
                     self.report(people, &reports);
                     result.unwrap_or_else(|why| why)
                 }
-                Ok(order) if order.warps() && !warps_allowed => travel::WARPS_TURNED_OFF.to_owned(),
+                Ok(order) if order.warps() && !warps_allowed => warps_off(people).to_owned(),
                 Ok(order) => {
                     let (result, reports) = self.travel.order(order, Origin::Chat, seen, moves)?;
                     self.report(people, &reports);
@@ -627,6 +643,12 @@ impl Assist {
                 bots.reply(ticket, objects);
             }
             Request::Picture(_) if self.no_picture => bots.refuse(ticket, NO_PICTURE_KEPT),
+            // Made on the session's thread, and each one large: none for a bot that has not
+            // read what it was sent.
+            Request::Picture(_) if bots.is_backed_up() => bots.refuse(
+                ticket,
+                "Much of what you were sent is still unread: read it, then ask for a picture.",
+            ),
             // With no name to keep back, the picture the game has now; with names a game
             // that says where it draws them, that picture with them blanked; else one it has
             // yet to draw, with numbers for names.
@@ -652,12 +674,14 @@ impl Assist {
                     numbered_at: None,
                 });
             }
-            Request::Say(words) if is_for_a_role(&words) => bots.refuse(
-                ticket,
-                "A bot may not give a command that takes the host's or a moderator's role: \
-                 the player whose game this is gives those themselves.",
-            ),
+            // Judged as the line the server will read: cleaning drops what is not printable
+            // ASCII and the spaces at its ends, which could otherwise hide a command's slash.
             Request::Say(words) => match Message::new(&words) {
+                Some(line) if is_for_a_role(&line) => bots.refuse(
+                    ticket,
+                    "A bot may not give a command that takes the host's or a moderator's role: \
+                     the player whose game this is gives those themselves.",
+                ),
                 Some(line) => {
                     connection.queue_say(line);
                     bots.reply(ticket, ok());
@@ -698,10 +722,10 @@ impl Assist {
                 bots.refuse(ticket, why);
             }
             Request::Travel(order) if order.warps() && !warps_allowed => {
-                bots.refuse(ticket, travel::WARPS_TURNED_OFF);
+                bots.refuse(ticket, warps_off(people));
             }
             Request::Teleport(_) if !warps_allowed => {
-                bots.refuse(ticket, travel::WARPS_TURNED_OFF);
+                bots.refuse(ticket, warps_off(people));
             }
             Request::Pad(pad) => {
                 let (travel, pressing) = (&mut self.travel, &mut self.pressing);
@@ -747,6 +771,10 @@ impl Assist {
                 }
                 Err(why) => bots.refuse(ticket, &why),
             },
+            // The game played counts deaths, and a bot is not to keep its player from one.
+            Request::Heal(_) if people.game().counts_deaths() => {
+                bots.refuse(ticket, NO_HEALING_IN_GAME);
+            }
             Request::Heal(_) if !seen.in_level => bots.refuse(ticket, NOT_IN_A_LEVEL),
             Request::Heal(lives) => {
                 game::heal(mailbox.ram(), lives)?;
@@ -858,6 +886,16 @@ fn not_shown(level: i16) -> String {
     format!("You were not taken to the place: it is in level {level}.")
 }
 
+/// Why a warp is refused while warps are off: for the game being played, if one is, as every
+/// game holds them off until it ends, else by the session's rules.
+fn warps_off(people: &People) -> &'static str {
+    if people.game().holds_warps_off() {
+        travel::WARPS_OFF_FOR_GAME
+    } else {
+        travel::WARPS_TURNED_OFF
+    }
+}
+
 /// Lets go of the controller the bot held, if `bot_holds` says it does.
 fn release<M: ProcessMemory>(bot_holds: &mut bool, mailbox: &Mailbox<M>) -> io::Result<()> {
     if std::mem::take(bot_holds) {
@@ -870,8 +908,9 @@ fn release<M: ProcessMemory>(bot_holds: &mut bool, mailbox: &Mailbox<M>) -> io::
 /// server reads it: to remove or ban a player, to give or take a role, or to end the session.
 /// A bot plays whoever's game it is given, the host's too, and what it says may be what a
 /// stranger asked of it; so it is never the one to give these, whatever its player's role.
-fn is_for_a_role(line: &str) -> bool {
-    let line = line.trim();
+/// A `Message`, as only the line cleaned is what the server reads.
+fn is_for_a_role(line: &Message) -> bool {
+    let line = line.as_str();
     line.starts_with('/')
         && b3313_server::commands::read(line)
             .is_ok_and(|(_, rule)| !rule.may.allows(b3313_protocol::Role::Player))
@@ -1651,6 +1690,8 @@ mod tests {
     /// it: the commands that take a role are never a bot's to give.
     #[test]
     fn a_bot_is_refused_the_commands_of_a_host_or_a_moderator() -> io::Result<()> {
+        let is_for_a_role =
+            |line: &str| Message::new(line).is_some_and(|line| super::is_for_a_role(&line));
         for line in [
             "/kick 1",
             "/ban Luigi",
@@ -1659,7 +1700,7 @@ mod tests {
             "/end",
             "/unmod 2",
         ] {
-            assert!(super::is_for_a_role(line), "{line}");
+            assert!(is_for_a_role(line), "{line}");
         }
         // What any player may say or ask, and what is no command at all, is the bot's too.
         for line in [
@@ -1670,24 +1711,118 @@ mod tests {
             "the end",
             "/nonsense",
         ] {
-            assert!(!super::is_for_a_role(line), "{line}");
+            assert!(!is_for_a_role(line), "{line}");
         }
         in_a_session(|rig| {
             let mut bot = TcpStream::connect(rig.port()?)?;
             bot.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut heard = BufReader::new(bot.try_clone()?);
             writeln!(bot, r#"{{"type":"hello"}}"#)?;
-            writeln!(bot, r#"{{"type":"say","text":"/end","id":1}}"#)?;
-            writeln!(bot, r#"{{"type":"say","text":"/list","id":2}}"#)?;
+            // What the chat cannot carry is dropped from a line before the server reads it, so
+            // a command hidden behind it is still a command.
+            let hidden = [
+                "\"/end\"",
+                "\"\u{e9}/end\"",
+                "\"\u{200B}/kick Luigi\"",
+                "\"   /ban 1\"",
+                "\"\\t\\t/end\"",
+            ];
+            for (id, text) in (1_u8..).zip(hidden) {
+                writeln!(bot, r#"{{"type":"say","text":{text},"id":{id}}}"#)?;
+            }
+            writeln!(bot, r#"{{"type":"say","text":"/list","id":9}}"#)?;
             let answered = |rig: &Rig<'_>| Ok(rig.notices.contains(&BotNotice::Connected));
             assert!(rig.turn_until(answered)?);
             rig.turn()?;
-            let refused = next_of(&mut heard, "error")?;
-            assert_eq!(refused.get("re"), Some(&Value::Number(1.0)));
+            for id in (1_u8..).take(hidden.len()) {
+                let refused = next_of(&mut heard, "error")?;
+                let re = Some(&Value::Number(f64::from(id)));
+                assert_eq!(refused.get("re"), re, "{id}");
+            }
             let taken = next_of(&mut heard, "ok")?;
-            assert_eq!(taken.get("re"), Some(&Value::Number(2.0)));
+            assert_eq!(taken.get("re"), Some(&Value::Number(9.0)));
             Ok(())
         })
+    }
+
+    /// A request before the hello is refused at once, though nothing else is under way: a bot
+    /// is not left waiting for an answer until it gives up.
+    #[test]
+    fn a_request_before_hello_is_refused_at_once() -> io::Result<()> {
+        in_a_session(|rig| {
+            let mut bot = TcpStream::connect(rig.port()?)?;
+            bot.set_read_timeout(Some(Duration::from_millis(20)))?;
+            let mut heard = BufReader::new(bot.try_clone()?);
+            writeln!(bot, r#"{{"type":"look","id":1}}"#)?;
+            let mut line = String::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while line.is_empty() && Instant::now() < deadline {
+                rig.turn()?;
+                // Timed out while nothing came yet.
+                let _ = heard.read_line(&mut line);
+            }
+            let refused = json::parse(line.trim()).map_err(io::Error::other)?;
+            assert_eq!(refused.get("type").and_then(Value::as_str), Some("error"));
+            assert_eq!(refused.get("re"), Some(&Value::Number(1.0)));
+            Ok(())
+        })
+    }
+
+    /// While a game that counts deaths is played, a bot may not heal its player, who would
+    /// then never die; and while any game holds warps off, a warp is refused for the game.
+    #[test]
+    fn a_game_refuses_a_bots_healing_and_says_it_holds_warps_off() -> io::Result<()> {
+        let hunt = |me| Hunt {
+            phase: HuntPhase::Hunting,
+            seconds_left: 600,
+            runners: [me].into_iter().collect(),
+            hunters: [id(2)].into_iter().collect(),
+        };
+        in_a_session(|rig| {
+            let me = rig.connection.player();
+            let mut received = Received {
+                mode: Some(Some(Mode::Hunt(hunt(me)))),
+                rules: Some(Rules::ALLOWED.with(Rule::Warps, false)),
+                ..Received::default()
+            };
+            rig.people.receive(me, &mut received, &mut |_| {});
+            let mut bot = TcpStream::connect(rig.port()?)?;
+            bot.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut heard = BufReader::new(bot.try_clone()?);
+            writeln!(bot, r#"{{"type":"hello"}}"#)?;
+            writeln!(bot, r#"{{"type":"heal","id":1}}"#)?;
+            writeln!(bot, r#"{{"type":"warp","level":9,"id":2}}"#)?;
+            let connected = BotNotice::Connected;
+            assert!(rig.turn_until(|rig| Ok(rig.notices.contains(&connected)))?);
+            rig.turn()?;
+            let why = |told: &Value| told.get("error").and_then(Value::as_str).map(str::to_owned);
+            let healing = next_of(&mut heard, "error")?;
+            assert_eq!(healing.get("re"), Some(&Value::Number(1.0)));
+            assert_eq!(why(&healing).as_deref(), Some(super::NO_HEALING_IN_GAME));
+            let warping = next_of(&mut heard, "error")?;
+            assert_eq!(warping.get("re"), Some(&Value::Number(2.0)));
+            assert_eq!(
+                why(&warping).as_deref(),
+                Some(super::travel::WARPS_OFF_FOR_GAME)
+            );
+            Ok(())
+        })?;
+        // The player's own /warp is told the same.
+        let mut people = told_with_warps_off(id(0), Mode::Hunt(hunt(id(0))));
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut moves = GameMoves { mailbox: &mailbox };
+        let warp = vec![Ok(Order::Warp {
+            level: 9,
+            area: None,
+        })];
+        let no_warps = Rules::ALLOWED.with(Rule::Warps, false);
+        let seen = seen_with(&[], false);
+        let mut assist = Assist::default();
+        assist.obey_orders(warp, (&seen, &mut moves), (&mut people, id(0)), no_warps)?;
+        assert!(people.said_here(super::travel::WARPS_OFF_FOR_GAME));
+        Ok(())
     }
 
     #[test]

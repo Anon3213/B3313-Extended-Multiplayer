@@ -174,6 +174,30 @@ impl<'a, M: ProcessMemory> N64Ram<'a, M> {
         swap_words_in_place(&mut swapped);
         self.memory.write(host, &swapped)
     }
+
+    /// Writes big-endian `data` to game address `address`, all of it within one word, and
+    /// nothing else of that word: where the game may change the rest of it meanwhile, as a
+    /// whole word read, changed and written back would undo.
+    ///
+    /// # Errors
+    /// Fails if `data` is empty or reaches past the word's end, the word is outside RAM, or it
+    /// cannot be written.
+    pub fn write_in_word(&self, address: u32, data: &[u8]) -> io::Result<()> {
+        let within = usize::try_from(address % 4).unwrap_or(WORD_SIZE);
+        if data.is_empty() || within + data.len() > WORD_SIZE {
+            return Err(invalid_input(format!(
+                "{address:#x} + {:#x} is not within one word",
+                data.len()
+            )));
+        }
+        let host = self.host_address(address - address % 4, WORD_SIZE)?;
+        // Byte n of a big-endian word is at n ^ 3: the span is the same bytes backwards, as
+        // far from the word's end as it is from its start in the game's order.
+        let mut swapped = data.to_vec();
+        swapped.reverse();
+        self.memory
+            .write(host + (WORD_SIZE - within - data.len()), &swapped)
+    }
 }
 
 /// Returns every RAM base whose code matches `rom`, searching `regions`.
@@ -549,6 +573,29 @@ mod tests {
 
         assert_eq!(process.bytes.borrow().get(4..8), Some(&[4, 3, 2, 1][..]));
         assert_eq!(ram.read_u32(0x8000_0004).ok(), Some(0x0102_0304));
+    }
+
+    #[test]
+    fn a_write_within_a_word_changes_only_the_bytes_it_names() -> io::Result<()> {
+        let process = FakeProcess::new(0x1000, 16);
+        let ram = N64Ram::new(&process, 0x1000);
+        ram.write(0x8000_0004, &[1, 2, 3, 4])?;
+
+        ram.write_in_word(0x8000_0005, &[0xAA])?;
+        assert_eq!(ram.read_u32(0x8000_0004)?, 0x01AA_0304);
+        ram.write_in_word(0x8000_0006, &[0xBB, 0xCC])?;
+        assert_eq!(ram.read_u32(0x8000_0004)?, 0x01AA_BBCC);
+        ram.write_in_word(0x8000_0004, &[0xDD, 0xEE])?;
+        assert_eq!(ram.read_u32(0x8000_0004)?, 0xDDEE_BBCC);
+        assert_eq!(
+            process.bytes.borrow().get(4..8),
+            Some(&[0xCC, 0xBB, 0xEE, 0xDD][..])
+        );
+        // Nothing reaching into the next word, and nothing at all, is a write within one.
+        assert!(ram.write_in_word(0x8000_0007, &[0, 0]).is_err());
+        assert!(ram.write_in_word(0x8000_0004, &[]).is_err());
+        assert_eq!(ram.read_u32(0x8000_0008)?, 0);
+        Ok(())
     }
 
     #[test]

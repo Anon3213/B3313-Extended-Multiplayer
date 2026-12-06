@@ -556,14 +556,25 @@ impl Thing {
     }
 }
 
-/// `value` as an address into RAM that a word may be read at, or None.
-const fn ram_pointer(value: u32) -> Option<u32> {
-    if value >= 0x8000_0000 && value < 0x8000_0000 + crate::ram::RAM_SIZE && value.is_multiple_of(4)
-    {
+/// `value` as the address of `length` bytes of RAM, which begin at a word, or None. A pointer
+/// the game left is read from only through this: one that is garbage, as between two areas,
+/// is nothing there, where a read past RAM's end would be an error and end the session's turn.
+const fn ram_range(value: u32, length: u32) -> Option<u32> {
+    if value.is_multiple_of(4) && crate::ram::ram_offset(value, length).is_some() {
         Some(value)
     } else {
         None
     }
+}
+
+/// `value` as an address into RAM that a word may be read at, or None.
+const fn ram_pointer(value: u32) -> Option<u32> {
+    ram_range(value, 4)
+}
+
+/// The bytes a record reaching `last`, a word's offset, has: as far as that word's end.
+const fn through(last: u32) -> u32 {
+    last + 4
 }
 
 fn float(bytes: &[u8], at: usize) -> f32 {
@@ -624,7 +635,7 @@ pub fn mario<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Mario> {
             float(&state, at + 8),
         ]
     };
-    let camera_yaw = match ram_pointer(word(&state, MARIO_AREA)) {
+    let camera_yaw = match ram_range(word(&state, MARIO_AREA), through(AREA_CAMERA)) {
         Some(area) => camera_yaw(ram, area)?,
         None => None,
     };
@@ -672,14 +683,17 @@ pub fn lives_and_health<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<(i8
 /// # Errors
 /// Fails if the game's memory cannot be read or written.
 pub fn heal<M: ProcessMemory>(ram: &N64Ram<'_, M>, lives: Option<i8>) -> io::Result<()> {
-    let [keys, had, ..] = ram.read_u32(MARIO_KEYS_WORD)?.to_be_bytes();
-    let [lives] = lives.map_or([had], i8::to_be_bytes);
-    let [high, low] = FULL_HEALTH.to_be_bytes();
-    ram.write(MARIO_KEYS_WORD, &[keys, lives, high, low])
+    // The word's first byte is the keys Mario holds, which the game may change meanwhile:
+    // only the lives and the health are written.
+    if let Some(lives) = lives {
+        ram.write_in_word(MARIO_KEYS_WORD + 1, &lives.to_be_bytes())?;
+    }
+    ram.write_in_word(MARIO_KEYS_WORD + 2, &FULL_HEALTH.to_be_bytes())
 }
 
 fn camera_yaw<M: ProcessMemory>(ram: &N64Ram<'_, M>, area: u32) -> io::Result<Option<i16>> {
-    let Some(camera) = ram_pointer(ram.read_u32(area + AREA_CAMERA)?) else {
+    let camera = ram.read_u32(area + AREA_CAMERA)?;
+    let Some(camera) = ram_range(camera, through(CAMERA_YAW_WORD)) else {
         return Ok(None);
     };
     let [.., high, low] = ram.read_u32(camera + CAMERA_YAW_WORD)?.to_be_bytes();
@@ -729,20 +743,14 @@ fn surface_records<M: ProcessMemory>(
     ram: &N64Ram<'_, M>,
 ) -> io::Result<Option<(SurfaceOrder, Vec<u8>)>> {
     let count = ram.read_u32(STATIC_SURFACES)?;
-    let Some(pool) = ram_pointer(ram.read_u32(SURFACE_POOL_POINTER)?) else {
+    let pool = ram.read_u32(SURFACE_POOL_POINTER)?;
+    let bytes = (count <= STATIC_SURFACES_MOST)
+        .then(|| u32::try_from(SURFACE_SIZE).ok()?.checked_mul(count))
+        .flatten();
+    let Some((pool, bytes)) = bytes.and_then(|bytes| Some((ram_range(pool, bytes)?, bytes))) else {
         return Ok(None);
     };
-    let bytes = usize::try_from(count)
-        .ok()
-        .filter(|_| count <= STATIC_SURFACES_MOST)
-        .and_then(|count| count.checked_mul(SURFACE_SIZE));
-    let ram_end = u64::from(0x8000_0000_u32) + u64::from(crate::ram::RAM_SIZE);
-    let Some(bytes) = bytes
-        .filter(|&bytes| u64::from(pool) + u64::try_from(bytes).unwrap_or(u64::MAX) <= ram_end)
-    else {
-        return Ok(None);
-    };
-    let mut pool_bytes = vec![0; bytes];
+    let mut pool_bytes = vec![0; usize::try_from(bytes).unwrap_or_default()];
     ram.read(pool, &mut pool_bytes)?;
     let order = SurfaceOrder::of(pool_bytes.as_chunks::<SURFACE_SIZE>().0);
     Ok(order.map(|order| (order, pool_bytes)))
@@ -816,7 +824,8 @@ pub fn star_grab<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<StarGrab> 
 /// # Errors
 /// Fails if the game's memory cannot be read.
 pub fn areas<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Vec<Area>> {
-    let Some(table) = ram_pointer(ram.read_u32(AREAS_POINTER)?) else {
+    let table = ram.read_u32(AREAS_POINTER)?;
+    let Some(table) = ram_range(table, u32::from(AREA_SLOTS) * AREA_SIZE) else {
         return Ok(Vec::new());
     };
     let current = ram.read_u32(CURRENT_AREA_POINTER)?;
@@ -856,10 +865,11 @@ fn instant_warps<M: ProcessMemory>(
     first: u32,
     is_loaded: bool,
 ) -> io::Result<Vec<InstantWarp>> {
-    let Some(first) = ram_pointer(first) else {
+    let mut records = [0; INSTANT_WARP_SIZE * INSTANT_WARPS];
+    let length = u32::try_from(records.len()).unwrap_or(u32::MAX);
+    let Some(first) = ram_range(first, length) else {
         return Ok(Vec::new());
     };
-    let mut records = [0; INSTANT_WARP_SIZE * INSTANT_WARPS];
     ram.read(first, &mut records)?;
     let records = records.as_chunks::<INSTANT_WARP_SIZE>().0;
     let is_set = |record: &[u8; INSTANT_WARP_SIZE]| record.first().is_some_and(|&id| id != 0);
@@ -928,7 +938,8 @@ pub fn things<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Vec<Thing>> {
 /// The picture the game last finished drawing, as its pixels' red, green and blue from the
 /// top left, `FRAME_WIDTH` by `FRAME_HEIGHT`. None if the game names no framebuffer, or the
 /// one it names is all black: an emulator whose renderer draws only on the graphics card
-/// leaves the game's own framebuffers empty.
+/// leaves the game's own framebuffers empty, and the game's own picture is black for a moment
+/// as it fades between two areas.
 ///
 /// # Errors
 /// Fails if the game's memory cannot be read.
@@ -940,11 +951,10 @@ pub fn frame<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Option<Vec<u8>
     }
     let mut pixels = vec![0; FRAME_WIDTH * FRAME_HEIGHT * 2];
     let buffer = ram.read_u32(FRAMEBUFFER_POINTERS + 4 * index)? | 0x8000_0000;
-    let size = u64::try_from(pixels.len()).unwrap_or(u64::MAX);
-    let ram_end = u64::from(0x8000_0000_u32) + u64::from(crate::ram::RAM_SIZE);
-    if ram_pointer(buffer).is_none() || u64::from(buffer) + size > ram_end {
+    let size = u32::try_from(pixels.len()).unwrap_or(u32::MAX);
+    let Some(buffer) = ram_range(buffer, size) else {
         return Ok(None);
-    }
+    };
     ram.read(buffer, &mut pixels)?;
     if pixels.iter().all(|&byte| byte == 0) {
         return Ok(None);
@@ -974,8 +984,10 @@ fn placed_arrivals<M: ProcessMemory>(
     first: u32,
     behaviors: &[u32],
 ) -> io::Result<Vec<u8>> {
+    // A placed object's record as far as its last field read here.
+    let placed = |value| ram_range(value, through(PLACED_NEXT));
     let mut nodes = Vec::new();
-    let mut next = ram_pointer(first);
+    let mut next = placed(first);
     let mut looked_at = 0;
     while let Some(at) = next
         && looked_at < PLACED_MOST
@@ -985,7 +997,7 @@ fn placed_arrivals<M: ProcessMemory>(
             let [_, node, ..] = ram.read_u32(at + PLACED_PARAMETERS)?.to_be_bytes();
             nodes.push(node);
         }
-        next = ram_pointer(ram.read_u32(at + PLACED_NEXT)?);
+        next = placed(ram.read_u32(at + PLACED_NEXT)?);
     }
     Ok(nodes)
 }
@@ -996,8 +1008,9 @@ fn warp_nodes<M: ProcessMemory>(
     is_loaded: bool,
     placed: &[u8],
 ) -> io::Result<Vec<WarpNode>> {
+    let node = |value| ram_range(value, u32::try_from(WARP_NODE_SIZE).unwrap_or(u32::MAX));
     let mut nodes = Vec::new();
-    let mut next = ram_pointer(first);
+    let mut next = node(first);
     while let Some(at) = next
         && nodes.len() < WARP_NODES_MOST
     {
@@ -1026,19 +1039,19 @@ fn warp_nodes<M: ProcessMemory>(
                 placed.contains(&id)
             },
         });
-        next = ram_pointer(word(&record, 8));
+        next = node(word(&record, 8));
     }
     Ok(nodes)
 }
 
-/// Writes the upper half of the word at `address`, leaving the lower half as it is.
+/// Writes the upper half of the word at `address`, and only that: the game keeps another
+/// variable in the lower half, which it may change meanwhile.
 fn write_upper_half<M: ProcessMemory>(
     ram: &N64Ram<'_, M>,
     address: u32,
     value: u16,
 ) -> io::Result<()> {
-    let lower = ram.read_u32(address)? & 0xFFFF;
-    ram.write(address, &(u32::from(value) << 16 | lower).to_be_bytes())
+    ram.write_in_word(address, &value.to_be_bytes())
 }
 
 /// Has the game start `level` afresh, as it starts one from the file select: Mario where the
@@ -1207,6 +1220,39 @@ mod tests {
         // An area pointer that is no address in RAM is no camera, and is not followed.
         write(&ram, MARIO_STATE + 0x90, 0x1234_5678)?;
         assert_eq!(super::mario(&ram)?.camera_yaw, None);
+        Ok(())
+    }
+
+    /// A pointer the game left that begins in RAM but whose record would run past its end, as
+    /// garbage between two areas may, is nothing there: never a failed read, which would end
+    /// the session's turn.
+    #[test]
+    fn a_record_that_would_run_past_the_end_of_ram_is_nothing_there() -> io::Result<()> {
+        let process = FakeProcess::new(BASE, RAM_BYTES);
+        let ram = N64Ram::new(&process, BASE);
+        let last_word = 0x807F_FFFC;
+        write(&ram, MARIO_STATE + 0x90, last_word)?;
+        assert_eq!(mario(&ram)?.camera_yaw, None, "an area there has no camera");
+        write(&ram, AREAS_POINTER, last_word)?;
+        assert!(areas(&ram)?.is_empty(), "nor is a table of areas there");
+
+        let table = 0x8030_0000;
+        write(&ram, AREAS_POINTER, table)?;
+        write(&ram, table + AREA_SCENE, 0x8040_0000)?;
+        write(&ram, table + AREA_WARP_NODES, 0x8031_0000)?;
+        ram.write(0x8031_0000, &[0x0A, 6, 1, 0x0B])?;
+        write(&ram, 0x8031_0008, last_word)?;
+        write(&ram, table + AREA_PLACED_OBJECTS, last_word)?;
+        write(&ram, table + AREA_INSTANT_WARPS, last_word)?;
+        let found = areas(&ram)?;
+        let nodes = found.first().map_or(0, |area| area.nodes.len());
+        assert_eq!(nodes, 1, "the node there is the last");
+        assert!(found.first().is_some_and(|area| area.instant.is_empty()));
+
+        let index = 0;
+        write(&ram, RENDERED_FRAMEBUFFER_WORD, index)?;
+        write(&ram, FRAMEBUFFER_POINTERS, 0x807F_0000)?;
+        assert_eq!(frame(&ram)?, None, "a picture there would run past the end");
         Ok(())
     }
 

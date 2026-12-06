@@ -66,12 +66,13 @@ The port is open to programs on this PC alone, and only while the session is. On
 plays a game; a second one that connects is told so and let go. This has been tried with
 RetroArch's ParallelN64 core, as Parallel Launcher installs it.
 
-A session may have bots turned off, by its server's settings or by its host with `/forbid
-bots`. Each player's own program obeys that: a bot's `hello` is then answered with an error
-that says so, and the connection closed; a bot already playing is sent that error, with no
-`re`, and let go, as if it had left; and bot games are not started, or leave the session. The
-bridge says so on the panel's **Play** page, and when the host allows bots again with `/allow
-bots`, a bot may connect at the same port.
+A session may have bots turned off, by its server's settings, by its host with `/forbid
+bots`, or by the server's owner at its console. Each player's own program obeys that: a bot's
+`hello` is then answered with an error that says so, and the connection closed; a bot already
+playing is sent that error, with no `re` and with `"closing":true`, and let go, as if it had
+left; and bot games are not started, or leave the session. The bridge says so on the panel's
+**Play** page, and when bots are allowed again, as by the host's `/allow bots`, a bot may
+connect at the same port.
 
 ## For a language model: the MCP server
 
@@ -180,9 +181,13 @@ now." It says it again for a later hello only after five minutes, so a bot that 
 over and over does not fill the chat. This holds for every bot, and cannot be turned off.
 
 A bot is never the one to remove a player or end a session. Whoever's game it plays, the
-host's too, the bridge refuses a bot the commands that take the host's or a moderator's role:
-`/kick`, `/ban`, `/unban`, `/mod`, `/unmod`, `/host`, `/allow`, `/forbid` and `/end`. This
-holds for every bot, the MCP server's or one of your own. A bot may say `/ping`, which marks
+host's too, the bridge refuses a bot every command that only the host or a moderator may
+give, those a player with neither role does not find in their `/help`: `/kick`, `/ban`,
+`/mod`, `/host`, `/allow`, `/forbid` and `/end` among them, and the games' `/hide`, `/race`,
+`/hunt`, `/whereami`, `/tag`, `/endgame` and `/timer start`, `stop` and `reset`. The line is
+judged as the chat would carry it, with what it cannot carry left out, so nothing put before
+the slash hides a command. This holds for every bot, the MCP server's or one of your own. A
+bot may say `/ping`, which marks
 its Mario's place on the minimaps of the others in its level and tells everyone else its level
 and area.
 
@@ -230,7 +235,14 @@ is closed. Requests sent while the game is not ready, as while it is reset, are 
 is again, up to 64 of them; any more are refused, to be asked again then.
 
 Give a request an `"id"`, any number or text, and every answer to it carries the same value as
-`"re"`. A request that cannot be done is answered `{"type":"error","error":"...","re":...}`.
+`"re"`. A request that cannot be done is answered
+`{"type":"error","error":"...","closing":false,"re":...}`, and the connection stays open;
+`"closing":true` marks the one error the bridge sends as it closes the connection (below). A
+bridge from before `closing` sends neither.
+
+The bridge takes up to 32 requests from a bot at a time, and the rest at its next look, a few
+hundredths of a second later, so the game goes on between them; nothing is lost. A `picture`
+is refused while much of what the bot was sent waits unread: read, and ask again.
 
 ```text
 → {"type":"hello","id":1}
@@ -248,7 +260,7 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 | `{"type":"hello"}` | `welcome` | Starts the conversation: which version of B3313 the game is, the bot's player number and name, the names of the buttons, the levels a warp may name, and the requests there are. The bridge then says in the chat, as the bot's player, that a bot is playing their game, at most once in five minutes |
 | `{"type":"help"}` | `help` | Every request, with what it does in a line |
 | `{"type":"look"}` | `state` | Where everything is now (below) |
-| `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest; `0` stops it |
+| `{"type":"watch","every":0.5}` | `ok` | Sends the `state` every so many seconds, unasked, 0.1 at the fastest and a day at the slowest; `0` stops it |
 | `{"type":"map"}` | `map` | The areas of the level the game is in, where each one's exits lead, and what and where those of Mario's area are (below) |
 | `{"type":"objects","kinds":["door","warp"],"within":3000,"limit":20}` | `objects` | The objects of the area Mario is in, the nearest first (below). All three values may be left out |
 | `{"type":"picture","scale":2,"bits":5}` | `picture` | The game's picture, as a PNG file in base64 (below); `scale`, from 1 to 4 and 2 if left out, is how many times the game's 320 by 240 it is, and `bits`, from 1 to 5 and 5 if left out, how many bits of each color it keeps; `"format":"jpeg"` makes it a JPEG file instead, of `quality` from 1 to 100, 85 if left out (`{"type":"picture","format":"jpeg","quality":70}`), and a `quality` given for a PNG is refused; `"chat":false` blanks the chat's rows in it while the game draws them, and a list of players' names, as `"chat":["Luigi","Peach"]`, all of them but those players' lines; `"names":false`, or a list of names in the same way, blanks the names of every other player, or of those not listed, where the game drew them over their Marios, and the whole list of players while it is held up (with a game built by an earlier version, which does not say where it drew names, the game draws a number, as "Player 3", over them instead, for which the answer waits a few frames, and is refused after two seconds if the game draws none) |
@@ -262,12 +274,16 @@ Give a request an `"id"`, any number or text, and every answer to it carries the
 | `{"type":"follow","player":"Luigi"}` | `ok` | Has Mario follow that player until stopped (below); `done` comes only if it fails |
 | `{"type":"go","x":100,"y":0,"z":-2500}` | `ok`, then `done` | Walks Mario to that point of the area he is in, jumping when he is stuck or the way goes up |
 | `{"type":"stop"}` | `ok` | Ends a `warp`, `exit`, `goto`, `follow`, `go` or `press`, whose sender is told `done` with `"ok":false`, and lets go of the controller a `pad` held |
-| `{"type":"heal","lives":9}` | `ok` | Fills Mario's power meter, and gives him that many lives, from 1 to 99, if `lives` is given |
+| `{"type":"heal","lives":9}` | `ok` | Fills Mario's power meter, and gives him that many lives, from 1 to 99, if `lives` is given. Refused during a hunt and hide-and-seek, which count deaths |
 
-In a session with warps turned off (by its server's settings, or by its host with `/forbid
-warps`), `warp`, `exit`, `teleport`, `goto` and `follow` are refused with an error that says
+In a session with warps turned off (by its server's settings, by its host with `/forbid
+warps`, or by the server's owner at its console), `warp`, `exit`, `teleport`, `goto` and `follow` are refused with an error that says
 so, and one under way ends, its `done` carrying `"ok":false`. `go`, `pad`, `press`, `stop` and
 `heal` play the game as a player could, and are a bot's for as long as bots are allowed.
+
+While a game is played, warps are off until it ends, and the error says that. During a
+[hunt](README.md#a-hunt) and hide-and-seek, which count deaths, `heal` is refused too, as a
+bot's player is not to be kept from dying.
 
 A bot plays [hide-and-seek](README.md#hide-and-seek) as its player's game does, on its
 player's side, and is told the game in the chat like anyone. While a game runs, warps are off.
@@ -310,8 +326,11 @@ from before it answers every picture as a PNG, so read the answer's `format`.
   in the old one, which is where a painting, a door or a pipe took them; `to` is where they
   came out.
 - `state`, while watching.
-- `{"type":"error","error":"..."}` with no `re`, just before the bridge closes the connection:
-  why it lets the bot go, as when the session turns bots off.
+- `{"type":"error","error":"...","closing":true}`, just before the bridge closes the
+  connection: why it lets the bot go, as when the session turns bots off, or another bot
+  already plays the game. It has a `re` only when it answers a `hello`. An error with
+  `"closing":false` and no `re` refuses a line the bot sent with no `id`, as one that is not
+  JSON, and the connection stays open.
 
 ### The state
 
@@ -429,8 +448,9 @@ window size, and comes in a few hundredths of a second. It is there to be read o
 emulator keeps the picture in the game's memory. Parallel Launcher's ParallelN64 does with
 its GLideN64 graphics plugin as Parallel Launcher sets it up, which is what this was tried
 with; where the picture is not kept, as with GLideN64's framebuffer emulation turned off,
-`picture` is refused and says so. The recompiled game never keeps it there, so `picture` is
-always refused for a game played in it. A picture of
+`picture` is refused and says so. It is refused too for a moment while the picture is all
+black, as when the screen fades between two areas: ask again. The recompiled game never keeps
+it there, so `picture` is always refused for a game played in it. A picture of
 640 by 480 is some 30 to 100 KB as a file, a third more in base64: the busier the picture, the
 larger. Fewer `bits` of each color make a busy one much smaller, four about two thirds of the
 size and three under half, and still plain to see. A JPEG keeps every color and makes a busy
@@ -540,8 +560,8 @@ for line in lines:
   is sending Mario somewhere, the bridge holds it.
 - A `warp`, an `exit`, a `teleport`, a `heal`, a `goto`, and a `follow` that cannot keep up
   on foot, move or mend Mario as no player could. The commands `/warp`, `/goto`, `/follow` and
-  `/stop` let anyone do some of the same in their own game. A session's host can turn the
-  warps off, and bots altogether; each player's own program obeys that, so it binds those who
+  `/stop` let anyone do some of the same in their own game. A session's host, or its server's
+  owner, can turn the warps off, and bots altogether; each player's own program obeys that, so it binds those who
   play with the program as released, and not a program changed to ignore it.
 - The game goes on while a bot thinks. Nothing here pauses it: a bot that thinks for long
   leaves Mario where he is safe, and has `heal` for when he was not.

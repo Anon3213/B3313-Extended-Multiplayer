@@ -198,7 +198,8 @@ impl Tracking {
             Told::Places {
                 theirs: (level, area),
                 ..
-            } => format!("{name} is in level {level}, area {area}: /goto {name} takes you there."),
+            // Warps may be off, by the session's rules or for a game: `/goto` is no promise.
+            } => format!("{name} is in level {level}, area {area}; /goto {name} goes there if warps are on."),
         })
     }
 }

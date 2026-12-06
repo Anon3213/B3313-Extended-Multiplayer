@@ -36,8 +36,10 @@ pub(crate) struct GameMode {
 }
 
 impl GameMode {
-    /// Takes what the server says is played now, which came at `now`, and says whether who
-    /// is on which side, or whether anything is played, changed with it.
+    /// Takes what the server says is played now, which came at `now`, and says whether whom
+    /// the game hides from whom may have changed with it: whether anything is played, or who
+    /// seeks and who hides in hide-and-seek, the one game that hides anyone. The sides of the
+    /// other games change nothing hidden, and are not reported.
     pub(crate) fn take(&mut self, mode: Option<Mode>, now: Instant) -> bool {
         let sides = |mode: Option<Mode>| match mode {
             Some(Mode::HideAndSeek(game)) => Some(Some((game.seekers, game.hiders))),
@@ -92,6 +94,30 @@ impl GameMode {
             Mode::Race(_) | Mode::WhereAmI(_) => (false, 0),
         };
         held && now < at + Duration::from_secs(u64::from(seconds_left))
+    }
+
+    /// Whether a game is played that counts the players' deaths, which a bot's `heal` would
+    /// keep from coming: a hunt, whose runners lose their lives, and hide-and-seek, whose
+    /// hider who dies seeks.
+    pub(crate) const fn counts_deaths(&self) -> bool {
+        matches!(self.told, Some((Mode::Hunt(_) | Mode::HideAndSeek(_), _)))
+    }
+
+    /// Whether a game is played that holds warps off while it runs, as each of them does
+    /// (the server's `Game::holds_off`): so warps refused now are refused for the game, and
+    /// not for the session's rules alone.
+    pub(crate) const fn holds_warps_off(&self) -> bool {
+        matches!(
+            self.told,
+            Some((
+                Mode::HideAndSeek(_)
+                    | Mode::Race(_)
+                    | Mode::Hunt(_)
+                    | Mode::WhereAmI(_)
+                    | Mode::Tag(_),
+                _
+            ))
+        )
     }
 
     /// What the player is told of what would move Mario while `holds_still` holds them.
@@ -195,6 +221,15 @@ mod tests {
         assert!(!mode.holds_still(id(0), now) && !mode.hides(id(0), id(1)));
         assert!(!mode.dresses());
         assert!(!mode.take(Some(Mode::Race(Race { seconds_left: 599 })), now));
+        // Its warps are off for the game, and nobody's deaths count in it.
+        assert!(mode.holds_warps_off() && !mode.counts_deaths());
+        mode.take(Some(told(Phase::Seeking, 300)), now);
+        assert!(
+            mode.holds_warps_off() && mode.counts_deaths(),
+            "a hider who dies seeks"
+        );
+        mode.take(None, now);
+        assert!(!mode.holds_warps_off() && !mode.counts_deaths());
     }
 
     /// A hunter is held through the head start and may go to a runner after it; a runner is
