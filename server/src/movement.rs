@@ -3,8 +3,9 @@
 //! Each state is timed by the sender's sequence number, one per `TICK_INTERVAL`, like the bridge's
 //! interpolation, so delays on the way do not inflate speeds. Only moves within one level and area
 //! count; a change of either is a warp, not movement. Coming back to a place within a few
-//! seconds is measured from the player's last state there, so that a quick step through another
-//! area is no way past the jumps.
+//! seconds, by the server's clock, is measured from the player's last state there, so that a
+//! quick step through another area is no way past the jumps; nor is a quick step through many,
+//! as each place past the few kept costs a jump while those are recent.
 //!
 //! The limits are guesses kept generous rather than measurements: speeds above `flag_speed` are
 //! only logged, and the one thing refused is jumping more often than `jumps_per_minute`. Refusing a
@@ -65,19 +66,30 @@ impl fmt::Display for MovementReport {
     }
 }
 
-/// How many places a player's last state in each is kept for: enough to go back and forth
-/// between a few areas, and few enough that a stream of made-up places keeps nothing much.
+/// How many places left within `RETURN_WINDOW` a player's last state in each is kept for:
+/// more than anyone passes through in that time, and few enough that a stream of made-up
+/// places keeps nothing much. A new place that would push out one of them costs a jump.
 const PLACES_KEPT: usize = 8;
-/// How long after leaving a place, in states (`TICK_INTERVAL` each, five seconds), a return to
-/// it is measured from where the player left it.
-const RETURN_TICKS: u32 = 150;
+/// How long after leaving a place a return to it is measured from where the player left it.
+/// By the server's own clock: a sender's sequence numbers, which it may skip ahead, would let
+/// it call any return a late one.
+const RETURN_WINDOW: Duration = Duration::from_secs(5);
+
+/// A player's last state passed on in one place.
+#[derive(Clone, Copy, Debug)]
+struct Left {
+    sequence: u32,
+    /// When it came.
+    at: Instant,
+    whereabouts: Whereabouts,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Movement {
-    /// The last state passed on in each of the places the player was in last, the latest
-    /// last. The next state in a place is measured from the one kept for it, so that a step
-    /// through another area does not reset it.
-    places: VecDeque<(u32, Whereabouts)>,
+    /// The last state passed on in each of the places the player was in within the last
+    /// `RETURN_WINDOW`, the latest last. The next state in a place is measured from the one
+    /// kept for it, so that a step through another area does not reset it.
+    places: VecDeque<Left>,
     /// When recent jumps were allowed.
     jumps: VecDeque<Instant>,
     flags: LogLimit,
@@ -105,43 +117,40 @@ impl Movement {
         // or at a level's start after a death, would otherwise spend a jump on it, and a
         // refused one stay refused.
         let latest = self.places.len().saturating_sub(1);
-        let measured = self.places.iter().enumerate().find_map(|(index, &kept)| {
-            let (last_sequence, before) = kept;
-            let distance = before.distance_to(&here)?;
-            let intervals = sequence.wrapping_sub(last_sequence).max(1);
-            if index != latest && intervals > RETURN_TICKS {
+        let measured = self.places.iter().enumerate().find_map(|(index, kept)| {
+            let distance = kept.whereabouts.distance_to(&here)?;
+            if index != latest && now.saturating_duration_since(kept.at) > RETURN_WINDOW {
                 return None;
             }
+            // Speed by the sender's sequence numbers, so delays on the way do not inflate it.
+            let intervals = sequence.wrapping_sub(kept.sequence).max(1);
             let intervals = f32::from(u16::try_from(intervals).unwrap_or(u16::MAX));
             let seconds = TICK_INTERVAL.as_secs_f32() * intervals;
             Some((distance, distance / seconds))
         });
         // The first state in a place, as after a warp to one not kept, sets where the next
-        // there is measured from.
+        // there is measured from; but one that would push out a place left within the window,
+        // as a stream of made-up places would to make the next jump a first state, is a jump.
         let Some((distance, speed)) = measured else {
-            self.pass(sequence, here);
+            if self.would_forget_a_recent_place(here, now) && !self.take_jump(now, limits) {
+                self.report.refused += 1;
+                return Verdict::Refused {
+                    distance: f32::INFINITY,
+                };
+            }
+            self.pass(sequence, here, now);
             return Verdict::Normal;
         };
         if distance > limits.jump_distance {
-            while self
-                .jumps
-                .front()
-                .is_some_and(|&jump| now.saturating_duration_since(jump) >= JUMP_WINDOW)
-            {
-                self.jumps.pop_front();
-            }
-            let allowance = usize::try_from(limits.jumps_per_minute).unwrap_or(usize::MAX);
-            if self.jumps.len() >= allowance {
+            if !self.take_jump(now, limits) {
                 self.report.refused += 1;
                 return Verdict::Refused { distance };
             }
-            self.jumps.push_back(now);
-            self.report.jumps += 1;
             self.report.longest_jump = self.report.longest_jump.max(distance);
-            self.pass(sequence, here);
+            self.pass(sequence, here, now);
             return Verdict::Normal;
         }
-        self.pass(sequence, here);
+        self.pass(sequence, here, now);
         self.report.fastest = self.report.fastest.max(speed);
         if speed > limits.flag_speed {
             self.report.unusual += 1;
@@ -150,15 +159,51 @@ impl Movement {
         Verdict::Normal
     }
 
-    /// Keeps a state passed on as the last in its place.
-    fn pass(&mut self, sequence: u32, here: Whereabouts) {
+    /// Spends one of the jumps the player is allowed a minute, and says whether one was left.
+    fn take_jump(&mut self, now: Instant, limits: &Config) -> bool {
+        while self
+            .jumps
+            .front()
+            .is_some_and(|&jump| now.saturating_duration_since(jump) >= JUMP_WINDOW)
+        {
+            self.jumps.pop_front();
+        }
+        let allowance = usize::try_from(limits.jumps_per_minute).unwrap_or(usize::MAX);
+        if self.jumps.len() >= allowance {
+            return false;
+        }
+        self.jumps.push_back(now);
+        self.report.jumps += 1;
+        true
+    }
+
+    /// Whether keeping a state in `here`, a place not measured from, would push out a place
+    /// left within `RETURN_WINDOW`: whether `PLACES_KEPT` of them are kept already.
+    fn would_forget_a_recent_place(&self, here: Whereabouts, now: Instant) -> bool {
         let place = (here.level, here.area);
-        self.places
-            .retain(|(_, before)| (before.level, before.area) != place);
+        let recent = self.places.iter().filter(|kept| {
+            let elsewhere = (kept.whereabouts.level, kept.whereabouts.area) != place;
+            elsewhere && now.saturating_duration_since(kept.at) <= RETURN_WINDOW
+        });
+        recent.count() >= PLACES_KEPT
+    }
+
+    /// Keeps a state passed on as the last in its place, and forgets the places left longer
+    /// ago than `RETURN_WINDOW`, which nothing is measured from.
+    fn pass(&mut self, sequence: u32, here: Whereabouts, now: Instant) {
+        let place = (here.level, here.area);
+        self.places.retain(|kept| {
+            let elsewhere = (kept.whereabouts.level, kept.whereabouts.area) != place;
+            elsewhere && now.saturating_duration_since(kept.at) <= RETURN_WINDOW
+        });
         if self.places.len() >= PLACES_KEPT {
             self.places.pop_front();
         }
-        self.places.push_back((sequence, here));
+        self.places.push_back(Left {
+            sequence,
+            at: now,
+            whereabouts: here,
+        });
     }
 
     /// Whether a flag may be logged now; at most one per `LOG_INTERVAL`.
@@ -271,14 +316,61 @@ mod tests {
         movement.check(3, at(50_000.0, 1), now, &limits);
         assert_eq!(movement.take_report().jumps, 1);
 
-        // Back much later, as by another door or after a death: a warp, not a jump.
+        // Sent as if much later, by sequence numbers skipped ahead: the server's clock says
+        // it is not, and it is still a jump.
         movement.check(4, at(0.0, 2), now, &limits);
-        let later = 4 + super::RETURN_TICKS + 1;
         assert_eq!(
-            movement.check(later, at(0.0, 1), now, &limits),
+            movement.check(10_000, at(0.0, 1), now, &limits),
+            Verdict::Normal
+        );
+        assert_eq!(movement.take_report().jumps, 1);
+
+        // Back much later, as by another door or after a death: a warp, not a jump.
+        movement.check(10_001, at(0.0, 2), now, &limits);
+        let later = now + super::RETURN_WINDOW + super::RETURN_WINDOW / 2;
+        assert_eq!(
+            movement.check(10_002, at(50_000.0, 1), later, &limits),
             Verdict::Normal
         );
         assert_eq!(movement.take_report().jumps, 0);
+    }
+
+    /// Nor is a step through more places than are kept: each place past them, while they
+    /// were all left within the window, spends a jump, so the last jump still counts.
+    #[test]
+    fn a_jump_by_way_of_many_places_still_counts() {
+        let limits = Config {
+            jumps_per_minute: 3,
+            ..Config::default()
+        };
+        let now = Instant::now();
+        let mut movement = Movement::default();
+        let place = |area: u8| at(0.0, area);
+        movement.check(1, place(1), now, &limits);
+        // Seven more places are no news: as many as are kept.
+        for (sequence, area) in (2..).zip(2..=super::PLACES_KEPT) {
+            let area = u8::try_from(area).unwrap_or(u8::MAX);
+            assert_eq!(
+                movement.check(sequence, place(area), now, &limits),
+                Verdict::Normal
+            );
+        }
+        assert_eq!(movement.take_report().jumps, 0);
+        // Each past them spends a jump, until none is left.
+        let verdicts: Vec<Verdict> = (20..25)
+            .map(|area| movement.check(u32::from(area), place(area), now, &limits))
+            .collect();
+        let refused = |verdict: &&Verdict| matches!(verdict, Verdict::Refused { .. });
+        assert_eq!(verdicts.iter().filter(refused).count(), 2, "{verdicts:?}");
+        assert_eq!(movement.take_report().jumps, 3);
+        // An ordinary walk from one place to another, a few seconds apart, spends none.
+        let mut walker = Movement::default();
+        let mut later = now;
+        for area in 1..20 {
+            later += super::RETURN_WINDOW;
+            walker.check(u32::from(area), place(area), later, &limits);
+        }
+        assert_eq!(walker.take_report().jumps, 0);
     }
 
     #[test]
