@@ -222,8 +222,9 @@ pub struct Preferences {
     /// The newest crash report the user has been told of, by file name without extension.
     pub seen_crash: Option<String>,
     /// Settings this panel does not know, as a newer one writes them, by key and value in the
-    /// order read: written back after its own, so that opening an older panel beside a newer
-    /// one does not erase the newer one's preferences.
+    /// order read: written back after its own and before the servers, so that opening an older
+    /// panel beside a newer one does not erase the newer one's preferences. Those after a
+    /// server line are that server's (`SavedServer::unknown`).
     pub unknown: Vec<(String, String)>,
 }
 
@@ -311,6 +312,10 @@ pub struct SavedServer {
     /// The server's host password, if its owner gave the player one to join as the host
     /// with. Kept as the password is, and only when that is.
     pub host_password: Option<String>,
+    /// Settings a newer panel keeps with this server, which this one does not know: read
+    /// after its `server` line, and written back there, as such a line belongs to the server
+    /// before it.
+    pub unknown: Vec<(String, String)>,
 }
 
 impl SavedServer {
@@ -413,7 +418,12 @@ impl Preferences {
             .filter(|(key, _)| !key.starts_with('#'))
         {
             if !preferences.read_look(key, value) && !preferences.read_behavior(key, value) {
-                preferences.unknown.push((key.to_owned(), value.to_owned()));
+                // After a server, a line is that server's, as its passwords are.
+                let unknown = match preferences.servers.last_mut() {
+                    Some(server) => &mut server.unknown,
+                    None => &mut preferences.unknown,
+                };
+                unknown.push((key.to_owned(), value.to_owned()));
             }
         }
         preferences.servers.truncate(RECENT_SERVERS);
@@ -566,6 +576,7 @@ impl Preferences {
                     address: value.to_owned(),
                     password: None,
                     host_password: None,
+                    unknown: Vec::new(),
                 });
             }
             // The passwords of the server on the line before them.
@@ -708,6 +719,10 @@ impl Preferences {
             .map_or("off".to_owned(), |port| port.to_string());
         let _ = writeln!(text, "bot_port = {bot_port}");
         let _ = writeln!(text, "alert_sound = {}", self.alert_sound);
+        // Before the servers, or the first server would take them for its own when read.
+        for (key, value) in &self.unknown {
+            let _ = writeln!(text, "{key} = {value}");
+        }
         for server in &self.servers {
             let _ = writeln!(text, "server = {}", server.address);
             if let Some(password) = &server.password {
@@ -716,9 +731,9 @@ impl Preferences {
             if let Some(password) = &server.host_password {
                 let _ = writeln!(text, "server_host_password = {password}");
             }
-        }
-        for (key, value) in &self.unknown {
-            let _ = writeln!(text, "{key} = {value}");
+            for (key, value) in &server.unknown {
+                let _ = writeln!(text, "{key} = {value}");
+            }
         }
         text
     }
@@ -730,9 +745,15 @@ impl Preferences {
     pub fn remember_server(&mut self, address: &str, passwords: Option<Passwords<'_>>) {
         let kept = |password: &str| (!password.is_empty()).then(|| password.to_owned());
         let (place, key) = server_parts(address);
-        self.servers.retain(|server| {
+        // What a newer panel keeps with the server stays with it.
+        let mut unknown = None;
+        self.servers.retain_mut(|server| {
             let (kept_place, kept_key) = server_parts(&server.address);
-            kept_place != place && (key.is_none() || kept_key != key)
+            let other = kept_place != place && (key.is_none() || kept_key != key);
+            if !other && unknown.is_none() {
+                unknown = Some(std::mem::take(&mut server.unknown));
+            }
+            other
         });
         self.servers.insert(
             0,
@@ -740,6 +761,7 @@ impl Preferences {
                 address: address.to_owned(),
                 password: passwords.and_then(|passwords| kept(passwords.session)),
                 host_password: passwords.and_then(|passwords| kept(passwords.host)),
+                unknown: unknown.unwrap_or_default(),
             },
         );
         self.servers.truncate(RECENT_SERVERS);
@@ -930,6 +952,7 @@ mod tests {
             address: address.to_owned(),
             password: Some(password.to_owned()),
             host_password: Some("crown".to_owned()),
+            unknown: Vec::new(),
         };
         let preferences = Preferences {
             rom: Some("game.z64".into()),
@@ -1176,6 +1199,36 @@ mod tests {
         );
         assert_eq!(Preferences::parse(&written), read);
         assert_eq!(read.reset().unknown, kept);
+    }
+
+    /// A newer panel's setting written after a server line is that server's, as its passwords
+    /// are: written back after the same server, never after another, and never as the first
+    /// server's when it came before them all.
+    #[test]
+    fn settings_of_a_newer_panel_stay_with_the_server_they_follow() {
+        let newer = "future_sound = chime\nserver = a:1\nserver_password = one\n\
+                     future_color = red\nserver = b:2\nfuture_color = blue\n";
+        let mut read = Preferences::parse(newer);
+        let pair = |key: &str, value: &str| vec![(key.to_owned(), value.to_owned())];
+        assert_eq!(read.unknown, pair("future_sound", "chime"));
+        let of_servers: Vec<_> = read.servers.iter().map(|s| s.unknown.clone()).collect();
+        assert_eq!(
+            of_servers,
+            [pair("future_color", "red"), pair("future_color", "blue")]
+        );
+        let written = read.format();
+        assert!(
+            written.contains(
+                "server = a:1\nserver_password = one\nfuture_color = red\n\
+                 server = b:2\nfuture_color = blue\n"
+            ),
+            "{written}"
+        );
+        assert_eq!(Preferences::parse(&written), read);
+        // Joined again, the server keeps what the newer panel keeps with it.
+        read.remember_server("b:2", None);
+        assert_eq!(read.servers[0].unknown, pair("future_color", "blue"));
+        assert_eq!(read.servers[1].unknown, pair("future_color", "red"));
     }
 
     #[test]
