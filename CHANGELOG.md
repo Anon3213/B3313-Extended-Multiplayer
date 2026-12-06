@@ -85,6 +85,11 @@ other of new games, so each must be this version or newer.
   RetroArch, which it may not be.
 - **Emptying a stopped server's kept progress on the panel forgets its stars too**, as the
   console's `reset` does: before, the record of the stars collected there stayed behind.
+- **`b3313-bridge play` refuses a chat or map key it cannot use**, as `--chat-key F2`, where it
+  turned the chat's key off unsaid; `off` still turns it off. `B3313_PASSWORD`,
+  `B3313_HOST_PASSWORD` and `B3313_SERVER_KEY` set but empty no longer override the panel's
+  saved ones, a path that is not Unicode no longer stops the program, and a bot game that did
+  not start is said once, not again at each change to the list of players.
 
 ## 0.5.2
 

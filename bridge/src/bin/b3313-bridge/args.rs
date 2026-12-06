@@ -1,6 +1,7 @@
 //! What `b3313-bridge` is asked to do: which command, and the options that say how to play.
 
 use b3313_bridge::bot_games;
+use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -114,54 +115,71 @@ pub struct Flags {
     pub config: Option<PathBuf>,
 }
 
-pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), String> {
+/// `arg` as text, or the mistake of one that is not: only a path may be other than Unicode.
+fn text(arg: OsString) -> Result<String, String> {
+    arg.into_string().map_err(|arg| {
+        format!(
+            "{} is not text this program can read; only a file's path may be",
+            arg.to_string_lossy()
+        )
+    })
+}
+
+/// Reads the command line, as the system gives it: a path is kept as it is, whatever its
+/// characters, and anything else must be text.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Flags), String> {
     let mut args = args.into_iter();
     let mut flags = Flags::default();
-    let mut words = Vec::new();
+    let mut words: Vec<OsString> = Vec::new();
     while let Some(arg) = args.next() {
-        let name = match arg.as_str() {
+        let Some(typed) = arg.to_str() else {
+            // No option's name, so a word: a path, or a mistake said below.
+            words.push(arg);
+            continue;
+        };
+        let name = match typed {
             "-h" => "help",
             "-V" => "version",
-            arg => {
-                let Some(name) = arg.strip_prefix("--") else {
-                    words.push(arg.to_owned());
+            typed => {
+                let Some(name) = typed.strip_prefix("--") else {
+                    words.push(arg);
                     continue;
                 };
                 name
             }
         };
-        let mut value = || {
+        let mut path = || {
             args.next()
                 .ok_or_else(|| format!("--{name} needs a value; --help lists the options"))
         };
         match name {
             "help" => return Ok((Mode::Help, flags)),
             "version" => return Ok((Mode::Version, flags)),
-            "rom" => flags.rom = Some(value()?.into()),
-            "recomp" => flags.recomp = Some(value()?.into()),
+            "rom" => flags.rom = Some(path()?.into()),
+            "recomp" => flags.recomp = Some(path()?.into()),
             "pid" => {
-                let pid = value()?;
+                let pid = text(path()?)?;
                 let pid = pid
                     .parse()
                     .map_err(|_| format!("--pid {pid} is no process number"))?;
                 flags.pid = Some(pid);
             }
-            "invite" => flags.invite = Some(value()?.into()),
-            "name" => flags.name = Some(value()?),
-            "color" => flags.color = Some(value()?),
-            "chat-key" => flags.chat_key = Some(value()?),
-            "chat-seconds" => flags.chat_seconds = Some(value()?),
-            "chat-lines" => flags.chat_lines = Some(value()?),
+            "invite" => flags.invite = Some(path()?.into()),
+            "name" => flags.name = Some(text(path()?)?),
+            "color" => flags.color = Some(text(path()?)?),
+            "chat-key" => flags.chat_key = Some(text(path()?)?),
+            "chat-seconds" => flags.chat_seconds = Some(text(path()?)?),
+            "chat-lines" => flags.chat_lines = Some(text(path()?)?),
             "chat-hover" => flags.chat_hover = true,
-            "chat-size" => flags.chat_size = Some(value()?),
+            "chat-size" => flags.chat_size = Some(text(path()?)?),
             "no-minimap" => flags.no_minimap = true,
             "no-health" => flags.no_health = true,
             "no-timer" => flags.no_timer = true,
-            "map-key" => flags.map_key = Some(value()?),
-            "bot-port" => flags.bot_port = Some(value()?),
-            "hear" => flags.hear = Some(value()?),
+            "map-key" => flags.map_key = Some(text(path()?)?),
+            "bot-port" => flags.bot_port = Some(text(path()?)?),
+            "hear" => flags.hear = Some(text(path()?)?),
             "bots" => {
-                let count = value()?;
+                let count = text(path()?)?;
                 flags.bots = count
                     .parse()
                     .ok()
@@ -171,23 +189,30 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), St
             "follow" => flags.follow = true,
             "reports" => flags.reports = true,
             "no-panel-settings" => flags.ignore_panel = true,
-            "config" => flags.config = Some(value()?.into()),
+            "config" => flags.config = Some(path()?.into()),
             other => return Err(format!("--{other} is no option; --help lists them")),
         }
     }
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let mode = match words.as_slice() {
+    // Matched as text, the paths taken from `words` as they were given.
+    let shown: Vec<String> = words
+        .iter()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    let path = |at: usize| words.get(at).cloned().map(PathBuf::from).unwrap_or_default();
+    let text_at = |at: usize| text(words.get(at).cloned().unwrap_or_default());
+    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let mode = match shown.as_slice() {
         [] | ["help"] => Mode::Help,
         ["version"] => Mode::Version,
         ["mcp"] => Mode::Mcp,
-        ["setup", vanilla, patch] => Mode::Setup {
-            vanilla: vanilla.into(),
-            patch: patch.into(),
+        ["setup", _, _] => Mode::Setup {
+            vanilla: path(1),
+            patch: path(2),
         },
         ["setup", ..] => return Err("setup takes your Super Mario 64 ROM and a B3313 patch".into()),
         ["play"] => Mode::Play { server: None },
-        ["play", server] => Mode::Play {
-            server: Some((*server).to_owned()),
+        ["play", _] => Mode::Play {
+            server: Some(text_at(1)?),
         },
         ["host"] => Mode::Host { address: None },
         ["host", address] => Mode::Host {
@@ -195,12 +220,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), St
                 format!("{address} is not an address and port, such as 0.0.0.0:41313")
             })?),
         },
-        [rom, pid, server] => Mode::Attach {
-            rom: rom.into(),
+        [_, pid, _] => Mode::Attach {
+            rom: path(0),
             pid: pid
                 .parse()
                 .map_err(|_| format!("{pid} is no emulator's process number\n\n{USAGE}"))?,
-            server: (*server).to_owned(),
+            server: text_at(2)?,
         },
         _ => return Err(format!("b3313-bridge cannot read that.\n\n{USAGE}")),
     };
@@ -210,9 +235,58 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Mode, Flags), St
 #[cfg(test)]
 mod tests {
     use super::{Flags, Mode, parse};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
 
     fn parsed(args: &[&str]) -> Result<(Mode, Flags), String> {
-        parse(args.iter().map(|&arg| arg.to_owned()))
+        parse(args.iter().map(OsString::from))
+    }
+
+    /// A path no Unicode text spells, as each system allows one.
+    fn not_unicode() -> OsString {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt as _;
+            // A lone surrogate, which Windows' own names may hold.
+            OsString::from_wide(&[u16::from(b'g'), 0xD800, u16::from(b'z')])
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            OsString::from_vec(b"g\xFFz".to_vec())
+        }
+    }
+
+    #[test]
+    fn a_path_that_is_not_unicode_is_kept_and_other_values_must_be_text() {
+        let odd = not_unicode();
+        let with = |before: &[&str], after: &[&str]| {
+            let args = before
+                .iter()
+                .map(OsString::from)
+                .chain([odd.clone()])
+                .chain(after.iter().map(OsString::from));
+            parse(args.collect::<Vec<_>>())
+        };
+        let flags = with(&["play", "--rom"], &[]).map(|(_, flags)| flags);
+        assert_eq!(flags.map(|flags| flags.rom), Ok(Some(PathBuf::from(&odd))));
+        let setup = with(&["setup", "sm64.z64"], &[]).map(|(mode, _)| mode);
+        assert_eq!(
+            setup,
+            Ok(Mode::Setup {
+                vanilla: "sm64.z64".into(),
+                patch: PathBuf::from(&odd),
+            })
+        );
+        let attach = with(&[], &["1234", "here:1"]).map(|(mode, _)| mode);
+        assert!(
+            matches!(&attach, Ok(Mode::Attach { rom, .. }) if *rom == PathBuf::from(&odd)),
+            "{attach:?}"
+        );
+        // A name or a server is no path, and is said to be unreadable, where it would stop the
+        // program.
+        assert!(with(&["play", "--name"], &[]).is_err());
+        assert!(with(&["play"], &[]).is_err());
     }
 
     #[test]

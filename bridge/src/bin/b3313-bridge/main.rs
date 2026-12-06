@@ -100,14 +100,14 @@ fn attach(rom: PathBuf, pid: u32, server: String, flags: Flags) -> Result<(), Bo
     };
     let request = play::player_request(&flags, &PlayerSettings::default(), server)?;
     let (name, in_code) = split_join_code(&request.server)?;
-    let server_key = match (in_code, std::env::var("B3313_SERVER_KEY")) {
+    let server_key = match (in_code, play::chosen(None, "B3313_SERVER_KEY")) {
         (Some(key), _) => Some(key),
-        (None, Ok(key)) => Some(
+        (None, Some(key)) => Some(
             key.trim()
                 .parse()
                 .map_err(|error| format!("B3313_SERVER_KEY is not a server's key: {error}"))?,
         ),
-        (None, Err(_)) => None,
+        (None, None) => None,
     };
     let address = resolve(name).map_err(|error| format!("cannot find {name}: {error}"))?;
     let options = Options {
@@ -117,10 +117,10 @@ fn attach(rom: PathBuf, pid: u32, server: String, flags: Flags) -> Result<(), Bo
         server: address,
         server_name: Some(name.to_owned()),
         server_key,
-        password: std::env::var("B3313_PASSWORD").unwrap_or_default(),
+        password: play::chosen(None, "B3313_PASSWORD").unwrap_or_default(),
         name: request.name,
         outfit: request.outfit,
-        host_password: std::env::var("B3313_HOST_PASSWORD").unwrap_or_default(),
+        host_password: play::chosen(None, "B3313_HOST_PASSWORD").unwrap_or_default(),
         chat_key: request.chat_key,
         chat_seconds: request.chat_seconds,
         chat_lines: request.chat_lines,
@@ -148,7 +148,8 @@ fn attach(rom: PathBuf, pid: u32, server: String, flags: Flags) -> Result<(), Bo
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let (mode, flags) = args::parse(std::env::args().skip(1))?;
+    // As the system gives them: a path need not be Unicode.
+    let (mode, flags) = args::parse(std::env::args_os().skip(1))?;
     if mode == Mode::Mcp {
         // Its client ends it by closing its input, and Ctrl+C ends it at once, as it is in no
         // session to leave. Nothing but the protocol may be printed.
