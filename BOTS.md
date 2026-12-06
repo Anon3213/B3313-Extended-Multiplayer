@@ -24,11 +24,12 @@ Each bot plays its own game, in its own emulator, joined to the session like any
   starts from 1 to 8 more games, each a player of its own in your session: your game, copied,
   in an emulator of its own that opens in a window 640 by 480 behind the panel, whatever size
   your own game's is, draws its picture at 640 by 480, is muted, reads no controller, goes on
-  running behind other windows, and keeps its save in the panel's folder, apart from yours. A bot that looks at the screen gets that 640 by 480
-  picture. The page lists the port each one's bot connects to, `127.0.0.1:33131` and
-  on, and whether one has; **Stop bot games**, or leaving, closes them. Under **When they
-  join**, **Follow you** has their Marios get into the game and follow yours until a bot takes
-  the controller; **Wait for a bot** leaves them at the title screen.
+  running behind other windows, and keeps its save in the panel's folder, apart from yours. A
+  bot that looks at the screen gets that 640 by 480 picture. The page lists the port each
+  one's bot connects to, `127.0.0.1:33131` and on, and whether one has; **Stop bot games**, or
+  leaving, closes them. Under **When they join**, **Follow you** has their Marios get into the
+  game and follow yours until a bot takes the controller; **Wait for a bot** leaves them at
+  the title screen.
 - **From a command line**, for bots on a PC without the panel: `b3313-bridge play` starts bot
   games as the Bots page does, once you have joined: `--bots 2` for two, `--follow` to have them
   follow you. Their ports, `127.0.0.1:33131` and on, are printed as they open. `--bot-port
@@ -163,7 +164,8 @@ rows a place lower.
 
 So are the players' names, which each player chooses and which are so words from them. The
 model is told a player it does not hear by number, as "player 3", wherever one is named: in
-who is here, in who went where, and in what Mario is doing. It asks for them by that number,
+who is here, in who went where, in what Mario is doing, and in what the bridge answers or
+refuses. It asks for them by that number,
 which `go_to_player` and `follow_player` take. In a screenshot their names are blanked: the
 game says where it drew each name in its last few frames, and the bridge paints over those
 places, and over the whole list of players while the D-pad holds it up. Nothing changes in
@@ -187,9 +189,8 @@ give, those a player with neither role does not find in their `/help`: `/kick`, 
 `/hunt`, `/whereami`, `/tag`, `/endgame` and `/timer start`, `stop` and `reset`. The line is
 judged as the chat would carry it, with what it cannot carry left out, so nothing put before
 the slash hides a command. This holds for every bot, the MCP server's or one of your own. A
-bot may say `/ping`, which marks
-its Mario's place on the minimaps of the others in its level and tells everyone else its level
-and area.
+bot may say `/ping`, which marks its Mario's place on the minimaps of the others in its level
+and tells everyone else its level and area.
 
 Whatever it hears, run a model that plays with others with care:
 
@@ -277,9 +278,10 @@ is refused while much of what the bot was sent waits unread: read, and ask again
 | `{"type":"heal","lives":9}` | `ok` | Fills Mario's power meter, and gives him that many lives, from 1 to 99, if `lives` is given. Refused during a hunt and hide-and-seek, which count deaths |
 
 In a session with warps turned off (by its server's settings, by its host with `/forbid
-warps`, or by the server's owner at its console), `warp`, `exit`, `teleport`, `goto` and `follow` are refused with an error that says
-so, and one under way ends, its `done` carrying `"ok":false`. `go`, `pad`, `press`, `stop` and
-`heal` play the game as a player could, and are a bot's for as long as bots are allowed.
+warps`, or by the server's owner at its console), `warp`, `exit`, `teleport`, `goto` and
+`follow` are refused with an error that says so, and one under way ends, its `done` carrying
+`"ok":false`. `go`, `pad`, `press`, `stop` and `heal` play the game as a player could, and are
+a bot's for as long as bots are allowed.
 
 While a game is played, warps are off until it ends, and the error says that. During a
 [hunt](README.md#a-hunt) and hide-and-seek, which count deaths, `heal` is refused too, as a
@@ -561,8 +563,9 @@ for line in lines:
 - A `warp`, an `exit`, a `teleport`, a `heal`, a `goto`, and a `follow` that cannot keep up
   on foot, move or mend Mario as no player could. The commands `/warp`, `/goto`, `/follow` and
   `/stop` let anyone do some of the same in their own game. A session's host, or its server's
-  owner, can turn the warps off, and bots altogether; each player's own program obeys that, so it binds those who
-  play with the program as released, and not a program changed to ignore it.
+  owner, can turn the warps off, and bots altogether; each player's own program obeys that,
+  so it binds those who play with the program as released, and not a program changed to
+  ignore it.
 - The game goes on while a bot thinks. Nothing here pauses it: a bot that thinks for long
   leaves Mario where he is safe, and has `heal` for when he was not.
 - The game runs at 30 frames a second, so `"frames":30` is about a second.

@@ -31,20 +31,22 @@ other of new games, so each must be this version or newer.
   minutes later, and how near the racers are every two minutes after that. `/race` without
   `many` is as before.
 - **A hunt.** The host types `/hunt` (the console's `hunt`): a few players run and collect
-  stars together while everyone else, in orange, hunts them. Hunters wait out a ten-second head
-  start; each death of a runner's, and each hunter's punch or kick that lands, costs a life
-  (a death within ten seconds of a hit is that hit's, and costs no second one), and a runner
-  with none left is caught and hunts. The runners win with the stars asked for (3 unless
-  said), the hunters when every runner is caught or time is up (20 minutes unless said); of
-  stars the server had not seen when the hunt began, one counts in each area. `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each
-  setting. Warps are off, but a hunter may `/goto` a runner, held still five seconds after.
+  stars together while everyone else, in orange, hunts them. Hunters wait out a ten-second
+  head start; each death of a runner's, and each hunter's punch or kick that lands, costs a
+  life (a death within ten seconds of a hit is that hit's, and costs no second one), and a
+  runner with none left is caught and hunts. The runners win with the stars asked for (3
+  unless said), the hunters when every runner is caught or time is up (20 minutes unless
+  said); of stars the server had not seen when the hunt began, one counts in each area.
+  `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each setting.
+  Warps are off, but a hunter may `/goto` a runner, held still five seconds after.
 - **"Where am I?"** The host types `/whereami` (the console's `whereami`) while standing in a
-  place some player's warp has reached: each round takes everyone to a place some player's warp has reached, for 15 seconds'
-  look, then back to where the host stood, and the first three to find their way there score
-  3, 2 and 1 points. The chat hints at the level at half time. `/whereami 5 rounds 20s 6m`
-  changes the rounds (3 unless said), the time to look and the time to seek (4 minutes unless
-  said). Warps are off but for the game's own trips. The server keeps the places with its
-  stars, in `stars-<version>.txt`, which a server of before this version cannot read.
+  place some player's warp has reached: each round takes everyone to another such place for
+  15 seconds' look, then back to where the host stood, and the first three to find their way
+  there score 3, 2 and 1 points. The chat hints at the level at half time.
+  `/whereami 5 rounds 20s 6m` changes the rounds (3 unless said), the time to look and the
+  time to seek (4 minutes unless said). Warps are off but for the game's own trips. The
+  server keeps the places with its stars, in `stars-<version>.txt`, which a server of before
+  this version cannot read.
 - **A timer, and everyone's stars.** A session's timer starts as its first player joins, and
   each game shows it in the player's own row of the player list, after their name, with the
   stars they collected since it was last reset: "Mario 3* 12:34". The others' names end with
@@ -65,125 +67,61 @@ other of new games, so each must be this version or newer.
   `/tag Luigi 5m` names who is it first and the length. Warps are off.
 - In every game, a player who loses their connection and comes back keeps their side and
   score, also with no name of their own, or with their program started anew under the name
-  they had.
+  they had; and their deaths go on being counted across joining again.
 - **Hits between players can be turned off.** The setting `allow_hits = no` (**Hits between
-  players** on the panel's Server settings page) turns them off from the start, and the host's
-  `/forbid hits` and `/allow hits` (the console's `forbid hits`, `allow hits`) change it during
-  a session. The server itself refuses the hits, so no player's program can get around it,
-  but for those a game being played counts: a hunter's on a runner, a seeker's on a hider,
-  and a hit of whoever is it in tag. Players still bump into each other.
+  players** on the panel's Server settings page) turns them off from the start, and the
+  host's `/forbid hits` and `/allow hits` (the console's `forbid hits`, `allow hits`) change
+  it during a session. The server itself refuses the hits, so no player's program can get
+  around it, but for those a game being played counts: a hunter's on a runner, a seeker's on
+  a hider, and a hit of whoever is it in tag. Players still bump into each other.
 - **B3313's green, orange, purple and white coins go for everyone** when one player collects
   one, as yellow coins do. Before, they stayed in the others' games, to be collected again
   there. What such a coin does, healing, hurting or anything else, is still only for whoever
   collected it, and it adds no coins to the others' counts.
-- **A star claimed away from where it is no longer moves it** in the list of stars the server
-  keeps, so a race or a hunt for that star still counts it where it really is.
 - **The others' health is shown after their names**, as "Luigi 6/8", eight being full: a
   long name is cut short to make room. `/health` in the chat hides and shows it, the panel's
   Preferences page has it as a switch, and `b3313-bridge play` takes `--no-health` or
   `B3313_HEALTH=off`.
 - **The game can be played in a recompiled program in place of the emulator**, B3313
-  Recompiled, released apart from this program: on Windows, **Download** under **Recompiled
+  Recompiled, released apart from this program. On Windows, **Download** under **Recompiled
   game** on the Play page fetches its release, refuses any file but that one, and chooses
-  it; **Choose…** there, or `b3313-bridge play --recomp <program>` (`B3313_RECOMP`), takes
-  one built by hand. Its players and the emulator's
-  play together. A bot can't take its picture, and it can't join a server that keeps the save
-  its players play. A program that refuses the ROM is reported in its own words.
+  it. **Cancel** beside it stops the download and leaves the game chosen as it was (pressed
+  while the release is being unpacked, it lets that finish, and says so), and closing the
+  panel during a download asks first and stops it. A download that stalls ends after a
+  minute at under 1 KB a second, or 30 seconds without reaching GitHub. **Choose…** there,
+  or `b3313-bridge play --recomp <program>` (`B3313_RECOMP`), takes one built by hand, by a
+  full path or one from the current folder, and a download never replaces a program chosen
+  by hand. When a newer version of this program pins a newer release, **Update to B3313
+  Recompiled …** downloads it and plays it in place of the one chosen, with your saves and
+  settings from the release you played last (or else each file from the release where it is
+  newest); a file that could not be copied over is said, and the release is unpacked again
+  at the next try, which copies again what you changed since. B3313 Recompiled 0.1.0 plays
+  Unabandoned A2 Anniversary Edition only: for another version **Download** is turned off,
+  its tip saying why, and Join is refused before anything starts. Its saves are copied aside
+  before each join like the emulator's, from `%LOCALAPPDATA%\B3313Recompiled\saves` for one
+  built without `portable.txt`. Its players and the emulator's play together. A bot can't
+  take its picture, and it can't join a server that keeps the save its players play. A
+  program that refuses the ROM is reported in its own words.
+- **The panel joins its own server in one click.** While it runs a server, the Play page has
+  **This PC's server**, which fills in that server's address on this PC, its key, its
+  password and its host password.
 - The command line's bridge says "Started the game" when it starts one, no longer naming
   RetroArch, which it may not be.
+
+- **Hits that come while your game is paused, or while a dialog holds Mario, are let go**
+  when it goes on, where they all landed at once, the kicks of a whole string of them
+  together. Only the player whose punch began a combo lands its next swings through the
+  flinch it gives, where anyone's did, and a punch that lands through it no longer begins the
+  combo's time again, so a string of punches lets Mario go. The game changed for this, so
+  the panel builds it again from your ROM.
+- **A star claimed away from where it is no longer moves it** in the list of stars the server
+  keeps, so a race or a hunt for that star still counts it where it really is.
+- **The list of stars a server keeps can no longer be filled up for good.** Once full, a new
+  star takes the place of the one seen longest ago that nobody collected. The server owner's
+  new `reset stars` (`a2ae reset stars` for one version) empties the list of stars and places
+  alone, keeping the shared progress and the session.
 - **Emptying a stopped server's kept progress on the panel forgets its stars too**, as the
   console's `reset` does: before, the record of the stars collected there stayed behind.
-- **`b3313-bridge play` refuses a chat or map key it cannot use**, as `--chat-key F2`, where it
-  turned the chat's key off unsaid, and names the option or variable it came from; `off`
-  still turns it off. `B3313_PASSWORD`,
-  `B3313_HOST_PASSWORD` and `B3313_SERVER_KEY` set but empty no longer override the panel's
-  saved ones, a path that is not Unicode no longer stops the program, and a bot game that did
-  not start is said once, not again at each change to the list of players.
-- **Your emulator hotkeys on Escape do nothing while you can type the chat in the game**, as
-  those on typing keys already did, but for the one that closes the emulator, which takes two
-  presses: Escape closes a line of chat, and a menu or pause on it acted on the same press.
-- **Each game's save copies are kept in a folder of their own** under `save-backups`, named
-  after its ROM, and the recompiled game's in `B3313 Recompiled`, 30 of each. Kept together,
-  joining with one version after another copied each save again every time, and 30 joins of
-  one version pushed out the copies of the others. Copies made before stay where they were.
-- **The recompiled game finds a ROM or program given by a path from the current folder**, as
-  `b3313-bridge play --recomp build\Game.exe --rom game.z64`, and one built by hand without
-  `portable.txt` has its saves copied aside before each join: they are in
-  `%LOCALAPPDATA%\B3313Recompiled\saves`, where the bridge did not look.
-- **Bot games keep their saves in the panel's folder** (`bot-games\saves`), no longer among
-  your own emulator's saves; the Bots page says so with the rest. Their saves from before stay
-  where they were, and a bot game begins with a save of its own again.
-- **Stopping bot games closes only their own emulators.** Before, a RetroArch that had come to
-  have the same process number, your own game's even, could be closed in their place.
-- **A newer release of the recompiled game takes your saves and settings from the right
-  one.** With several releases downloaded before, it took them from whichever the system
-  listed first, the oldest by its name; now from the one you played last, or else each file
-  from where it is newest. The ROMs it stored are not copied again, and a file that could not
-  be copied is said, and the release is unpacked again at the next try, which copies again
-  each file you changed since in the release you played on, rather than keeping the older
-  copy. A download left unfinished by a panel closed during it no longer spoils the next.
-- **A download of the recompiled game that stalls ends**, after a minute at under 1 KB a
-  second or 30 seconds without reaching GitHub, where it waited for good.
-- **The downloaded recompiled game is not started for a version it does not play:** B3313
-  Recompiled 0.1.0 plays Unabandoned A2 Anniversary Edition only, and joining with another
-  version's game says so, where the program ended at once. The Play page says so beside the
-  choice and Join is refused before anything starts, and **Download** is not offered for
-  another version, its tip saying why.
-- **The recompiled game's download can be stopped**, by **Cancel** beside it, which leaves the
-  game chosen as it was, or by closing the panel, which asks first. Your saves and settings
-  come from the release you have chosen.
-- **While the panel closes after its bot games, nothing new starts:** Join, Start server,
-  Start bot games and Download are off, as the panel would close what they started unasked,
-  and a preference changed meanwhile is kept.
-- **Fixed: joined again under another player number, as when the server started again, the
-  colors the server had given you by your first number were kept as your own choice** for
-  every session after.
-- **An earlier release of the recompiled game can be updated:** when it is the one chosen,
-  **Update to B3313 Recompiled …** on the Play page downloads the release this program pins
-  and plays it in its place, with your saves and settings.
-- **Security, for bots:** a bot could give a command only the host or a moderator may, as
-  `/end`, by putting a character the chat cannot carry, or a space, before its slash. The
-  line is now judged as the server will read it. Every such command is refused to a bot,
-  the games' `/hide`, `/race`, `/hunt`, `/whereami`, `/tag`, `/endgame` and `/timer start`
-  among them.
-- **A model playing through `b3313-bridge mcp` is no longer told the names of players it
-  does not hear** in the bridge's refusals and in what Mario is doing, nor of a player who
-  has left the level since it last looked. A player whose name is one or two letters no
-  longer turns other words into numbers.
-- **A bot may not `heal` during a hunt or hide-and-seek**, which count deaths. While a game
-  holds warps off, a warp is refused with "Warps are off until the game ends."
-- **Bots:** an error the bridge sends as it closes the connection says `"closing":true`, and
-  any other `"closing":false`. A request sent before `hello` is refused at once, not when the
-  bot says hello. A bot that sends a flood of requests, or asks to `watch` at a period of
-  years, no longer holds up or stops its player's game. A picture is refused while much of
-  what the bot was sent is unread, and, refused because the screen is black, says to ask
-  again. A `follow` of a player who is gone before Mario sets off gives up in time, and a
-  follower that comes to another area than the one the player left by warps after them.
-- `/track` no longer says `/goto` takes you to the player tracked without saying that only
-  works while warps are on.
-- A reading of the game for a bot, the minimap or `/follow` that meets a pointer the game left
-  half made, as between two areas, now finds nothing there, and no longer interrupts the
-  player's session. A bot's `heal` and a warp no longer undo a change the game made to the
-  rest of the memory they write at the same moment.
-- **The panel's text fields edit by words and can undo.** Ctrl with the arrows, Backspace or
-  Delete moves or deletes a word at a time, a double click selects a word and a triple click
-  everything, and Ctrl+Z undoes (Ctrl+Y or Ctrl+Shift+Z does again) up to a hundred edits,
-  what was typed a word at a time.
-- **Colors easier to read:** the faint text of every color scheme, and the green, yellow and
-  red of the light schemes and of a few dark ones, are darker or lighter against their
-  backgrounds.
-- **A report the panel saves keeps back more.** Players' names no longer reach it from what
-  the panel showed or noted, nor server names from the servers you saved; and the recompiled
-  game's folder is given, as every file setting is, by its file name alone. Old minidumps
-  left without their report are cleared with the old reports.
-- **Times in the panel's log are when each line was logged**, by the clock as it was then,
-  not counted on from when the panel opened, so a change of the clock or a long sleep no
-  longer shifts them.
-- **A newer panel's preferences survive an older one.** Settings the panel does not know are
-  written back as they were when it saves, those of a saved server with that server, so going
-  back a version and forward again loses nothing.
-- On Linux, the panel no longer waits on GNOME's settings each time the desktop's appearance
-  or its own preferences change.
 - **Fixed: a server's save that could not be written once stopped being kept.** It is now
   tried again every few seconds, and the log says when it fails, once a minute while it
   lasts, and when it is saved again. Before, a server that keeps the save its players play
@@ -206,68 +144,125 @@ other of new games, so each must be this version or newer.
   joins with the right one, no longer count toward it, and a player kept out is told the
   password was refused instead of hearing nothing: that it is wrong, or was tried wrong too
   often from their network just now, and to wait a minute if it is right.
-- **The list of stars a server keeps can no longer be filled up for good.** Once full, a new
-  star takes the place of the one seen longest ago that nobody collected. The server owner's
-  new `reset stars` (`a2ae reset stars` for one version) empties the list of stars and places
-  alone, keeping the shared progress and the session.
+- **Fixed: a host password with a letter outside plain ASCII, or of more than 64 characters,
+  kept its player from being listed at all.** The server now lists them without the host's
+  role, as with a wrong password, and the panel and `b3313-bridge` refuse such a password
+  before the game is started, in words that say what it may hold: up to 64 letters, digits,
+  punctuation and spaces.
 - **Fixed: `/end game` ended the session.** A chat command that takes nothing, such as `/end`,
-  `/list` or `/endgame`, now refuses words after it, as the console does, and `/end` with words
-  after it points to `/endgame`.
+  `/list` or `/endgame`, now refuses words after it, as the console does, and `/end` with
+  words after it points to `/endgame`.
 - **Fixed: a changed program could get past the server's limit on jumps** by stepping through
   many made-up places, or by skipping its packets' numbers ahead, before landing far off.
 - **Fixed: the server owner's `say` to a version nobody plays did nothing and said nothing.**
   It now says nobody is playing that version, as the owner's other commands do.
+- **Security:** the host password the panel and `b3313-bridge host` make up for a server
+  hosted without one, and the server's cookies and handshake salt, now come from the system's
+  random numbers, the cookies made with HMAC-BLAKE2s. Nothing changed on the network.
 - The server's log says a player whose program will join again "lost their connection", as
   the chat does, instead of that they left or timed out.
-- **Fixed: a host password with a letter outside plain ASCII, or of more than 64 characters,
-  kept its player from being listed at all.** The player is now listed, without the host's
-  role, as with a wrong password.
 - **Joining again after the connection drops gives up less easily.** A session that is full
-  for the moment, most often with your own place not yet freed, is tried again until there is
-  room, and the game tells you so once. A game the emulator is loading again meanwhile is
+  for the moment, most often with your own place not yet freed, is tried again until there
+  is room, and the game tells you so once. A game the emulator is loading again meanwhile is
   looked for rather than taken for closed. A moment without a network no longer makes the
-  bridge join again by itself. A refusal that anyone could have sent from the server's
-  address, of the password or of the version, no longer keeps a join from the server's own
-  answer, and one the server means ends joining again at once, as before, so a password the
+  bridge join again by itself. A refusal of the password or of the version that anyone could
+  have sent from the server's address is believed only once the server's own answer does not
+  say otherwise; one the server means still ends joining again at once, so a password the
   server's owner changed does not lock your address out by being tried again and again.
-- **Coins you collect while the server is away all count** once it is back, not only the last
-  sixteen.
-- **Your deaths are counted on** across joining again, for the games that judge by them.
-- **Players stay smooth after the sender's program was held up**: they were drawn jerkily for
-  about two seconds after.
-- **A game reset as another version of B3313** ends the session at once, with nothing of the
-  session written into it.
-- **A host password the server could never take is refused before joining**, and before the
-  game is started for it, in words that say what it may hold: up to 64 letters, digits,
-  punctuation and spaces.
 - A game paused, or behind the emulator's menu, for a long time is looked for elsewhere in the
   emulator's memory less and less often, at most once a minute; once the game is seen loaded
   again elsewhere, it is found a second later. A game reset while the server is away is no
   longer looked for elsewhere while it runs where it was.
-- **The panel joins its own server in one click.** While it runs a server, the Play page has
-  **This PC's server**, which fills in that server's address on this PC, its key, its
-  password and its host password.
+- **A game reset as another version of B3313** ends the session at once, with nothing of the
+  session written into it.
+- **Coins you collect while the server is away all count** once it is back, not only the last
+  sixteen.
+- **Players stay smooth after the sender's program was held up**: they were drawn jerkily for
+  about two seconds after.
+- **Your emulator hotkeys on Escape do nothing while you can type the chat in the game**, as
+  those on typing keys already did, but for the one that closes the emulator, which takes two
+  presses: Escape closes a line of chat, and a menu or pause on it acted on the same press.
+- **Each game's save copies are kept in a folder of their own** under `save-backups`, named
+  after its ROM, and the recompiled game's in `B3313 Recompiled`, 30 of each. Kept together,
+  joining with one version after another copied each save again every time, and 30 joins of
+  one version pushed out the copies of the others. Copies made before stay where they were.
+- **`b3313-bridge play` refuses a chat or map key it cannot use**, as `--chat-key F2`, where it
+  turned the chat's key off unsaid, and names the option or variable it came from; `off`
+  still turns it off. `B3313_PASSWORD`, `B3313_HOST_PASSWORD` and `B3313_SERVER_KEY` set but
+  empty no longer override the panel's saved ones, and a path that is not Unicode no longer
+  stops the program.
+- **Bot games keep their saves in the panel's folder** (`bot-games\saves`), no longer among
+  your own emulator's saves; the Bots page says so with the rest. Their saves from before stay
+  where they were, and a bot game begins with a save of its own again. A bot game that did
+  not start is said once, not again at each change to the list of players.
+- **A game joined takes far less of the program's memory**: its session kept the whole ROM,
+  50 to 96 MB, for as long as it ran, so eight bot games held most of a gigabyte. A bot game's
+  copy of the ROM cut short by the panel closing no longer stays in use.
+- **Stopping bot games closes only their own emulators.** Before, a RetroArch that had come to
+  have the same process number, your own game's even, could be closed in their place.
+- **Security, for bots:** a bot could give a command only the host or a moderator may, as
+  `/end`, by putting a character the chat cannot carry, or a space, before its slash. The
+  line is now judged as the server will read it. Every such command is refused to a bot,
+  the games' `/hide`, `/race`, `/hunt`, `/whereami`, `/tag`, `/endgame` and `/timer start`
+  among them.
+- **A model playing through `b3313-bridge mcp` is no longer told the names of players it
+  does not hear** in the bridge's refusals and in what Mario is doing, nor of a player who
+  has left the level since it last looked. A player whose name is one or two letters no
+  longer turns other words into numbers.
+- **A bot may not `heal` during a hunt or hide-and-seek**, which count deaths. While a game
+  holds warps off, a warp is refused with "Warps are off until the game ends."
+- **Bots:** an error the bridge sends as it closes the connection says `"closing":true`, and
+  any other `"closing":false`. A request sent before `hello` is refused at once, not when the
+  bot says hello. A bot that sends a flood of requests, or asks to `watch` at a period of
+  years, no longer holds up or stops its player's game. A picture is refused while much of
+  what the bot was sent is unread, and, refused because the screen is black, says to ask
+  again. A `follow` of a player who is gone before Mario sets off gives up in time, and a
+  follower that comes to another area than the one the player left by warps after them.
+- A reading of the game for a bot, the minimap or `/follow` that meets a pointer the game left
+  half made, as between two areas, now finds nothing there, and no longer interrupts the
+  player's session. A bot's `heal` and a warp no longer undo a change the game made to the
+  rest of the memory they write at the same moment. A bot or a game that lets go of the
+  controller at the wrong instant no longer, rarely, leaves it held for many minutes.
+- `/track` no longer says `/goto` takes you to the player tracked without saying that only
+  works while warps are on.
+- **The panel's text fields edit by words and can undo.** Ctrl with the arrows, Backspace or
+  Delete moves or deletes a word at a time, a double click selects a word and a triple click
+  everything, and Ctrl+Z undoes what was typed a word at a time (Ctrl+Y or Ctrl+Shift+Z does
+  it again), up to a hundred steps.
+- **Ctrl+Z does what the Undo of the message at the corner does**, as after clearing the log
+  or a ban, unless you are typing in a field, where it undoes the typing.
+- **Colors easier to read:** the faint text of every color scheme, and the green, yellow and
+  red of the light schemes and of a few dark ones, are darker or lighter against their
+  backgrounds.
+- **A report the panel saves keeps back more.** Players' names no longer reach it from what
+  the panel showed or noted, nor server names from the servers you saved; and the recompiled
+  game's folder is given, as every file setting is, by its file name alone. Old minidumps
+  left without their report are cleared with the old reports, and a crash while the panel
+  was taking a stack trace no longer leaves it hanging.
+- **Times in the panel's log are when each line was logged**, by the clock as it was then,
+  not counted on from when the panel opened, so a change of the clock or a long sleep no
+  longer shifts them.
+- **A newer panel's preferences survive an older one.** Settings the panel does not know are
+  written back as they were when it saves, those of a saved server with that server, so going
+  back a version and forward again loses nothing. The panel writes them once changes pause,
+  not at every step of a column dragged or the interface resized.
 - The panel no longer keeps the orange a game dresses a seeker, a hunter or whoever is it in
   as the player's own colors, nor the colors the server gives by number to a player who never
-  chose: only colors chosen on the Play page or by `/color`, orange among them when no game
-  is played.
+  chose, also when they joined again under another number: only colors chosen on the Play
+  page or by `/color`, orange among them when no game is played.
 - The server's chat on the Players page is kept when the server is restarted, with a line
   saying where it restarted.
-- The Play page no longer says RetroArch is open while the recompiled game starts, and goes by
-  the game a session was joined with, not by what is chosen since.
-- A recompiled game downloaded while another was chosen by hand no longer replaces it.
 - Server settings that could not be saved are kept in the Log and the recent messages, as
   other problems are.
 - Closing the panel names the bot games it closes, and closes them before the window goes,
   without the window standing still meanwhile. Another click on the close button meanwhile
   waits for them too, for up to 30 seconds, where it closed the window at once and left the
-  window standing still while they closed.
-- **Ctrl+Z does what the Undo of the message at the corner does**, as after clearing the log
-  or a ban, unless you are typing in a field, where it undoes the typing.
-- On Linux, the panel follows the desktop's high contrast being turned on or off within a few
-  seconds, without waiting for another change of the desktop's appearance.
-- The panel writes its preferences once changes to them pause, not at every step of a column
-  dragged or the interface resized.
+  window standing still while they closed. While it waits, Join, Start server, Start bot
+  games and Download are off, as what they started would be closed unasked, and a preference
+  changed meanwhile is kept.
+- On Linux, the panel no longer waits on GNOME's settings each time the desktop's appearance
+  or its own preferences change, and follows the desktop's high contrast being turned on or
+  off within a few seconds.
 
 ## 0.5.2
 

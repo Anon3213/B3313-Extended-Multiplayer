@@ -49,6 +49,12 @@ If your router refuses, you have two options:
 
 Players who join can see the server's IP address.
 
+The server keeps out password guessers: five wrong passwords from one address, each within a
+minute of the last, keep that address out for a minute, and for IPv6 its whole network of 64
+bits. Meanwhile even the right password from there is refused, and the player is told their
+password is wrong or was tried wrong too often from their network. A join with the right
+password clears the count.
+
 ### If your address changes
 
 Most home internet connections get a new address from time to time. When yours changes, send
@@ -159,7 +165,10 @@ does.
 
 A server run this way has no host until you name one with `host <player>`, or a player joins
 with its `host_password`: they open **Advanced** on the panel's **Play** page and type it
-under **Host password**, or give it to the command-line bridge as `B3313_HOST_PASSWORD`.
+under **Host password**, or give it to the command-line bridge as `B3313_HOST_PASSWORD`. A
+host password is at most 64 plain characters (letters, digits, punctuation and spaces): the
+server refuses another in its settings, and a player's program refuses it before it starts
+the game.
 
 ### Hosting and playing from one command line
 
@@ -185,9 +194,9 @@ one for their game. Each is made when its first player joins.
   players.
 - The password, the host password, the bans and the server's key are the whole server's. A
   ban keeps an address out of every session. So a host or moderator can't `/ban` a player
-  whose address a player of another version plays from too, or lost their connection from a
-  moment ago and may come back from; they are told so, and can `/kick` them, and you can still
-  ban the address.
+  whose address a player of another version also plays from, or lost their connection from
+  a moment ago and may come back to: they are told so, and can `/kick` them, and you can
+  still ban the address.
 - A game whose version the server doesn't know (a version added in a newer release) joins one
   more session, shared by all such games, which plays one of them at a time.
 
@@ -221,16 +230,19 @@ together and wants to keep what it collects.
 
 **Kept by the server** suits the same group across many evenings. The files are
 `progress-a2ae.save`, `progress-v102h3.save` and `progress-v102h3ua.save`, one for each
-version.
+version. A save the server cannot write, as while another program holds it, is tried again
+every few seconds; the log says so when it begins, once a minute while it lasts, and when the
+save is written again.
 
 Beside each save the server keeps `stars-<version>.txt`, the stars players' games have shown
-it, which a [race](#games) is for: each star a player collected, and each star an area placed
-as a player arrived. It also keeps there each level and area a player's warp reached, which
-"Where am I?" takes its rounds to. The server cannot read which stars a save holds from the
-save itself, so this list begins when players of this version first play there. It is kept where the save is,
-and under `forget` only until the server stops. A file the server cannot read is left as it is
-and said in the log, and the list is then kept only until the server stops. One it cannot
-write is tried again every few seconds, and the log says so.
+it, which [races and hunts](#games) go by: each star a player collected, and each star an
+area placed as a player arrived. It also keeps there each level and area a player's warp
+reached, which "Where am I?" takes its rounds to. The server cannot read which stars a save
+holds from the save itself, so this list begins when players of this version first play
+there. It is kept where the save is, and under `forget` only until the server stops. A file
+the server cannot read is left as it is and said in the log, and the list is then kept only
+until the server stops. One it cannot write is tried again every few seconds, and the log
+says so.
 
 The list holds at most 32 stars an area and 1024 a version. Once full, a new star takes the
 place of the one seen longest ago that nobody collected, so stars a changed program made up
@@ -339,7 +351,8 @@ elsewhere.
 A session can also race to one star, which the host starts with `/race` (the
 [README](README.md#a-race-to-one-star) has its rules), and you with `race` at the console:
 `race 15m` lasts 15 minutes (2 to 30, 10 unless given), `race new` is for a star seen and
-never collected, and `race many` races to one star after another, the most stars winning. The race is for one of the stars in the list kept beside the save (see
+never collected, and `race many` races to one star after another, the most stars winning.
+The race is for one of the stars in the list kept beside the save (see
 [Shared progress](#shared-progress)); with none of the kind asked for, it says so. The chat,
 and so the log, tells only hints until the race is over, and then where the star was.
 
@@ -348,20 +361,22 @@ for the list, only if the server has that player's Mario in the star's area, run
 where the star is; one that does not is logged among the **Flags**. So a program changed to
 claim the star must still get its Mario there, which with warps it ignores is quick once it
 knows the area. It can also list stars that are not there, in the area it is in: a race for
-one would end with nobody winning, and `reset` empties the list. A collection a game refused,
+one would end with nobody winning, and `reset stars` empties the list. A collection a game refused,
 as away from where the star is, does not move the star in the list.
 
 A session can also play a hunt, which the host starts with `/hunt` (the
 [README](README.md#a-hunt) has its rules), and you with `hunt` at the console:
 `hunt Luigi, Peach 5 stars 0 lives 30m` has Luigi and Peach run until they have collected five
 stars between them, with no life to spare, for 30 minutes at most. The stars count by the same
-check as a race's, and a star the server was never told of counts where the runner's program
-says it was, beside their Mario, but only one such star in each area.
+check as a race's, judged by the list as it was when the hunt began: a star the server did
+not know of then counts where the runner's program says it was, beside their Mario, but only
+one such star in each area.
 
 A session can also play "Where am I?", which the host starts with `/whereami` (the
 [README](README.md#where-am-i) has its rules), and you with `whereami` at the console, from
-where the first player listed in a place a warp has reached stands: `whereami 5 rounds 20s 6m` plays five rounds, each
-showing a place for 20 seconds and leaving six minutes to find it. Its places are the levels
+where the first player listed in a place a warp has reached stands: `whereami 5 rounds 20s
+6m` plays five rounds, each showing a place for 20 seconds and leaving six minutes to find
+it. Its places are the levels
 and areas a player's warp has reached, which the server keeps with its stars (below): until it
 has some, `whereami` asks players to `/warp` to a few places first.
 
@@ -408,12 +423,13 @@ it lets the network in again.
 To mean one version's session, begin the command with that version's word: `a2ae kick 3`,
 `v102h3 list`, `v102h3ua say back in five`, `a2ae end`.
 
-- Without a word, `list`, `status`, `say`, `reset`, `reset stars`, `allow` and `forbid` are for every
-  session.
+- Without a word, `list`, `status`, `say`, `reset`, `reset stars`, `allow` and `forbid` are
+  for every session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A
-  player named by name is found in whichever session they are in. `hide`, `race`, `hunt`, `whereami`,
-  `tag`, `endgame` and `timer` need the word as a command naming a player by number does.
+  player named by name is found in whichever session they are in. `hide`, `race`, `hunt`,
+  `whereami`, `tag`, `endgame` and `timer` need the word as a command naming a player by
+  number does.
 - With a word, `end` ends that one session: its players are told, and the next to join that
   version begins it afresh. The server goes on running.
 

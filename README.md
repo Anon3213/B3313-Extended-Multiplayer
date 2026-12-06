@@ -96,11 +96,12 @@ holds none of the game and recompiles your own multiplayer ROM as it starts. On 
 very file, keeps it in the panel's folder and chooses it (**Cancel** stops it, changing
 nothing); **Choose…** picks one you built yourself. When a newer version of this program
 comes with a newer release of it, **Update to B3313 Recompiled …** there downloads that one and
-plays it in place of the one you had, with its saves and settings. For a version of B3313 the
-release does not play, **Download** is turned off and its tip says why, no update is offered,
-and Join refuses that version with the release chosen. Join then starts it with your multiplayer ROM, which must be the one it was made
-from; **Use the emulator** goes back. Its players and the emulator's play together. A bot can't take its picture, and it
-can't join a server that keeps the save its players play.
+plays it in place of the one you had, with its saves and settings. The release plays one
+version of B3313, Unabandoned A2 Anniversary Edition: for another, **Download** is turned off
+and its tip says why, no update is offered, and Join refuses that version with the release
+chosen. Join then starts it with your multiplayer ROM, which must be the one it was made
+from; **Use the emulator** goes back. Its players and the emulator's play together. A bot
+can't take its picture, and it can't join a server that keeps the save its players play.
 
 ### 3. Or host your own
 
@@ -208,7 +209,9 @@ else can take them while you may still come back. If your game or the panel was 
 meanwhile, you have your name back only by joining from the same internet connection, and are
 host again only if you join with the host password; a moderator asks the host to make them one
 again. If the server is stopped for good, or the host ends the session, everyone's session
-ends.
+ends. A server that refuses your game as it reconnects, as when its owner changed the password
+meanwhile, ends your session at once, saying why; a full one is tried again for those two
+minutes.
 
 ### Pausing
 
@@ -226,8 +229,9 @@ or reset the game.
 
 **Save a report**, on the Play page under the session's state, saves what the panel and your
 session did lately to a file and shows you where it is. Send that file with a description of
-what you saw. It leaves out IP addresses, server names, players' names, the chat and
-passwords, and the panel sends it nowhere itself.
+what you saw. It hides IP addresses, server names and your user folder, gives only the name
+of a file its settings name, and leaves out passwords, players' names, the chat and the words
+of the panel's messages. The panel sends it nowhere itself.
 
 ## Versions of B3313
 
@@ -270,7 +274,7 @@ Type these in the chat, in the game or on the **Play** page:
 | `/rules` | Anyone | Says whether warps, bots and hits are allowed in this session |
 | `/timer` | Anyone | Says what the session's timer reads, and how many stars each player collected since it was reset |
 | `/kick <player>` | Host, moderators | Removes a player from the session |
-| `/ban <player>` | Host, moderators | Removes a player and keeps them out |
+| `/ban <player>` | Host, moderators | Removes a player and keeps their address out of the whole server; refused while a player of another version plays from it, or may come back to it |
 | `/mod <player>` | Host | Makes a player a moderator |
 | `/unmod <player>` | Host | Makes a moderator an ordinary player again |
 | `/host <player>` | Host | Hands the host role to another player |
@@ -286,7 +290,8 @@ Type these in the chat, in the game or on the **Play** page:
 | `/endgame` | Host | Ends the game being played, and says how it stood |
 | `/end` | Host | Ends the host's session for everyone in it. The server stops too, unless players of another version are on it (one run as a Linux service starts afresh) |
 
-A `<player>` can be a name or a number from `/list`.
+A `<player>` can be a name or a number from `/list`. A command that takes nothing after it
+refuses anything typed there, so `/end game` ends nothing and points to `/endgame`.
 
 These eight are carried out by your own game, and only change your own game:
 
@@ -493,14 +498,14 @@ game's warps. Everything for bots is on the panel's **Bots** page:
 - **Bot games** starts more games beside yours while you are in a session, from 1 to 8, each a
   player of its own for a bot to play. Each opens in a small window (640 by 480), is muted,
   ignores your controller, keeps its save in the panel's `bot-games/saves`, apart from yours,
-  and costs about
-  a tenth of a processor core and 600 MB of memory. With **Follow you**, their Marios get into
-  the game and follow yours by themselves until a bot takes over. They close when you stop
-  them or leave.
+  and costs about a tenth of a processor core and 600 MB of memory. With **Follow you**, their
+  Marios get into the game and follow yours by themselves until a bot takes over. They close
+  when you stop them or leave.
 
 When a bot connects to a game, that game's player says so in the chat by itself, "A bot is
 playing my game now.", so that everyone in the session knows. A session can have bots turned
-off, by its server's settings or its host (`/forbid bots`): no bot can then connect, one
+off, by its server's settings, its server's owner or its host (`/forbid bots`): no bot can
+then connect, one
 playing is let go and told why, and bot games are not started, or leave.
 
 A language model such as Claude can be the bot with no program written: `b3313-bridge mcp`,
@@ -525,7 +530,7 @@ your PC, open **Show what changes** under **Game** on the **Play** page.
 | Run-ahead, preemptive frames and rewind are off, and no saved state loads at startup | Each of these would put your game at a different moment from everyone else's |
 | Hotkeys for loading states, rewinding, frame stepping, fast forward, slow motion, run-ahead and preemptive frames do nothing | A game that jumps in time or changes speed falls out of step with the others |
 | The key that closes the emulator must be pressed twice | In Parallel Launcher's settings, that key is Escape, which also closes the chat line you're typing |
-| Your hotkeys on keys you type with do nothing, and those on Escape but the one that closes the emulator | Otherwise typing a chat message would trigger them (for example, P pauses and ~ resets), and Escape, which closes the line, would open the menu or pause if those were on it. This applies only while typing in the game is on in **Preferences** |
+| Your hotkeys on keys you type with do nothing, and those on Escape but the one that closes the emulator | Otherwise typing a chat message would trigger them (for example, P pauses and ~ resets), and Escape, which closes the line, would open the menu or pause if those were on it. This applies only while typing in the game, or the minimap's key, is on in **Preferences** |
 | RetroArch takes no commands over the network | It would accept them from any PC on your network |
 | RetroArch doesn't save its settings when it closes | So none of these changes reaches your own settings |
 | On a server that keeps the save its players play, the game is started with a save of that server's, kept in a folder of the panel's and begun empty, and the game is closed when you leave the session | Your own save is then never opened: nothing the server's players got is added to it, and nothing is taken from it. See [Your save file](#your-save-file) |

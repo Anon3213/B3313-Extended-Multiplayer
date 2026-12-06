@@ -6,8 +6,9 @@ carry the ROM as a ready-made patch.
 
 ## The programs
 
-You need Rust (the version in `rust-toolchain.toml`), [uv](https://docs.astral.sh/uv/),
-`cargo-nextest` and `cargo-deny`. On Linux, the panel also needs the libraries GPUI draws with;
+You need Rust (the version in `rust-toolchain.toml`), [uv](https://docs.astral.sh/uv/) 0.13.10
+or newer, which fetches the Python that `.python-version` names, `cargo-nextest` and
+`cargo-deny`. On Linux, the panel also needs the libraries GPUI draws with;
 on Debian and Ubuntu:
 
 ```bash
@@ -25,8 +26,9 @@ uv sync
 uv run --no-sync python scripts/check.py
 ```
 
-`check.py` runs every lint and test, for both Rust workspaces and the scripts, on either
-system. The panel is a workspace of its own, built from its folder, so that its
+`check.py` runs every lint and test, for the scripts first and then both Rust workspaces, on
+either system, and fails if `uv.lock` or a `Cargo.lock` is behind what it locks, as the
+release's build would. The panel is a workspace of its own, built from its folder, so that its
 `.cargo/config.toml` applies as it does to the release:
 
 ```bash
@@ -86,10 +88,10 @@ the game's ROM, and the game's own code is left as it is.
    uv run --no-sync python scripts/make_patch.py
    ```
 
-   With them it writes `sources.sha256`, the code the patches were made from: a test fails
-   while `TrollEngine/Multiplayer/` differs from it, so that no release carries patches older
-   than the code. A change that leaves the built ROMs as they were (a comment, say) needs only
-   `make_patch.py --sources`.
+   Once every version's patch is made, it also writes `sources.sha256`, the code the patches
+   were made from: a test fails while `TrollEngine/Multiplayer/` differs from it, so that no
+   release carries patches older than the code. A change that leaves the built ROMs as they
+   were (a comment, say) needs only `make_patch.py --sources`.
 
 ### Another version of B3313
 
@@ -146,17 +148,22 @@ uv run --no-sync python scripts/release.py
 It writes the players' download for the system it runs on, and its SHA-256, under `dist/`:
 the zip on Windows, and on Linux a `.tar.gz` with the panel's desktop entry, its icon and
 `panel/linux/install.sh`, which adds them to a player's desktop. Pushing a tag `v<version>`
-has GitHub run the checks on that commit and then, only if they pass, build both, the Linux one on the oldest Ubuntu it has so that it runs on older
-distributions too, and the Linux servers, for x64 and ARM64, and attach them to a draft
-release, whose text is that version's part of the changelog. The Linux servers are linked
-statically with musl, by Rust's own linker, so they run on any distribution; each carries
-`server/linux/`, the systemd service and its installer.
+has GitHub check first that `panel/Cargo.toml` is that version and that `CHANGELOG.md` has
+its heading, then run the checks on that commit and, only if they pass, build both, the
+Linux one on the oldest Ubuntu it has so that it runs on older distributions too, and the
+Linux servers, for x64 and ARM64. Once every build has succeeded, a last job, the only one
+allowed to write to the repository, attaches them all to a draft release, whose text is that
+version's part of the changelog. The Linux servers are linked statically with musl, by
+Rust's own linker, so they run on any distribution; each carries `server/linux/`, the systemd
+service and its installer.
 
 A release is built from the files git has, committed or staged, in a folder of its own,
 `C:\b3313-release` or `/var/tmp/b3313-release` unless `B3313_RELEASE_DIR` names another, with
-a Rust toolchain and crates fetched there the first time. What is released records where it
-was built, and a path in your home folder begins with your name; the script makes no archive
-if a file in it names that folder.
+a Rust toolchain and crates fetched there the first time. It builds only the programs it
+releases, and leaves out of their build whatever in your environment would change how Rust
+builds them, such as `RUSTFLAGS`. What is released records where it was built, and a path in
+your home folder begins with your name; the script makes no archive if a file in it names
+that folder.
 
 ## As is
 
