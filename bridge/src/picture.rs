@@ -49,8 +49,11 @@ impl Format {
 const MATCH_MOST: usize = 258;
 const MATCH_LEAST: usize = 3;
 const WINDOW: usize = 32 * 1024;
-/// How many earlier places with the same three bytes are tried for the longest match.
+/// How many earlier places with the same three bytes are tried for the longest match, and a
+/// match long enough to take without trying more: a picture made larger repeats each pixel,
+/// and has long matches at most places, each of which would otherwise be tried in full.
 const TRIES_MOST: usize = 32;
+const MATCH_NICE: usize = 64;
 const HASH_BITS: u32 = 15;
 /// No earlier place: the end of a chain.
 const NONE: u32 = u32::MAX;
@@ -143,18 +146,25 @@ fn range_of(ranges: &[(u16, u32)], value: usize) -> (u32, u32, u32) {
 }
 
 /// The earlier places in the data that begin with the same three bytes, by a hash of them:
-/// the last such place for each hash, and for each place the one before it.
+/// the last such place for each hash, and for each place the one before it. Only places
+/// within the window are ever followed, so `before` holds a window's worth, each place at its
+/// remainder: a place's entry is written over only by one a window later, which is past it.
 struct Seen {
     last: Vec<u32>,
     before: Vec<u32>,
 }
 
 impl Seen {
-    fn new(length: usize) -> Self {
+    fn new() -> Self {
         Self {
             last: vec![NONE; 1 << HASH_BITS],
-            before: vec![NONE; length],
+            before: vec![NONE; WINDOW],
         }
+    }
+
+    /// Where in `before` the place `at` is kept.
+    const fn slot(at: usize) -> usize {
+        at & (WINDOW - 1)
     }
 
     fn hash(data: &[u8], at: usize) -> Option<usize> {
@@ -168,7 +178,8 @@ impl Seen {
         let (Some(hash), Ok(place)) = (Self::hash(data, at), u32::try_from(at)) else {
             return;
         };
-        if let (Some(last), Some(before)) = (self.last.get_mut(hash), self.before.get_mut(at)) {
+        let slot = Self::slot(at);
+        if let (Some(last), Some(before)) = (self.last.get_mut(hash), self.before.get_mut(slot)) {
             *before = std::mem::replace(last, place);
         }
     }
@@ -197,11 +208,12 @@ impl Seen {
                 .count();
             if same > best.0 {
                 best = (same, at - earlier);
-                if same == MATCH_MOST {
+                if same >= MATCH_NICE {
                     break;
                 }
             }
-            place = self.before.get(earlier).copied();
+            // Within the window, so its entry is still its own.
+            place = self.before.get(Self::slot(earlier)).copied();
         }
         if best.0 >= MATCH_LEAST { best } else { (0, 0) }
     }
@@ -213,7 +225,7 @@ fn deflate(data: &[u8]) -> Vec<u8> {
     // The last block, of the fixed codes.
     out.put(1, 1);
     out.put(1, 2);
-    let mut seen = Seen::new(data.len());
+    let mut seen = Seen::new();
     let mut at = 0;
     while let Some(&byte) = data.get(at) {
         let (length, distance) = seen.longest(data, at);
@@ -494,6 +506,36 @@ mod tests {
         let twice = [noise(3000), noise(3000)].concat();
         assert!(deflate(&twice).len() < deflate(&noise(3000)).len() + 100);
         Ok(())
+    }
+
+    /// How long a PNG of the game's picture takes the session's thread, at twice its size and
+    /// at four times: printed, as the times are the PC's. Run with `--run-ignored all` when
+    /// changing the compressor, in a release build for numbers worth comparing.
+    #[test]
+    #[ignore = "a measurement to read, not a check"]
+    fn how_long_a_picture_takes() {
+        const WIDTH: usize = 320;
+        const HEIGHT: usize = 240;
+        // A busy picture: noise where the game is detailed, runs of one color between.
+        let colors = noise(WIDTH * HEIGHT * 3);
+        let frame: Vec<u8> = colors
+            .iter()
+            .enumerate()
+            .map(|(at, &color)| if at / 3 % 7 < 3 { color } else { 40 })
+            .collect();
+        for scale in [2, 4] {
+            let started = std::time::Instant::now();
+            let larger = enlarged(WIDTH, &frame, scale);
+            let side = |pixels: usize| u32::try_from(pixels * scale).unwrap_or_default();
+            let file = png(side(WIDTH), side(HEIGHT), &larger);
+            println!(
+                "{}x{}: {} KB in {:?}",
+                side(WIDTH),
+                side(HEIGHT),
+                file.len() / 1024,
+                started.elapsed()
+            );
+        }
     }
 
     #[test]
