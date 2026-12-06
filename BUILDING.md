@@ -26,10 +26,12 @@ uv run --no-sync python scripts/check.py
 ```
 
 `check.py` runs every lint and test, for both Rust workspaces and the scripts, on either
-system. The panel is a workspace of its own:
+system. The panel is a workspace of its own, built from its folder, so that its
+`.cargo/config.toml` applies as it does to the release:
 
 ```bash
-cargo run --manifest-path panel/Cargo.toml
+cd panel
+cargo run
 ```
 
 The bridge's keyboard and mouse on Linux are read through X11; their tests need an X server,
