@@ -444,8 +444,9 @@ impl Panel {
         panel
     }
 
-    /// What opening does once the panel exists: the settings checked, the bans read, the
-    /// server started if the user wants it, and any crash reports from last time offered.
+    /// What opening does once the panel exists: Ctrl+Z bound to a message's Undo, the settings
+    /// checked, the bans read, the server started if the user wants it, and any crash reports
+    /// from last time offered.
     /// `unread` is why the preferences could not be read, and `problem` why the settings
     /// asked for could not be opened, if either is so.
     fn open(
@@ -458,6 +459,8 @@ impl Panel {
         if let Some(unread) = unread {
             self.report_problem(unread);
         }
+        // For as long as the panel runs, as its one window does.
+        Self::undo_by_keyboard(cx).detach();
         window.set_rem_size(px(self.preferences.zoom.rem_size()));
         self.refresh_validation(cx);
         if let Err(message) = self.sync_bans() {
