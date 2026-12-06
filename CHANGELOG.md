@@ -190,6 +190,24 @@ other of new games, so each must be this version or newer.
 - **Fixed: a host password with a letter outside plain ASCII, or of more than 64 characters,
   kept its player from being listed at all.** The player is now listed, without the host's
   role, as with a wrong password.
+- **Joining again after the connection drops gives up less easily.** A session that is full
+  for the moment, most often with your own place not yet freed, is tried again until there is
+  room, and the game tells you so once. A game the emulator is loading again meanwhile is
+  looked for rather than taken for closed. A moment without a network no longer makes the
+  bridge join again by itself, and a refusal that anyone could have sent from the server's
+  address is not believed until the time to join runs out; a wrong password is still told
+  at once.
+- **Coins you collect while the server is away all count** once it is back, not only the last
+  sixteen.
+- **Your deaths are counted on** across joining again, for the games that judge by them.
+- **Players stay smooth after the sender's program was held up**: they were drawn jerkily for
+  about two seconds after.
+- **A game reset as another version of B3313** ends the session at once, with nothing of the
+  session written into it.
+- **A host password the server could never take is refused before joining**, in words that say
+  what it may hold: up to 64 letters, digits, punctuation and spaces.
+- A game paused, or behind the emulator's menu, for a long time is looked for elsewhere in the
+  emulator's memory less and less often, at most once a minute.
 
 ## 0.5.2
 

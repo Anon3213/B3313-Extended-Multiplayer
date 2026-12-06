@@ -110,6 +110,33 @@ const _: () = assert!(
         && len::COIN_NAME_OFFSET == 4
         && len::COIN_RING_ENTRIES_OFFSET == 4
 );
+/// Where every ring the game writes, of hits, interactions and coins, keeps its count and its
+/// entries (`Mailbox::read_ring`).
+const RING_COUNT_OFFSET: u32 = layout::HIT_RING_COUNT_OFFSET;
+const RING_ENTRIES_OFFSET: u32 = layout::HIT_RING_ENTRIES_OFFSET;
+const _: () = assert!(
+    layout::INTERACTION_RING_COUNT_OFFSET == RING_COUNT_OFFSET
+        && layout::INTERACTION_RING_ENTRIES_OFFSET == RING_ENTRIES_OFFSET
+        && layout::COIN_RING_COUNT_OFFSET == RING_COUNT_OFFSET
+        && layout::COIN_RING_ENTRIES_OFFSET == RING_ENTRIES_OFFSET
+        && layout::NAME_RING_COUNT_OFFSET == RING_COUNT_OFFSET
+        && layout::NAME_RING_NAMES_OFFSET == RING_ENTRIES_OFFSET
+);
+// Records the bridge writes, put together by their fields' places as written out where they
+// are filled in.
+const _: () = assert!(
+    len::LIVE_CHILDREN_LEVEL_NUM_OFFSET == 0
+        && len::LIVE_CHILDREN_AREA_INDEX_OFFSET == 2
+        && len::LIVE_CHILDREN_COUNT_OFFSET == 3
+        && len::OBJECTS_OWNED_LEVEL_NUM_OFFSET == 0
+        && len::OBJECTS_OWNED_AREA_INDEX_OFFSET == 2
+        && len::OBJECTS_OWNED_OWNED_OFFSET == 4
+        && len::OBJECTS_OWNED_GONE_OFFSET == len::OBJECTS_OWNED_OWNED_OFFSET + OBJECT_SET_SIZE
+        && len::OBJECTS_OWNED_GONE_OFFSET + OBJECT_SET_SIZE <= OBJECTS_OWNED_SIZE
+        && len::PEOPLE_LOCAL_ROLE_OFFSET == 0
+        && len::PEOPLE_ROLES_OFFSET == 1
+        && len::PEOPLE_ROLES_OFFSET + len::PUPPETS <= len::PEOPLE_LOCAL_NAME_OFFSET
+);
 const OBJECTS_OUT_STATES_ADDRESS: u32 = OBJECTS_OUT_ADDRESS + layout::OBJECTS_OUT_STATES_OFFSET;
 /// The game's `struct MpObjectState`: level, area and a spare byte, then the network part.
 const MAILBOX_OBJECT_SIZE: usize = len::OBJECT_STATE_SIZE;
@@ -119,7 +146,6 @@ const _: () = assert!(MAILBOX_OBJECT_SIZE == len::OBJECT_STATE_ID_OFFSET + OBJEC
 /// object number, two spare bytes and status.
 const INTERACTIONS_OUT_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_INTERACTIONS_OUT_OFFSET;
 const INTERACTION_ENTRIES: u32 = layout::INTERACTION_ENTRIES;
-const INTERACTION_ENTRY_SIZE: u32 = layout::INTERACTION_SIZE;
 /// `childrenGoneOut`, written by the game: a count, then spawned enemies' names, two bytes each.
 const CHILDREN_GONE_OUT_ADDRESS: u32 = MAILBOX_ADDRESS + layout::MAILBOX_CHILDREN_GONE_OUT_OFFSET;
 const NAME_ENTRIES: u32 = layout::NAME_ENTRIES;
@@ -594,19 +620,46 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     /// # Errors
     /// Fails if the game's memory cannot be read.
     pub fn read_hits_out(&self, seen: u32) -> io::Result<(Vec<(u8, u8)>, u32)> {
-        let count = self.hits_out_count()?;
-        let first = first_unread(seen, count, HIT_ENTRIES);
-        let mut hits = Vec::new();
-        let mut index = first;
-        while index != count {
-            // Whole words: the emulator keeps N64 RAM byte-swapped in 4-byte units.
-            let mut entry = [0; 4];
-            let address = Self::hit_entry(HITS_OUT_ADDRESS, index);
-            self.ram.read(address, &mut entry)?;
-            hits.push((entry[0], entry[1]));
-            index = index.wrapping_add(1);
-        }
+        let (entries, count) =
+            self.read_ring::<{ len::HIT_SIZE }>(HITS_OUT_ADDRESS, HIT_ENTRIES, seen)?;
+        let hits = entries
+            .iter()
+            .map(|&[slot, kind, ..]| (slot, kind))
+            .collect();
         Ok((hits, count))
+    }
+
+    /// Reads the entries of `N` bytes that the game wrote to the ring at `ring`, of
+    /// `capacity` entries, after the first `seen`, oldest first, with the new count.
+    ///
+    /// The count is read first and alone: the game writes an entry before it raises the count,
+    /// so every entry below a count already read is whole. The entries are then read in at
+    /// most two runs, to the ring's end and on from its start, as each read is a system call.
+    /// If more than the ring holds were written since, the oldest are lost.
+    fn read_ring<const N: usize>(
+        &self,
+        ring: u32,
+        capacity: u32,
+        seen: u32,
+    ) -> io::Result<(Vec<[u8; N]>, u32)> {
+        const { assert!(N.is_multiple_of(4)) };
+        let stride = u32::try_from(N).map_err(io::Error::other)?;
+        let count = self.ram.read_u32(ring + RING_COUNT_OFFSET)?;
+        let first = first_unread(seen, count, capacity);
+        let unread = count.wrapping_sub(first);
+        let start = first % capacity;
+        let to_end = unread.min(capacity - start);
+        let as_index = |entries: u32| usize::try_from(entries).map_err(io::Error::other);
+        let mut bytes = vec![0; as_index(unread)? * N];
+        let (head, tail) = bytes.split_at_mut(as_index(to_end)? * N);
+        let entries = ring + RING_ENTRIES_OFFSET;
+        if !head.is_empty() {
+            self.ram.read(entries + start * stride, head)?;
+        }
+        if !tail.is_empty() {
+            self.ram.read(entries, tail)?;
+        }
+        Ok((bytes.as_chunks::<N>().0.to_vec(), count))
     }
 
     /// How many hits the bridges have written to `hitsIn` since the game booted.
@@ -650,23 +703,21 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     /// # Errors
     /// Fails if the game's memory cannot be read.
     pub fn read_interactions_out(&self, seen: u32) -> io::Result<(Vec<RingInteraction>, u32)> {
-        let count = self.interactions_out_count()?;
-        let mut index = first_unread(seen, count, INTERACTION_ENTRIES);
-        let mut interactions = Vec::new();
-        while index != count {
-            let mut entry = [0; len::INTERACTION_SIZE];
-            let address = INTERACTIONS_OUT_ADDRESS
-                + layout::INTERACTION_RING_ENTRIES_OFFSET
-                + (index % INTERACTION_ENTRIES) * INTERACTION_ENTRY_SIZE;
-            self.ram.read(address, &mut entry)?;
-            let [l0, l1, area, _, o0, o1, _, _, s0, s1, s2, s3] = entry;
-            interactions.push(RingInteraction {
-                place: (i16::from_be_bytes([l0, l1]), area),
-                object: u16::from_be_bytes([o0, o1]),
-                status: u32::from_be_bytes([s0, s1, s2, s3]),
-            });
-            index = index.wrapping_add(1);
-        }
+        let (entries, count) = self.read_ring::<{ len::INTERACTION_SIZE }>(
+            INTERACTIONS_OUT_ADDRESS,
+            INTERACTION_ENTRIES,
+            seen,
+        )?;
+        let interactions = entries
+            .iter()
+            .map(
+                |&[l0, l1, area, _, o0, o1, _, _, s0, s1, s2, s3]| RingInteraction {
+                    place: (i16::from_be_bytes([l0, l1]), area),
+                    object: u16::from_be_bytes([o0, o1]),
+                    status: u32::from_be_bytes([s0, s1, s2, s3]),
+                },
+            )
+            .collect();
         Ok((interactions, count))
     }
 
@@ -684,22 +735,16 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     /// # Errors
     /// Fails if the game's memory cannot be read.
     pub fn read_coins_out(&self, seen: u32) -> io::Result<(Vec<RingCoin>, u32)> {
-        let count = self.coins_out_count()?;
-        let mut index = first_unread(seen, count, COIN_ENTRIES);
-        let mut coins = Vec::new();
-        while index != count {
-            let mut entry = [0; len::COIN_SIZE];
-            let address =
-                COINS_OUT_ADDRESS + COIN_RING_ENTRIES + (index % COIN_ENTRIES) * COIN_ENTRY_SIZE;
-            self.ram.read(address, &mut entry)?;
-            let [l0, l1, area, value, n0, n1, _, _] = entry;
-            coins.push(RingCoin {
+        let (entries, count) =
+            self.read_ring::<{ len::COIN_SIZE }>(COINS_OUT_ADDRESS, COIN_ENTRIES, seen)?;
+        let coins = entries
+            .iter()
+            .map(|&[l0, l1, area, value, n0, n1, _, _]| RingCoin {
                 place: (i16::from_be_bytes([l0, l1]), area),
                 name: u16::from_be_bytes([n0, n1]),
                 value,
-            });
-            index = index.wrapping_add(1);
-        }
+            })
+            .collect();
         Ok((coins, count))
     }
 
@@ -835,10 +880,15 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
                 field.copy_from_slice(&text::field::<NAME_BYTES>(person.name));
             }
         };
-        put(0, PEOPLE_LOCAL_NAME_OFFSET, local);
+        put(
+            len::PEOPLE_LOCAL_ROLE_OFFSET,
+            PEOPLE_LOCAL_NAME_OFFSET,
+            local,
+        );
         for (slot, person) in others {
             let index = usize::from(slot.index());
-            put(1 + index, PEOPLE_NAMES_OFFSET + index * NAME_BYTES, person);
+            let name_at = PEOPLE_NAMES_OFFSET + index * NAME_BYTES;
+            put(len::PEOPLE_ROLES_OFFSET + index, name_at, person);
         }
         self.write_guarded(
             PEOPLE_ADDRESS,
@@ -906,9 +956,9 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         Ok(Some(told))
     }
 
-    /// Tells the game its bridge is still here. Call it as often as players are drawn: a game
-    /// left without it for `BRIDGE_LEASE` of its frames takes the bridge for gone, as one that
-    /// was killed is, and removes the session from itself.
+    /// Tells the game its bridge is still here. Call it in every send slot, far more often
+    /// than needed: a game left without it for `BRIDGE_LEASE` of its frames, seconds, takes the
+    /// bridge for gone, as one that was killed is, and removes the session from itself.
     ///
     /// # Errors
     /// Fails if the game's memory cannot be written.
@@ -1126,11 +1176,14 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     /// # Errors
     /// Fails if the game's memory cannot be read.
     pub fn read_children_gone_out(&self, seen: u32) -> io::Result<(Vec<u16>, u32)> {
-        // The whole ring at once: names are half words, and RAM is read in whole ones.
-        let mut ring = [0; NAME_RING_SIZE];
-        self.ram.read(CHILDREN_GONE_OUT_ADDRESS, &mut ring)?;
-        let [c0, c1, c2, c3, names @ ..] = ring;
-        let count = u32::from_be_bytes([c0, c1, c2, c3]);
+        // The count first and alone, as for the other rings (`read_ring`); then every name at
+        // once, as names are half words and RAM is read in whole ones.
+        let count = self
+            .ram
+            .read_u32(CHILDREN_GONE_OUT_ADDRESS + RING_COUNT_OFFSET)?;
+        let mut names = [0; NAME_RING_SIZE - len::NAME_RING_NAMES_OFFSET];
+        self.ram
+            .read(CHILDREN_GONE_OUT_ADDRESS + RING_ENTRIES_OFFSET, &mut names)?;
         let mut index = first_unread(seen, count, NAME_ENTRIES);
         let mut gone = Vec::new();
         while index != count {
@@ -1152,18 +1205,17 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     pub fn write_live_children(&self, place: Place, children: Option<&[u16]>) -> io::Result<()> {
         let mut record = [0; LIVE_CHILDREN_SIZE];
         let (level, area) = place;
-        record[..2].copy_from_slice(&level.to_be_bytes());
-        record[2] = area;
+        let [l0, l1] = level.to_be_bytes();
         // A list longer than the game has room for is no list.
         let listed = children.and_then(|names| Some((u8::try_from(names.len()).ok()?, names)));
-        match listed.filter(|(_, names)| names.len() <= MAX_LIVE_CHILDREN) {
-            Some((count, names)) => {
-                record[3] = count;
-                for (field, name) in record[4..].as_chunks_mut::<2>().0.iter_mut().zip(names) {
-                    *field = name.to_be_bytes();
-                }
-            }
-            None => record[3] = LIVE_CHILDREN_UNKNOWN,
+        let (count, names) = match listed.filter(|(_, names)| names.len() <= MAX_LIVE_CHILDREN) {
+            Some((count, names)) => (count, names),
+            None => (LIVE_CHILDREN_UNKNOWN, &[][..]),
+        };
+        let (head, list) = record.split_at_mut(len::LIVE_CHILDREN_NAMES_OFFSET);
+        head.copy_from_slice(&[l0, l1, area, count]);
+        for (field, name) in list.as_chunks_mut::<2>().0.iter_mut().zip(names) {
+            *field = name.to_be_bytes();
         }
         self.write_guarded(
             LIVE_CHILDREN_ADDRESS,
@@ -1184,11 +1236,12 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     ) -> io::Result<()> {
         let mut record = [0; OBJECTS_OWNED_SIZE];
         let (level, area) = place;
-        record[..2].copy_from_slice(&level.to_be_bytes());
-        record[2] = area;
-        // The two sets follow the level, area and spare byte.
-        let sets = owned.bytes().iter().chain(gone.bytes());
-        for (byte, &set_byte) in record.iter_mut().skip(4).zip(sets) {
+        let [l0, l1] = level.to_be_bytes();
+        let (head, sets) = record.split_at_mut(len::OBJECTS_OWNED_OWNED_OFFSET);
+        head.copy_from_slice(&[l0, l1, area, 0]);
+        // The gone set follows the owned one.
+        let both = owned.bytes().iter().chain(gone.bytes());
+        for (byte, &set_byte) in sets.iter_mut().zip(both) {
             *byte = set_byte;
         }
         self.write_guarded(
@@ -1206,9 +1259,14 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     /// Fails if the game's memory cannot be read.
     pub fn read_objects_out(&self) -> io::Result<Option<ObjectsOut>> {
         for _ in 0..READ_ATTEMPTS {
+            // The sequence first and alone, as `read_guarded_at` reads it: a read of it with
+            // the record may take the record's start before the game's write and its end after.
+            let before = self.ram.read_u32(OBJECTS_OUT_ADDRESS)?;
+            if before % 2 != 0 {
+                continue;
+            }
             let mut header = [0; OBJECTS_OUT_HEADER_SIZE];
             self.ram.read(OBJECTS_OUT_ADDRESS, &mut header)?;
-            let before = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
             let place = (i16::from_be_bytes([header[4], header[5]]), header[6]);
             // The game never publishes more than one state per object number.
             let count = u16::from_be_bytes([header[8], header[9]]).min(MAX_OBJECT_ID);
@@ -1216,7 +1274,7 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
             if count > 0 {
                 self.ram.read(OBJECTS_OUT_STATES_ADDRESS, &mut entries)?;
             }
-            if before % 2 != 0 || self.ram.read_u32(OBJECTS_OUT_ADDRESS)? != before {
+            if self.ram.read_u32(OBJECTS_OUT_ADDRESS)? != before {
                 continue;
             }
             let mut gone = [0; OBJECT_SET_SIZE];
@@ -1643,6 +1701,48 @@ mod tests {
         // The game restarted and has written two since; the bridge had seen five before.
         game_writes_hits(&process, 0..2)?;
         assert_eq!(mailbox(&process).read_hits_out(5)?, (vec![], 2));
+        Ok(())
+    }
+
+    /// The count is read first and alone, then the entries it covers in at most two runs: an
+    /// entry below a count already read is whole, and each read is a system call.
+    #[test]
+    fn a_ring_is_read_count_first_then_in_at_most_two_runs() -> io::Result<()> {
+        let process = game();
+        game_writes_hits(&process, 0..13)?;
+        process.reads.take();
+        let (hits, count) = mailbox(&process).read_hits_out(6)?;
+        assert_eq!((slots_of(&hits), count), ((6..13).collect(), 13));
+        // `hitsOut` is at 0x7C0210: its count, entries 6 and 7 to the ring's end, then 0 to 4.
+        let reads = process.reads.take();
+        assert_eq!(
+            reads,
+            [(0x7C_0210, 4), (0x7C_0214 + 6 * 4, 8), (0x7C_0214, 5 * 4)]
+        );
+        Ok(())
+    }
+
+    /// What guards a record the game writes, a ring's count or a record's sequence, is read
+    /// alone and before the record: read with it, the record's start may be of before the
+    /// game's write and its end of after.
+    #[test]
+    fn what_guards_a_record_is_read_alone_and_first() -> io::Result<()> {
+        let process = game();
+        let target = mailbox(&process);
+        let at = |offset: usize| super::testing::MAILBOX_OFFSET + offset;
+        process.reads.take();
+        target.read_children_gone_out(0)?;
+        let first = process.reads.take().first().copied();
+        assert_eq!(first, Some((at(len::MAILBOX_CHILDREN_GONE_OUT_OFFSET), 4)));
+        target.read_objects_out()?;
+        let first = process.reads.take().first().copied();
+        assert_eq!(first, Some((at(len::MAILBOX_OBJECTS_OUT_OFFSET), 4)));
+        target.read_coins_out(0)?;
+        let first = process.reads.take().first().copied();
+        assert_eq!(first, Some((at(len::MAILBOX_COINS_OUT_OFFSET), 4)));
+        target.read_interactions_out(0)?;
+        let first = process.reads.take().first().copied();
+        assert_eq!(first, Some((at(len::MAILBOX_INTERACTIONS_OUT_OFFSET), 4)));
         Ok(())
     }
 
