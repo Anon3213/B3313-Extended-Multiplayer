@@ -109,7 +109,13 @@ impl Release {
     #[must_use]
     pub fn refuses(&self, program: &Path, panel_folder: &Path, game: u8) -> Option<String> {
         let own = self.home(panel_folder).join(PROGRAM);
-        if game == 0 || self.plays(game) || !same_file(program, &own) {
+        // A program of another name is told apart without asking the file system, which
+        // takes a while, as the panel asks each time it draws. Only a link of another name to
+        // this release's program is missed, and the program itself then refuses the ROM.
+        let is_named_as_own = program
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(PROGRAM));
+        if game == 0 || self.plays(game) || !is_named_as_own || !same_file(program, &own) {
             return None;
         }
         let plays: Vec<String> = self
@@ -141,6 +147,11 @@ impl Release {
     /// As `install`, with the player's files carried over from the release `last_used` is
     /// the program of, the one they played last, if it is an earlier release under the panel's
     /// folder; and with the download stopped once `cancel` is set.
+    ///
+    /// Only the download heeds `cancel`: once it is in, the release is checked, unpacked and
+    /// marked whole, as stopping half way would leave the player's files half carried. So the
+    /// result says what came of it whatever `cancel` holds: the program means this release is
+    /// installed, and an error that it is not.
     ///
     /// # Errors
     /// As `install`, and if the download was stopped, or the player's files could not all be
@@ -175,7 +186,8 @@ impl Release {
         progress: &AtomicU64,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
-        let part = zip.with_extension("part");
+        remove_parts(zip);
+        let part = part_for(zip);
         let failed = |what: String| {
             let _ = std::fs::remove_file(&part);
             Err(what)
@@ -309,6 +321,39 @@ fn follow(
     }
 }
 
+/// What a download of `zip` is written to until it is checked: a name of this run's own, as a
+/// curl of an earlier run may still be writing to its own part, as when the panel closed during
+/// a download, and two writing one file would make it neither's.
+fn part_for(zip: &Path) -> PathBuf {
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    zip.with_extension(format!("{}-{run}.part", std::process::id()))
+}
+
+/// Removes the parts earlier downloads of `zip` left, each `part_for` named. One a curl still
+/// writes cannot be removed on Windows, and is left for a later try.
+fn remove_parts(zip: &Path) {
+    let (Some(folder), Some(stem)) = (zip.parent(), zip.file_stem()) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    let stem = stem.to_string_lossy();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // ".part" alone after the stem too, as earlier versions named the part.
+        let is_part = name.strip_prefix(stem.as_ref()).is_some_and(|rest| {
+            let ending = rest.get(rest.len().saturating_sub(".part".len())..);
+            rest.starts_with('.') && ending.is_some_and(|end| end.eq_ignore_ascii_case(".part"))
+        });
+        if is_part {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Whether `one` and `other` name the same file, however each is written.
 fn same_file(one: &Path, other: &Path) -> bool {
     let whole = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -337,8 +382,9 @@ fn length(data: &[u8]) -> u64 {
 /// files in a release's folder that its own list of files does not name, as the program writes
 /// its saves and settings beside itself. They are taken from the release `last_used` is the
 /// program of, the one the player played last, if it is one of them; else each from whichever
-/// release has it newest, as the player may have gone back to an older one. A file `home` has
-/// already is left as it is.
+/// release has it newest, as the player may have gone back to an older one. A file of `home`'s
+/// own pack, or one `home` has as new already, is left as it is: this is called only before
+/// `home` is marked unpacked, so nobody has played in it yet.
 ///
 /// The ROMs the program stores beside itself are left behind: they are large, and it stores the
 /// ROM it is given again.
@@ -370,12 +416,7 @@ fn carry_player_files(shelf: &Path, home: &Path, last_used: Option<&Path>) -> Re
                 continue;
             }
         };
-        // Each line is "<hash> *<path>".
-        let own: HashSet<&str> = sums
-            .lines()
-            .filter_map(|line| line.split_once(" *").map(|(_, path)| path))
-            .chain([SUMS])
-            .collect();
+        let own = files_named(&sums);
         for (relative, path) in files_not_named(release, &own, &mut problems) {
             let modified = std::fs::metadata(&path)
                 .and_then(|file| file.modified())
@@ -388,9 +429,20 @@ fn carry_player_files(shelf: &Path, home: &Path, last_used: Option<&Path>) -> Re
             }
         }
     }
-    for (relative, (_, path)) in newest {
+    // The new release's own files stay as its pack has them.
+    let home_sums = std::fs::read_to_string(home.join(SUMS)).unwrap_or_default();
+    let home_own = files_named(&home_sums);
+    for (relative, (modified, path)) in newest {
+        if home_own.contains(relative.to_string_lossy().replace('\\', "/").as_str()) {
+            continue;
+        }
+        // A copy an earlier try made is replaced if the file changed since, as the player
+        // plays on in the earlier release until this one is whole.
         let to = home.join(&relative);
-        if to.exists() {
+        let is_as_new = std::fs::metadata(&to)
+            .and_then(|file| file.modified())
+            .is_ok_and(|kept| kept >= modified);
+        if is_as_new {
             continue;
         }
         let copied = to
@@ -410,6 +462,15 @@ fn carry_player_files(shelf: &Path, home: &Path, last_used: Option<&Path>) -> Re
             problems.join("; ")
         ))
     }
+}
+
+/// The paths a release's list of its own files, `sums`, names, with the list itself. Each line
+/// is "<hash> *<path>".
+fn files_named(sums: &str) -> HashSet<&str> {
+    sums.lines()
+        .filter_map(|line| line.split_once(" *").map(|(_, path)| path))
+        .chain([SUMS])
+        .collect()
 }
 
 /// The files in `release`'s folder that `own`, its list of its own files, does not name, and
@@ -570,6 +631,61 @@ mod tests {
         Ok(())
     }
 
+    /// A carry that failed part way, after which the player played on in the earlier release,
+    /// carries the save as it is now at the next try, not the copy the failed one made.
+    #[test]
+    fn a_save_changed_after_a_failed_carry_comes_over_as_it_is_now() -> std::io::Result<()> {
+        let shelf = scratch("carry-again");
+        let files = [(SAVE, "before"), ("config/controls.json", "keys")];
+        let old = earlier_release(&shelf, "0.1.0", &files, 100)?;
+        let new = shelf.join("B3313Recompiled-0.2.0-windows-x64");
+        std::fs::create_dir_all(&new)?;
+        // A file where the settings' folder must go.
+        std::fs::write(new.join("config"), "in the way")?;
+        let first = carry_player_files(&shelf, &new, None);
+        let copied = std::fs::read_to_string(new.join(SAVE))?;
+        // Played on in the earlier release, then the way cleared and the install tried again.
+        std::fs::write(old.join(SAVE), "after")?;
+        // Later than the copy, which a system may have stamped with the time it was made.
+        std::fs::File::options()
+            .write(true)
+            .open(old.join(SAVE))?
+            .set_modified(SystemTime::now() + Duration::from_secs(60))?;
+        std::fs::remove_file(new.join("config"))?;
+        let second = carry_player_files(&shelf, &new, None);
+        let save = std::fs::read_to_string(new.join(SAVE))?;
+        std::fs::remove_dir_all(&shelf)?;
+        assert!(first.is_err(), "{first:?}");
+        assert_eq!(copied, "before");
+        assert!(second.is_ok(), "{second:?}");
+        assert_eq!(save, "after");
+        Ok(())
+    }
+
+    /// A download writes to a part of its own, and removes those earlier downloads left, as
+    /// one whose panel closed before it ended: never the release's other files.
+    #[test]
+    fn a_download_leaves_no_part_of_an_earlier_one() -> std::io::Result<()> {
+        let shelf = scratch("parts");
+        std::fs::create_dir_all(shelf.join(RELEASE.folder))?;
+        let zip = shelf.join(format!("{}.zip", RELEASE.folder));
+        let (one, other) = (super::part_for(&zip), super::part_for(&zip));
+        let left = [one.clone(), shelf.join(format!("{}.part", RELEASE.folder))];
+        for part in &left {
+            std::fs::write(part, "half")?;
+        }
+        let marker = shelf.join(format!("{}.unpacked", RELEASE.folder));
+        std::fs::write(&marker, "kept")?;
+        super::remove_parts(&zip);
+        let still_there: Vec<bool> = left.iter().map(|part| part.exists()).collect();
+        let kept = marker.exists() && shelf.join(RELEASE.folder).is_dir();
+        std::fs::remove_dir_all(&shelf)?;
+        assert_ne!(one, other);
+        assert_eq!(still_there, [false, false]);
+        assert!(kept, "a file of the release's was removed");
+        Ok(())
+    }
+
     /// A release whose program is chosen refuses a game it does not play, in words; any other
     /// program, and a game not known, are left to the program to judge.
     #[test]
@@ -704,8 +820,16 @@ mod tests {
         std::fs::write(old.join("assets").join("a.ttf"), b"old font")?;
         std::fs::write(old.join("saves").join("b3313.a2ae.mp.bin"), b"save")?;
         std::fs::write(old.join("graphics.json"), b"old settings")?;
-        std::fs::write(new.join("SHA256SUMS.txt"), "00 *B3313LiveRecompiled.exe\n")?;
+        std::fs::write(
+            new.join("SHA256SUMS.txt"),
+            "00 *B3313LiveRecompiled.exe\n00 *graphics.json\n",
+        )?;
+        // The new pack's own settings, older than the player's: still its own.
         std::fs::write(new.join("graphics.json"), b"new settings")?;
+        std::fs::File::options()
+            .write(true)
+            .open(new.join("graphics.json"))?
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))?;
         carry_player_files(&shelf, &new, None).map_err(std::io::Error::other)?;
         assert_eq!(
             std::fs::read(new.join("saves").join("b3313.a2ae.mp.bin"))?,

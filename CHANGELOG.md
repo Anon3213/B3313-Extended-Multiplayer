@@ -118,7 +118,9 @@ other of new games, so each must be this version or newer.
   one.** With several releases downloaded before, it took them from whichever the system
   listed first, the oldest by its name; now from the one you played last, or else each file
   from where it is newest. The ROMs it stored are not copied again, and a file that could not
-  be copied is said, and the release is unpacked again at the next try.
+  be copied is said, and the release is unpacked again at the next try, which copies again
+  each file you changed since in the release you played on, rather than keeping the older
+  copy. A download left unfinished by a panel closed during it no longer spoils the next.
 - **A download of the recompiled game that stalls ends**, after a minute at under 1 KB a
   second or 30 seconds without reaching GitHub, where it waited for good.
 - **The downloaded recompiled game is not started for a version it does not play:** B3313
