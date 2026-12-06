@@ -130,6 +130,16 @@ impl Table {
         (outfit, returning): (Option<Outfit>, Option<Token>),
     ) {
         self.hello(port);
+        self.introduce(port, name, (outfit, returning));
+    }
+
+    /// The bridge at `port`, let in, says who its player is.
+    pub(crate) fn introduce(
+        &mut self,
+        port: u16,
+        name: &str,
+        (outfit, returning): (Option<Outfit>, Option<Token>),
+    ) {
         let introduce = Packet::Introduce {
             name: Name::new(name),
             outfit,

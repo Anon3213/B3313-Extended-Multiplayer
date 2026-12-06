@@ -166,6 +166,12 @@ impl StarRecord {
         self.stars.iter().find(|known| known.is(star))
     }
 
+    /// Every star known.
+    #[must_use]
+    pub fn stars(&self) -> &[KnownStar] {
+        &self.stars
+    }
+
     /// Takes a place a warp took a player to, past the menus, and says whether the record
     /// changed. A place past what the record holds is not taken.
     pub fn reached(&mut self, place: (i16, u8)) -> bool {
