@@ -130,7 +130,7 @@ impl Recomp {
 /// Starts the program with no console window of its own, which a program built as a console
 /// one would open when started from the panel.
 #[cfg(windows)]
-fn no_console(command: &mut Command) {
+pub(crate) fn no_console(command: &mut Command) {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);

@@ -31,6 +31,11 @@ use gpui::{
     Window, div, prelude::*,
 };
 use std::collections::VecDeque;
+#[cfg(windows)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 /// How often the page looks for the emulator while not joined.
@@ -193,6 +198,9 @@ pub(super) struct Play {
     changes: Option<Result<Vec<Change>, String>>,
     /// Whether the multiplayer ROM is being built from the player's files right now.
     building: bool,
+    /// The bytes of the recompiled game downloaded so far, while it is being downloaded.
+    #[cfg(windows)]
+    downloading: Option<Arc<AtomicU64>>,
     pub(super) bridge: Option<Bridge>,
     /// Games beside the player's for bots to play in the same session (the Bots page).
     pub(super) bots: BotGames,
@@ -337,6 +345,8 @@ impl Play {
             launcher: None,
             changes: None,
             building: false,
+            #[cfg(windows)]
+            downloading: None,
             bridge: None,
             bots: BotGames::default(),
             state: PlayState::Idle,
@@ -1028,6 +1038,88 @@ impl Panel {
             });
         })
         .detach();
+    }
+
+    /// Downloads the recompiled game this panel pins, off the panel's own thread, and chooses
+    /// it once it is checked and unpacked; one already unpacked is chosen at once.
+    #[cfg(windows)]
+    fn download_recomp(&mut self, cx: &mut Context<Self>) {
+        use b3313_bridge::recomp_download::RELEASE;
+        if self.play.downloading.is_some() {
+            return;
+        }
+        let Some(folder) = b3313_bridge::files::folder() else {
+            self.report_problem("There is no folder to keep the recompiled game in.".to_owned());
+            return;
+        };
+        let progress = Arc::new(AtomicU64::new(0));
+        self.play.downloading = Some(Arc::clone(&progress));
+        let fetched = Arc::clone(&progress);
+        let installed = cx
+            .background_executor()
+            .spawn(async move { RELEASE.install(&folder, &fetched) });
+        // The bytes shown go on changing while the download runs.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let going = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.play.downloading.is_some()
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let installed = installed.await;
+            let _ = this.update(cx, |this, cx| {
+                this.play.downloading = None;
+                match installed {
+                    Ok(program) => {
+                        this.preferences.recomp = Some(program);
+                        this.save_preferences();
+                        let ready = format!("B3313 Recompiled {} is ready", RELEASE.version);
+                        this.show_toast(ToastTone::Success, ready);
+                    }
+                    Err(message) => this.report_problem(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The button that downloads the recompiled game, or how far its download is.
+    #[cfg(windows)]
+    fn recomp_download_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        use b3313_bridge::recomp_download::RELEASE;
+        // By kilobytes, which a u32 holds for any download.
+        let megabytes =
+            |bytes: u64| f64::from(u32::try_from(bytes / 1024).unwrap_or(u32::MAX)) / 1024.0;
+        if let Some(progress) = &self.play.downloading {
+            let got = progress.load(Ordering::Relaxed);
+            let text = format!(
+                "Downloading… {:.1} of {:.1} MB",
+                megabytes(got),
+                megabytes(RELEASE.size)
+            );
+            return div().one_line().child(text).into_any_element();
+        }
+        Button::new("recomp-download", "Download")
+            .small()
+            .tooltip(format!(
+                "Downloads B3313 Recompiled {} ({:.0} MB) from its GitHub releases, checks it \
+                 and plays it in place of the emulator. It plays the A2AE version alone.",
+                RELEASE.version,
+                megabytes(RELEASE.size)
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.download_recomp(cx);
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     pub(super) fn render_play(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1806,6 +1898,12 @@ impl Panel {
                     cx.notify();
                 }))
         });
+        // The recompiled game can be downloaded in place of chosen, until it is chosen.
+        #[cfg(windows)]
+        let download =
+            (file == GameFile::Recomp && path.is_none()).then(|| self.recomp_download_button(cx));
+        #[cfg(not(windows))]
+        let download: Option<AnyElement> = None;
         let text = match path {
             _ if file == GameFile::OwnRom && self.play.building => "Building…".to_owned(),
             Some(path) => display_name(path),
@@ -1838,7 +1936,8 @@ impl Panel {
                                 Self::choose_game_file(file, window, cx);
                             })),
                     )
-                    .children(clear),
+                    .children(clear)
+                    .children(download),
             )
     }
 

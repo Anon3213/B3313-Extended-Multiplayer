@@ -42,6 +42,8 @@ pub mod process;
 pub mod progress;
 pub mod ram;
 mod recomp;
+#[cfg(windows)]
+pub mod recomp_download;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod session;
 #[cfg(any(windows, target_os = "linux"))]
