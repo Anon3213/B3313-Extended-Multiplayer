@@ -137,6 +137,11 @@ pub const WARPS_TURNED_OFF: &str = "Warps are turned off in this session: /warp,
 /// What the sender of a warp under way is told as warps are turned off.
 pub const STOPPED_FOR_WARPS: &str = "Stopped: warps were turned off in this session.";
 
+/// What a player or a bot is told of a warp, and the sender of one under way as it stops,
+/// while a game the session plays holds warps off, which it does until it ends.
+pub const WARPS_OFF_FOR_GAME: &str = "Warps are off until the game ends.";
+pub const STOPPED_FOR_GAME: &str = "Stopped: warps are off until the game ends.";
+
 /// What a line typed for the chat asks of this player's own game, if it is one of the
 /// commands the bridge carries out itself: None for any other line, which goes to the server.
 /// A command with something wrong in it is the words that say what.
@@ -706,10 +711,12 @@ impl Progress {
 struct Following {
     player: PlayerId,
     name: String,
-    /// Where the player was last seen, and when.
+    /// Where the player was last seen, and when: first as the order was given, so that one
+    /// gone before the next look is given up on in time too.
     last: Option<((i16, u8), [f32; 3], Instant)>,
-    /// Where they left this area, and since when Mario has tried to leave by it.
-    exit: Option<([f32; 3], Instant)>,
+    /// Where they left an area, which, and since when Mario has tried to leave by it: an exit
+    /// of an area Mario is no longer in is none.
+    exit: Option<((i16, u8), [f32; 3], Instant)>,
     warping: Option<Warping>,
     progress: Progress,
 }
@@ -954,7 +961,7 @@ impl Travel {
                 Kind::Follow(Following {
                     player: other.player,
                     name: other.name.clone(),
-                    last: None,
+                    last: Some((other.place, other.position, seen.now)),
                     exit: None,
                     warping: None,
                     progress: Progress::default(),
@@ -1182,14 +1189,21 @@ impl Travel {
             return Ok(Turn::Going);
         }
         // They are elsewhere: by the way they left, if it was from here, or else by a warp.
+        // Mario may have left the area of an exit by another way meanwhile.
+        if following
+            .exit
+            .is_some_and(|(place, ..)| place != seen.place)
+        {
+            following.exit = None;
+        }
         if following.exit.is_none()
             && let Some((place, position, _)) = before
             && place == seen.place
         {
-            following.exit = Some((position, seen.now));
+            following.exit = Some((place, position, seen.now));
         }
         match following.exit {
-            Some((at, since)) if seen.now.saturating_duration_since(since) < EXIT_PATIENCE => {
+            Some((_, at, since)) if seen.now.saturating_duration_since(since) < EXIT_PATIENCE => {
                 let near = flat_distance(seen.mario.position, at) <= EXIT_REACH;
                 let pad = self.steer.toward(&seen.mario, at, seen.now, near);
                 self.hold(moves, pad)?;
@@ -1835,6 +1849,66 @@ mod tests {
         travel.step(&seen(late, (9, 1), 3, at_painting, &gone), &mut record)?;
         assert_eq!(record.done, ["warp 9-2 node 0xa"]);
         assert_eq!(travel.doing().as_deref(), Some("following Luigi"));
+        Ok(())
+    }
+
+    /// A follower that comes to another area than the one Luigi left by an exit does not steer
+    /// for that exit where it is not: it warps after him.
+    #[test]
+    fn a_follower_in_another_area_than_the_exit_warps_after_the_player() -> io::Result<()> {
+        let start = Instant::now();
+        let mut record = Record {
+            areas: vec![area(1, &[0x0A]), area(2, &[0x0A]), area(3, &[0x0A])],
+            ..Record::default()
+        };
+        let mut travel = Travel::default();
+        let here = [0.0; 3];
+        let east = [other("Luigi", (9, 1), [1000.0, 0.0, 0.0])];
+        send(
+            &mut travel,
+            Order::Follow("Luigi".into()),
+            Origin::Chat,
+            &seen(start, (9, 1), 3, here, &east),
+            &mut record,
+        )?;
+        travel.step(&seen(start, (9, 1), 3, here, &east), &mut record)?;
+        let gone = [other("Luigi", (9, 2), [0.0; 3])];
+        travel.step(&seen(start, (9, 1), 3, here, &gone), &mut record)?;
+        assert_eq!(record.held.last().map(|pad| pad.stick), Some([80, 0]));
+
+        // Mario falls into area 3 on his way, long before his patience with the exit is over.
+        let soon = start + Duration::from_secs(1);
+        travel.step(&seen(soon, (9, 3), 4, here, &gone), &mut record)?;
+        travel.step(&seen(soon, (9, 3), 4, here, &gone), &mut record)?;
+        assert_eq!(record.done, ["warp 9-2 node 0xa"]);
+        Ok(())
+    }
+
+    /// A player gone from every level before the follower first looks for them is given up
+    /// on in time, as one gone later is.
+    #[test]
+    fn a_player_gone_before_the_first_look_is_given_up_on() -> io::Result<()> {
+        let start = Instant::now();
+        let mut record = Record::default();
+        let mut travel = Travel::default();
+        let here = [0.0; 3];
+        let near = [other("Luigi", (9, 1), [0.0, 0.0, -200.0])];
+        send(
+            &mut travel,
+            Order::Follow("Luigi".into()),
+            Origin::Chat,
+            &seen(start, (9, 1), 3, here, &near),
+            &mut record,
+        )?;
+        let late = start + super::LOST_AFTER + Duration::from_secs(1);
+        let reports = travel.step(&seen(late, (9, 1), 3, here, &[]), &mut record)?;
+        assert!(
+            reports
+                .iter()
+                .any(|report| !report.done && report.words.contains("Lost Luigi")),
+            "{reports:?}"
+        );
+        assert_eq!(travel.doing(), None);
         Ok(())
     }
 

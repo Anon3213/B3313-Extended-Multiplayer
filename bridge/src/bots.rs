@@ -49,6 +49,17 @@ pub const API_VERSION: u8 = 2;
 /// what it is sent before it gives the connection up.
 const LINE_MOST: usize = 64 * 1024;
 const OUTBOX_MOST: usize = 4 * 1024 * 1024;
+/// The most a bot may have waiting unread before a picture it asks for is refused: one more
+/// picture is several hundred KB, and the session's thread makes it.
+const OUTBOX_FOR_A_PICTURE: usize = 512 * 1024;
+/// The most requests taken from a bot in one poll; the rest wait in its inbox for the next.
+/// Each is answered on the session's thread, which must go on with the game between them.
+const LINES_PER_POLL: usize = 32;
+/// The most requests kept open for their answer: a bot that sends faster than it is answered
+/// is not kept track of without end.
+const OPEN_MOST: usize = 1024;
+/// The longest period a bot may watch the state at: a day.
+const WATCH_SLOWEST: Duration = Duration::from_hours(24);
 /// How long a connection has to say hello. One bot plays at a time, so a program that opened
 /// the port and says nothing, or a bot that hung, would otherwise keep the real one out.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
@@ -628,14 +639,33 @@ struct Client {
 pub const BOTS_TURNED_OFF: &str = "Bots are turned off in this session: no bot may play a game \
                                    in it until they are allowed again.";
 
+/// An error the bridge sends just before it closes the connection: `closing` tells it from a
+/// refusal (`Bots::refuse`), which leaves the connection open.
+fn parting(why: &str) -> Value {
+    Value::object([
+        ("type", "error".into()),
+        ("error", why.into()),
+        ("closing", true.into()),
+    ])
+}
+
+/// A request still to be answered.
+#[derive(Debug)]
+struct Open {
+    ticket: u32,
+    /// The `id` the bot gave it, if any, which its answers carry as `re`.
+    id: Option<Value>,
+    /// Whether it was said to be under way, as a warp or a press, and waits for its `done`.
+    under_way: bool,
+}
+
 /// The bot API's port, and the bot connected to it, if one is.
 #[derive(Debug)]
 pub struct Bots {
     listener: TcpListener,
     client: Option<Client>,
     next_ticket: u32,
-    /// Each request still to be answered: its ticket, and the `id` the bot gave it, if any.
-    open: Vec<(u32, Option<Value>)>,
+    open: Vec<Open>,
     /// Why no bot may play now, while none may: the port stays open, so that a bot is told
     /// why, and not only that nothing listens.
     off: Option<&'static str>,
@@ -685,16 +715,16 @@ impl Bots {
     }
 
     /// Takes a new connection, and what the bot sent since the last call: the requests the
-    /// session must answer. The bot is let go if it closed the connection, or sent a line that
-    /// is not JSON before its hello; the returned flag says one was, so that what it held is
-    /// let go too.
+    /// session must answer, `LINES_PER_POLL` at most, the rest kept for the next call. The bot
+    /// is let go if it closed the connection, or sent a line that is not JSON before its
+    /// hello; the returned flag says one was, so that what it held is let go too. A bot that
+    /// closed the connection is not waited for: what it sent past those is dropped.
     pub fn poll(&mut self, now: Instant) -> (Vec<Asked>, bool) {
         if let Some(why) = self.off
             && self.has_bot()
         {
             // Told unasked, with no `re`: an error that answers nothing it sent.
-            let parting = Value::object([("type", "error".into()), ("error", why.into())]);
-            self.send(&parting);
+            self.send(&parting(why));
             self.close();
             return (Vec::new(), true);
         }
@@ -704,14 +734,24 @@ impl Bots {
         };
         let mut closed = read_into(&mut client.stream, &mut client.inbox);
         let mut lines = Vec::new();
-        while let Some(end) = client.inbox.iter().position(|&byte| byte == b'\n') {
-            let line: Vec<u8> = client.inbox.drain(..=end).collect();
-            lines.push(String::from_utf8_lossy(&line).trim().to_owned());
+        let mut taken = 0;
+        while lines.len() < LINES_PER_POLL {
+            let rest = client.inbox.get(taken..).unwrap_or_default();
+            let Some(end) = rest.iter().position(|&byte| byte == b'\n') else {
+                break;
+            };
+            let line = String::from_utf8_lossy(rest.get(..end).unwrap_or_default());
+            let line = line.trim();
+            if !line.is_empty() {
+                lines.push(line.to_owned());
+            }
+            taken += end + 1;
         }
+        client.inbox.drain(..taken);
         // A line this long without its end is no request.
-        closed |= client.inbox.len() > LINE_MOST;
+        closed |= client.inbox.len() > LINE_MOST && !client.inbox.contains(&b'\n');
         let mut asked = Vec::new();
-        for line in lines.iter().filter(|line| !line.is_empty()) {
+        for line in &lines {
             match self.take_line(line, now) {
                 Ok(Some(one)) => asked.push(one),
                 Ok(None) => {}
@@ -746,15 +786,10 @@ impl Bots {
     fn accept(&mut self, now: Instant) {
         while let Ok((mut stream, _)) = self.listener.accept() {
             if self.client.is_some() {
-                let busy = Value::object([
-                    ("type", "error".into()),
-                    (
-                        "error",
-                        "another bot is playing this game: one bot plays a game at a time, so \
-                         close the other, or use another bot game's port"
-                            .into(),
-                    ),
-                ]);
+                let busy = parting(
+                    "another bot is playing this game: one bot plays a game at a time, so close \
+                     the other, or use another bot game's port",
+                );
                 let _ = writeln!(stream, "{busy}");
                 continue;
             }
@@ -792,8 +827,8 @@ impl Bots {
         match request {
             Err(_) if !greeted => Err(()),
             // Answered with why, and the connection closed with it.
-            Ok(Ok(Request::Hello)) if self.off.is_some() => {
-                self.refuse(ticket, self.off.unwrap_or_default());
+            Ok(Ok(Request::Hello)) if let Some(why) = self.off => {
+                self.answer(ticket, parting(why), true);
                 Err(())
             }
             Ok(Ok(Request::Hello)) => {
@@ -816,8 +851,8 @@ impl Bots {
             Ok(Err(every)) => {
                 let period = every.filter(|&seconds| seconds > 0.0).map(|seconds| {
                     Duration::try_from_secs_f64(seconds)
-                        .unwrap_or(WATCH_FASTEST)
-                        .max(WATCH_FASTEST)
+                        .unwrap_or(WATCH_SLOWEST)
+                        .clamp(WATCH_FASTEST, WATCH_SLOWEST)
                 });
                 if let Some(client) = &mut self.client {
                     client.watch = period.map(|period| (period, now));
@@ -832,10 +867,16 @@ impl Bots {
     fn ticket(&mut self, id: Option<Value>) -> u32 {
         let ticket = self.next_ticket;
         self.next_ticket = self.next_ticket.wrapping_add(1).max(1);
-        self.open.push((ticket, id));
-        // A bot that sends faster than it is answered is not kept track of without end.
-        if self.open.len() > 1024 {
-            self.open.remove(0);
+        self.open.push(Open {
+            ticket,
+            id,
+            under_way: false,
+        });
+        if self.open.len() > OPEN_MOST {
+            // The oldest still to be answered at all goes first: one under way, as a follow
+            // that may last the whole session, is still to be told its `done` under its id.
+            let oldest = self.open.iter().position(|open| !open.under_way);
+            self.open.remove(oldest.unwrap_or(0));
         }
         ticket
     }
@@ -844,14 +885,16 @@ impl Bots {
     /// `re`. A ticket of a request that is still under way, as a warp, stays open for its
     /// `done`; `close` says this is the last answer.
     fn answer(&mut self, ticket: u32, mut answer: Value, close: bool) {
-        let index = self.open.iter().position(|(open, _)| *open == ticket);
+        let index = self.open.iter().position(|open| open.ticket == ticket);
         let id = index.and_then(|index| {
-            let id = self.open.get(index).and_then(|(_, id)| id.clone());
             if close {
-                self.open.remove(index);
+                return Some(self.open.remove(index).id);
             }
-            id
+            let open = self.open.get_mut(index)?;
+            open.under_way = true;
+            Some(open.id.clone())
         });
+        let id = id.flatten();
         if let Some(id) = id {
             answer.insert("re", id);
         }
@@ -869,9 +912,15 @@ impl Bots {
         self.answer(ticket, answer, false);
     }
 
-    /// Request `ticket` cannot be done, for the reason given.
+    /// Request `ticket` cannot be done, for the reason given. The connection stays open, as
+    /// `closing` says: a bot tells it from an error the bridge sends as it closes, though
+    /// neither has a `re` when the request had no `id`.
     pub fn refuse(&mut self, ticket: u32, why: &str) {
-        let answer = Value::object([("type", "error".into()), ("error", why.into())]);
+        let answer = Value::object([
+            ("type", "error".into()),
+            ("error", why.into()),
+            ("closing", false.into()),
+        ]);
         self.answer(ticket, answer, true);
     }
 
@@ -899,11 +948,25 @@ impl Bots {
         };
         match &mut client.watch {
             Some((period, next)) if now >= *next => {
-                *next = now + *period;
+                // A period is a day at most, which no clock is near the end of; but past its
+                // end the bot is sent the state no more, rather than the bridge stopping.
+                match now.checked_add(*period) {
+                    Some(then) => *next = then,
+                    None => client.watch = None,
+                }
                 true
             }
             _ => false,
         }
+    }
+
+    /// Whether the bot has so much it has not read waiting that it is not to be sent a
+    /// picture more.
+    #[must_use]
+    pub fn is_backed_up(&self) -> bool {
+        self.client
+            .as_ref()
+            .is_some_and(|client| client.outbox.len() > OUTBOX_FOR_A_PICTURE)
     }
 
     fn send(&mut self, message: &Value) {
@@ -1420,6 +1483,11 @@ mod tests {
         let wrong = next(&mut reader)?;
         assert_eq!(wrong.get("type").and_then(Value::as_str), Some("error"));
         assert_eq!(wrong.get("re"), None);
+        assert_eq!(
+            wrong.get("closing"),
+            Some(&Value::Bool(false)),
+            "the connection stays"
+        );
         assert!(bots.has_bot());
 
         // A second bot is told this game has one, and the first goes on.
@@ -1430,10 +1498,9 @@ mod tests {
         let until = Instant::now() + Duration::from_millis(200);
         poll_until(&mut bots, |_, _| Instant::now() > until);
         let mut second = BufReader::new(second);
-        assert_eq!(
-            next(&mut second)?.get("type").and_then(Value::as_str),
-            Some("error")
-        );
+        let busy = next(&mut second)?;
+        assert_eq!(busy.get("type").and_then(Value::as_str), Some("error"));
+        assert_eq!(busy.get("closing"), Some(&Value::Bool(true)));
         assert!(bots.has_bot());
 
         // Gone, it is let go, and what it held must be too.
@@ -1503,9 +1570,89 @@ mod tests {
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        assert_eq!(told.get("closing"), Some(&Value::Bool(true)), "{words}");
         let mut rest = String::new();
         let closed = reader.read_line(&mut rest).is_ok_and(|read| read == 0);
         Ok((words.to_owned(), closed))
+    }
+
+    /// A bot that sends a flood of requests has them taken a few at a time, so the session
+    /// goes on with the game between them, and none is lost.
+    #[test]
+    fn a_flood_of_requests_is_taken_a_few_at_a_time() -> Result<(), Box<dyn std::error::Error>> {
+        let mut bots = Bots::open(0)?;
+        let mut bot = TcpStream::connect(bots.address()?)?;
+        let says =
+            (0..100).map(|id| format!("{{\"type\":\"say\",\"text\":\"hi\",\"id\":{id}}}\n\n"));
+        let flood: String = std::iter::once("{\"type\":\"hello\"}\n".to_owned())
+            .chain(says)
+            .collect();
+        bot.write_all(flood.as_bytes())?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut all = 0;
+        while all < 101 && Instant::now() < deadline {
+            let (asked, lost) = bots.poll(Instant::now());
+            assert!(!lost);
+            assert!(asked.len() <= super::LINES_PER_POLL, "{}", asked.len());
+            all += asked.len();
+        }
+        assert_eq!(all, 101);
+        Ok(())
+    }
+
+    /// A bot that has much it has not read waiting is backed up, and is sent no picture more
+    /// until it reads.
+    #[test]
+    fn a_bot_that_does_not_read_is_backed_up() -> Result<(), Box<dyn std::error::Error>> {
+        let mut bots = Bots::open(0)?;
+        let mut bot = TcpStream::connect(bots.address()?)?;
+        writeln!(bot, r#"{{"type":"hello"}}"#)?;
+        poll_until(&mut bots, |asked, _| !asked.is_empty());
+        assert!(!bots.is_backed_up());
+        let news = Value::object([("type", "chat".into()), ("text", "x".repeat(1000).into())]);
+        // Not yet written: what waits in the outbox, as for a bot whose connection is full.
+        for _ in 0..=super::OUTBOX_FOR_A_PICTURE / 1000 {
+            bots.tell(&news);
+        }
+        assert!(bots.is_backed_up());
+        Ok(())
+    }
+
+    /// A bot may ask to watch at any period, however long, and is sent the state at most once
+    /// a day, rather than the bridge stopping at a time past the clock's end.
+    #[test]
+    fn a_watch_of_any_period_is_kept_to_a_day() -> Result<(), Box<dyn std::error::Error>> {
+        let mut bots = Bots::open(0)?;
+        let mut bot = TcpStream::connect(bots.address()?)?;
+        writeln!(bot, r#"{{"type":"hello"}}"#)?;
+        writeln!(bot, r#"{{"type":"watch","every":1.8e19}}"#)?;
+        poll_until(&mut bots, |asked, _| !asked.is_empty());
+        let until = Instant::now() + Duration::from_millis(100);
+        poll_until(&mut bots, |_, _| Instant::now() > until);
+        let now = Instant::now();
+        assert!(bots.is_watch_due(now), "the first at once");
+        assert!(!bots.is_watch_due(now + Duration::from_secs(3600)));
+        assert!(bots.is_watch_due(now + super::WATCH_SLOWEST));
+        Ok(())
+    }
+
+    /// Requests that are never answered make room for more, but a request under way, which
+    /// may be a follow that lasts the session, keeps its id for its `done`.
+    #[test]
+    fn a_request_under_way_is_not_forgotten_for_newer_ones() -> Result<(), std::io::Error> {
+        let mut bots = Bots::open(0)?;
+        let following = bots.ticket(Some(Value::Number(7.0)));
+        bots.started(following, "Following.");
+        for _ in 0..super::OPEN_MOST + 100 {
+            bots.ticket(None);
+        }
+        assert_eq!(bots.open.len(), super::OPEN_MOST);
+        let kept = bots.open.iter().find(|open| open.ticket == following);
+        assert_eq!(
+            kept.and_then(|open| open.id.clone()),
+            Some(Value::Number(7.0))
+        );
+        Ok(())
     }
 
     /// While a session has bots turned off, a bot playing is told why and let go, which lets

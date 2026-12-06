@@ -83,6 +83,30 @@ other of new games, so each must be this version or newer.
   its players play. A program that refuses the ROM is reported in its own words.
 - The command line's bridge says "Started the game" when it starts one, no longer naming
   RetroArch, which it may not be.
+- **Security, for bots:** a bot could give a command only the host or a moderator may, as
+  `/end`, by putting a character the chat cannot carry, or a space, before its slash. The
+  line is now judged as the server will read it. Every such command is refused to a bot,
+  the games' `/hide`, `/race`, `/hunt`, `/whereami`, `/tag`, `/endgame` and `/timer start`
+  among them.
+- **A model playing through `b3313-bridge mcp` is no longer told the names of players it
+  does not hear** in the bridge's refusals and in what Mario is doing, nor of a player who
+  has left the level since it last looked. A player whose name is one or two letters no
+  longer turns other words into numbers.
+- **A bot may not `heal` during a hunt or hide-and-seek**, which count deaths. While a game
+  holds warps off, a warp is refused with "Warps are off until the game ends."
+- **Bots:** an error the bridge sends as it closes the connection says `"closing":true`, and
+  any other `"closing":false`. A request sent before `hello` is refused at once, not when the
+  bot says hello. A bot that sends a flood of requests, or asks to `watch` at a period of
+  years, no longer holds up or stops its player's game. A picture is refused while much of
+  what the bot was sent is unread, and, refused because the screen is black, says to ask
+  again. A `follow` of a player who is gone before Mario sets off gives up in time, and a
+  follower that comes to another area than the one the player left by warps after them.
+- `/track` no longer says `/goto` takes you to the player tracked without saying that only
+  works while warps are on.
+- A reading of the game for a bot, the minimap or `/follow` that meets a pointer the game left
+  half made, as between two areas, now finds nothing there, and no longer interrupts the
+  player's session. A bot's `heal` and a warp no longer undo a change the game made to the
+  rest of the memory they write at the same moment.
 
 ## 0.5.2
 
