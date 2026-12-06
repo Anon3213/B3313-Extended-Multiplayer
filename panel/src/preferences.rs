@@ -719,10 +719,20 @@ impl Preferences {
             .map_or("off".to_owned(), |port| port.to_string());
         let _ = writeln!(text, "bot_port = {bot_port}");
         let _ = writeln!(text, "alert_sound = {}", self.alert_sound);
-        // Before the servers, or the first server would take them for its own when read.
-        for (key, value) in &self.unknown {
-            let _ = writeln!(text, "{key} = {value}");
-        }
+        self.format_servers(&mut text);
+        text
+    }
+
+    /// The lines of a newer panel's settings and then of the recent servers, each followed by
+    /// its own: what follows a server line is read as that server's.
+    fn format_servers(&self, text: &mut String) {
+        let unknown = |text: &mut String, lines: &[(String, String)]| {
+            for (key, value) in lines {
+                let _ = writeln!(text, "{key} = {value}");
+            }
+        };
+        // Before the servers, or the last server would take them for its own when read.
+        unknown(text, &self.unknown);
         for server in &self.servers {
             let _ = writeln!(text, "server = {}", server.address);
             if let Some(password) = &server.password {
@@ -731,11 +741,8 @@ impl Preferences {
             if let Some(password) = &server.host_password {
                 let _ = writeln!(text, "server_host_password = {password}");
             }
-            for (key, value) in &server.unknown {
-                let _ = writeln!(text, "{key} = {value}");
-            }
+            unknown(text, &server.unknown);
         }
-        text
     }
 
     /// Puts `address` first among the recent servers, with its passwords if the player wants
@@ -1227,8 +1234,11 @@ mod tests {
         assert_eq!(Preferences::parse(&written), read);
         // Joined again, the server keeps what the newer panel keeps with it.
         read.remember_server("b:2", None);
-        assert_eq!(read.servers[0].unknown, pair("future_color", "blue"));
-        assert_eq!(read.servers[1].unknown, pair("future_color", "red"));
+        let remembered: Vec<_> = read.servers.iter().map(|s| s.unknown.clone()).collect();
+        assert_eq!(
+            remembered,
+            [pair("future_color", "blue"), pair("future_color", "red")]
+        );
     }
 
     #[test]
