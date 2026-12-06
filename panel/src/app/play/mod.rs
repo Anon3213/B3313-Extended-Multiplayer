@@ -92,7 +92,7 @@ impl PlayState {
     /// Its words, for a session that plays the recompiled game if `recomp`, else the emulator.
     /// Every place that shows the state takes them from here, adding what it knows: the
     /// player's name, the server, the time.
-    pub(super) const fn words(&self, recomp: bool) -> StateWords {
+    const fn words(&self, recomp: bool) -> StateWords {
         let (headline, meaning, standing) = match self {
             Self::Idle => ("Not joined", "not in a session", Standing::Out),
             Self::WaitingForGame if recomp => (
@@ -187,13 +187,16 @@ pub(super) struct Play {
     /// The recompiled game's download, while it is under way.
     #[cfg(windows)]
     downloading: Option<RecompDownload>,
-    pub(super) bridge: Option<Bridge>,
+    bridge: Option<Bridge>,
     /// Games beside the player's for bots to play in the same session (the Bots page).
     pub(super) bots: BotGames,
     pub(super) state: PlayState,
     /// Whether the session under way, or the last, plays the recompiled game: as Join chose
     /// it, whatever is chosen on the Game card since.
-    pub(super) recomp: bool,
+    recomp: bool,
+    /// The outfit the server first gave the player by their number while the preferences held
+    /// none, not theirs to keep under another number either (`outfit_chosen_in_game`).
+    given_outfit: Option<Outfit>,
     /// The second of the session's clock that was last drawn: see `Panel::poll_play`.
     shown_second: u64,
     /// The server joined, as typed.
@@ -292,6 +295,7 @@ impl Play {
             bots: BotGames::default(),
             state: PlayState::Idle,
             recomp: false,
+            given_outfit: None,
             shown_second: 0,
             server: String::new(),
             link: None,
@@ -621,7 +625,9 @@ impl Panel {
         let PlayState::Playing { player, .. } = self.play.state else {
             return;
         };
-        if let Some(chosen) = outfit_chosen_in_game(self.preferences.player_outfit, worn, player) {
+        let kept = self.preferences.player_outfit;
+        let given = &mut self.play.given_outfit;
+        if let Some(chosen) = outfit_chosen_in_game(kept, worn, player, given) {
             self.preferences.player_outfit = Some(chosen);
             self.save_preferences();
         }
@@ -779,6 +785,7 @@ impl Panel {
                 self.play.bridge = Some(bridge);
                 self.play.server = server;
                 self.play.recomp = starts_recomp;
+                self.play.given_outfit = None;
                 self.play.state = PlayState::Joining;
                 self.play.chat.clear();
                 // The fields stay editable: they apply to the next Join, and this session
@@ -897,10 +904,21 @@ impl Panel {
 /// The outfit `player` chose for themself by /color in the game, if the session saying they
 /// wear `worn` as their own (`Event::OwnOutfit`, told only while no game dresses them) can only
 /// mean that, `kept` being the one the preferences hold: until a player chooses, the server
-/// gives them one by their number, which is not theirs to keep.
-fn outfit_chosen_in_game(kept: Option<Outfit>, worn: Outfit, player: PlayerId) -> Option<Outfit> {
-    let given = kept.is_none() && worn == Outfit::of_player(player);
-    (kept != Some(worn) && !given).then_some(worn)
+/// gives them one by their number, which is not theirs to keep. `given` is the first the
+/// session gave so, which it keeps: joined again under another number, the bridge asks for
+/// what the player wore, the outfit of the number before.
+fn outfit_chosen_in_game(
+    kept: Option<Outfit>,
+    worn: Outfit,
+    player: PlayerId,
+    given: &mut Option<Outfit>,
+) -> Option<Outfit> {
+    let by_number = kept.is_none() && worn == Outfit::of_player(player);
+    if by_number {
+        given.get_or_insert(worn);
+    }
+    let not_chosen = by_number || (kept.is_none() && *given == Some(worn));
+    (kept != Some(worn) && !not_chosen).then_some(worn)
 }
 
 /// What a crash report keeps of a session's end: its headline, the panel's own words, and how
@@ -975,23 +993,43 @@ mod tests {
             unreachable!("the test's outfits and player number");
         };
         let by_number = Outfit::of_player(player);
+        // Each as the first told in a session.
+        let chosen = |kept, worn| outfit_chosen_in_game(kept, worn, player, &mut None);
         // /color green, over an outfit chosen before or over none.
-        assert_eq!(
-            outfit_chosen_in_game(Some(pink), green, player),
-            Some(green)
-        );
-        assert_eq!(outfit_chosen_in_game(None, green, player), Some(green));
+        assert_eq!(chosen(Some(pink), green), Some(green));
+        assert_eq!(chosen(None, green), Some(green));
         // What is kept already, and what the server gives by the number to one who never chose.
-        assert_eq!(outfit_chosen_in_game(Some(green), green, player), None);
-        assert_eq!(outfit_chosen_in_game(None, by_number, player), None);
+        assert_eq!(chosen(Some(green), green), None);
+        assert_eq!(chosen(None, by_number), None);
         // The seekers' orange, chosen by /color while no game is played, is the player's too;
         // a game's dressing is never told as their own (`Event::OwnOutfit`).
+        assert_eq!(chosen(Some(green), orange), Some(orange));
+        assert_eq!(chosen(Some(orange), green), Some(green));
+    }
+
+    /// Joined again under another number, as after the server started again, the player asks
+    /// for what they wore, the outfit of the number before, which they never chose.
+    #[test]
+    fn the_outfit_given_by_an_earlier_number_is_not_taken_for_a_choice() {
+        let (Some(green), Some(first), Some(second)) =
+            (Outfit::named("green"), PlayerId::new(3), PlayerId::new(4))
+        else {
+            unreachable!("the test's outfit and player numbers");
+        };
+        let given_first = Outfit::of_player(first);
+        assert_ne!(given_first, Outfit::of_player(second));
+        let mut given = None;
         assert_eq!(
-            outfit_chosen_in_game(Some(green), orange, player),
-            Some(orange)
+            outfit_chosen_in_game(None, given_first, first, &mut given),
+            None
         );
         assert_eq!(
-            outfit_chosen_in_game(Some(orange), green, player),
+            outfit_chosen_in_game(None, given_first, second, &mut given),
+            None
+        );
+        // /color green, under the new number: the player's own.
+        assert_eq!(
+            outfit_chosen_in_game(None, green, second, &mut given),
             Some(green)
         );
     }
