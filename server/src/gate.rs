@@ -242,7 +242,11 @@ impl Gate {
         // otherwise guess from a new address of it each time and never be locked out.
         let guesser = holder_of(from.ip());
         if self.is_locked_out(guesser, now) {
-            return None;
+            // Told, as a player who mistyped would otherwise wait out their bridge's tries in
+            // silence: costing no Argon2 derivation, from what strangers share, and no larger
+            // than any Hello (`a_locked_out_joiner_is_told_no_more_than_it_sent`).
+            let refusal = Packet::Rejected(RejectReason::WrongPassword).encode();
+            return self.allow_stranger(now).then_some(refusal);
         }
         if !self.limits.allow_join(now) {
             self.rate_limited += 1;
@@ -256,6 +260,8 @@ impl Gate {
             self.record_failure(guesser, now);
             return Some(Packet::Rejected(RejectReason::WrongPassword).encode());
         };
+        // Whoever holds the address knows the password: their typos before are no guessing.
+        self.failures.remove(&guesser);
         // What the session of their game asks of the save a game plays, and how they stand
         // with it by what they say of theirs.
         let (claim, terms) = (Claim::decode(&said), session.terms(game));
@@ -396,6 +402,11 @@ impl Gate {
             count: 0,
             last: now,
         });
+        // Failures a lockout's length apart are each a typo, not guessing: counted afresh, or
+        // a few typos over an evening at one address would lock it out.
+        if now.saturating_duration_since(failures.last) >= LOCKOUT {
+            failures.count = 0;
+        }
         failures.count += 1;
         failures.last = now;
     }
@@ -762,9 +773,9 @@ mod tests {
             let refused = join(&mut gate, &mut session, client(port), "letmein", start).err();
             assert_eq!(refused, Some(wrong.clone()));
         }
-        // Even the right password from the same machine is now unanswered for a while.
+        // Even the right password from the same machine is now refused for a while, unchecked.
         let locked = join(&mut gate, &mut session, client(9), "hunter2", start).err();
-        assert_eq!(locked, Some(None));
+        assert_eq!(locked, Some(wrong.clone()));
         assert!(!session.is_player(client(9)));
         // Nor is a guesser who changes address within the one IPv6 network it holds.
         let of_network = |host: u16| {
@@ -776,7 +787,7 @@ mod tests {
             assert_eq!(refused, Some(wrong.clone()));
         }
         let locked = join(&mut gate, &mut session, of_network(99), "hunter2", start).err();
-        assert_eq!(locked, Some(None));
+        assert_eq!(locked, Some(wrong.clone()));
         // Another machine is not kept out for those guesses.
         let elsewhere = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 9));
         let joined = join(&mut gate, &mut session, elsewhere, "hunter2", start);
@@ -788,6 +799,52 @@ mod tests {
         let answer = joined.ok().map(|(answer, _)| answer);
         assert_eq!(welcomed(answer), Some(id(0)));
         Ok(())
+    }
+
+    /// Typos a lockout's length apart, or before the right password, are no guessing: a
+    /// machine is locked out only by failures close together, with none let in among them.
+    #[test]
+    fn typos_apart_or_before_the_right_password_lock_nobody_out() -> TestResult {
+        let start = Instant::now();
+        let mut gate = Gate::new(&with_password("hunter2"), start)?;
+        let mut session = Session::new();
+        let wrong = Some(Packet::Rejected(RejectReason::WrongPassword));
+        let failures = u16::try_from(MAX_FAILURES)?;
+        // One short of a lockout, then the right password, then one more typo.
+        for port in 1..failures {
+            let refused = join(&mut gate, &mut session, client(port), "letmein", start).err();
+            assert_eq!(refused, Some(wrong.clone()));
+        }
+        assert!(join(&mut gate, &mut session, client(20), "hunter2", start).is_ok());
+        join(&mut gate, &mut session, client(21), "letmein", start).ok();
+        assert!(
+            join(&mut gate, &mut session, client(22), "hunter2", start).is_ok(),
+            "the count began again when someone there was let in"
+        );
+        // A typo a lockout's length after the last, as many times as would lock it out at
+        // once: the right password just after the last is let in.
+        let mut gate = Gate::new(&with_password("hunter2"), start)?;
+        let mut now = start;
+        for port in 0..failures {
+            now += LOCKOUT;
+            join(&mut gate, &mut session, client(30 + port), "letmein", now).ok();
+        }
+        let joined = join(&mut gate, &mut session, client(50), "hunter2", now);
+        assert!(joined.is_ok(), "{:?}", joined.err());
+        Ok(())
+    }
+
+    /// A locked-out joiner is told, but never with more than it sent: the refusal is smaller
+    /// than the smallest Hello, one with no handshake at all.
+    #[test]
+    fn a_locked_out_joiner_is_told_no_more_than_it_sent() {
+        let smallest = Packet::Hello {
+            cookie: 1,
+            game: 0,
+            handshake: Vec::new(),
+        };
+        let refusal = Packet::Rejected(RejectReason::WrongPassword);
+        assert!(refusal.encode().len() <= smallest.encode().len());
     }
 
     #[test]

@@ -95,6 +95,10 @@ other of new games, so each must be this version or newer.
 - **A host's or moderator's `/ban` no longer reaches other versions' sessions:** it is refused,
   and they are told, when a player of another version plays from that address. `/kick` works
   as before, and the server owner can still ban the address.
+- **Wrong passwords lock an address out less readily.** Five wrong passwords close together
+  still keep that address out for a minute, but typos a minute apart, or before someone there
+  joins with the right one, no longer count toward it, and a player kept out is told the
+  password was refused instead of hearing nothing.
 - **Fixed: `/end game` ended the session.** A chat command that takes nothing, such as `/end`,
   `/list` or `/endgame`, now refuses words after it, as the console does, and `/end` with words
   after it points to `/endgame`.
