@@ -36,8 +36,8 @@ pub const RELEASE: Release = Release {
     version: "0.1.0",
     url: "https://github.com/Anon3213/B3313-Recompiled/releases/download/v0.1.0/\
           B3313Recompiled-0.1.0-windows-x64.zip",
-    size: 16_795_607,
-    sha256: "6117db150751aa87257c56be97b0c3f6b6594a6572659fc8c7b85a0b5a032918",
+    size: 16_798_070,
+    sha256: "75a475ea1a6274e2e29e5ecd017ef53e38b7919bcb3bd9e1f151f01a8279de3c",
     folder: "B3313Recompiled-0.1.0-windows-x64",
 };
 
