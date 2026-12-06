@@ -13,7 +13,7 @@ use b3313_bridge::player::{LastServer, PlayerSettings};
 use b3313_bridge::process::{EMULATOR, find_processes};
 use b3313_bridge::session::{End, Event};
 use b3313_bridge::text::ChatSize;
-use b3313_bridge::typing::{chat_key, chat_lines, chat_seconds};
+use b3313_bridge::typing::{chat_lines, chat_seconds, key_or_off};
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
 use b3313_protocol::{Outfit, PlayerId, Rule, Rules};
@@ -33,8 +33,9 @@ use std::time::Duration;
 /// How often the session's reports are looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
 
-/// An option's value: given on the command line, or else in its environment variable.
-fn chosen(flag: Option<&String>, variable: &str) -> Option<String> {
+/// An option's value: given on the command line, or else in its environment variable. A
+/// variable set but empty is as one not set, so the panel's setting stands.
+pub fn chosen(flag: Option<&String>, variable: &str) -> Option<String> {
     flag.cloned().or_else(|| {
         std::env::var(variable)
             .ok()
@@ -128,15 +129,26 @@ fn emulator(
     }
 }
 
+/// The key an option names, as `--chat-key` and `--map-key` take one: a letter or digit, or
+/// `off` for none; `saved`, the panel's, if `named` is none. Anything else is refused.
+fn key_option(
+    named: Option<String>,
+    option: &str,
+    saved: Option<char>,
+) -> Result<Option<char>, String> {
+    let Some(named) = named else {
+        return Ok(saved);
+    };
+    key_or_off(&named)
+        .ok_or_else(|| format!("--{option} takes one letter or digit, or off, not {named}"))
+}
+
 /// What to join with: the options, else their environment variables, else the panel's.
 pub fn player_request(
     flags: &Flags,
     saved: &PlayerSettings,
     server: String,
 ) -> Result<Request, String> {
-    let key_of = |flag: Option<&String>, variable: &str, saved: Option<char>| {
-        chosen(flag, variable).map_or(saved, |named| chat_key(&named))
-    };
     let outfit = match chosen(flags.color.as_ref(), "B3313_COLOR") {
         Some(named) => Some(
             Outfit::named(&named)
@@ -174,6 +186,16 @@ pub fn player_request(
             .ok()
             .map(|value| value.trim().eq_ignore_ascii_case(wanted))
     };
+    let chat_key = key_option(
+        chosen(flags.chat_key.as_ref(), "B3313_CHAT_KEY"),
+        "chat-key",
+        saved.chat_key,
+    )?;
+    let map_key = key_option(
+        chosen(flags.map_key.as_ref(), "B3313_MAP_KEY"),
+        "map-key",
+        saved.map_key,
+    )?;
     let rom = game_rom(flags, saved)?;
     // The ROM is built again from these when it is older than this program, as the panel does.
     let sources = saved.sources.clone();
@@ -198,7 +220,7 @@ pub fn player_request(
         host_password: String::new(),
         name: chosen(flags.name.as_ref(), "B3313_NAME").unwrap_or_else(|| saved.name.clone()),
         outfit,
-        chat_key: key_of(flags.chat_key.as_ref(), "B3313_CHAT_KEY", saved.chat_key),
+        chat_key,
         chat_seconds,
         chat_lines,
         chat_on_hover: flags.chat_hover
@@ -206,7 +228,7 @@ pub fn player_request(
         chat_size,
         minimap: !flags.no_minimap
             && variable_is("B3313_MINIMAP", "off").map_or(saved.minimap, |off| !off),
-        map_key: key_of(flags.map_key.as_ref(), "B3313_MAP_KEY", saved.map_key),
+        map_key,
         health: !flags.no_health
             && variable_is("B3313_HEALTH", "off").map_or(saved.health, |off| !off),
         timer: !flags.no_timer && variable_is("B3313_TIMER", "off").map_or(saved.timer, |off| !off),
@@ -266,16 +288,14 @@ pub fn play(server: Option<String>, flags: &Flags, stop: &AtomicBool) -> Result<
             (last.address.clone(), None)
         }
     };
-    let key = std::env::var("B3313_SERVER_KEY").ok();
+    let key = chosen(None, "B3313_SERVER_KEY");
     let (server, kept) = known_server(server, key.as_deref(), saved.last_server.as_ref());
     let mut request = player_request(flags, &saved, server)?;
-    request.password = std::env::var("B3313_PASSWORD")
-        .ok()
+    request.password = chosen(None, "B3313_PASSWORD")
         .or(invited)
         .or_else(|| kept.and_then(|last| last.password.clone()))
         .unwrap_or_default();
-    request.host_password = std::env::var("B3313_HOST_PASSWORD")
-        .ok()
+    request.host_password = chosen(None, "B3313_HOST_PASSWORD")
         .or_else(|| kept.and_then(|last| last.host_password.clone()))
         .unwrap_or_default();
     run_session(&request, None, flags, stop)
@@ -403,6 +423,9 @@ fn run_session(
     let mut rules = Rules::ALLOWED;
     // Whether the player is yet to be told that bots are turned off: once is enough.
     let mut refusal_unsaid = true;
+    // Whether the bot games were started, or tried: none that failed is tried again at each
+    // change to the list of players, which would say it failed each time.
+    let mut bots_tried = false;
     loop {
         for notice in bridge.drain() {
             match notice {
@@ -416,11 +439,12 @@ fn run_session(
                     let listed = matches!(event, Event::Roster(_));
                     reporter.event(&event);
                     if listed
-                        && bots.is_empty()
+                        && !bots_tried
                         && flags.bots > 0
                         && let Some(me) = me
                     {
                         if rules.allows(Rule::Bots) {
+                            bots_tried = true;
                             bots = start_bots(request, flags, &reporter.name_of(me));
                             bot_lines = vec![String::new(); bots.len()];
                         } else if std::mem::take(&mut refusal_unsaid) {
@@ -560,10 +584,29 @@ fn console(host: &Host, typed: &str, reporter: &Reporter) {
 
 #[cfg(test)]
 mod tests {
-    use super::{emulator, known_server};
+    use super::{emulator, key_option, known_server};
     use crate::args::Flags;
     use b3313_bridge::player::LastServer;
     use b3313_protocol::secure::{SecureError, ServerKey, join_code};
+
+    #[test]
+    fn a_key_option_is_a_key_or_off_and_a_mistake_is_said() {
+        let named = |text: &str| Some(text.to_owned());
+        assert_eq!(key_option(None, "chat-key", Some('t')), Ok(Some('t')));
+        assert_eq!(key_option(named("Y"), "chat-key", Some('t')), Ok(Some('y')));
+        assert_eq!(key_option(named("off"), "map-key", Some('m')), Ok(None));
+        // A key the game cannot take is refused, not taken for "off" and the chat left
+        // without one.
+        for wrong in ["F2", "/", "tab"] {
+            let refused = key_option(named(wrong), "chat-key", Some('t'));
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|why| why.contains("--chat-key")),
+                "{wrong}: {refused:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_recompiled_game_is_played_whatever_retroarch_runs_unless_one_is_named() {

@@ -178,8 +178,10 @@ that:
 - The multiplayer game keeps its own save, separate from the one you use to play B3313 alone.
 - The panel copies your save aside each time you join, into the `save-backups` folder of its
   own (`%APPDATA%\B3313 Extended Multiplayer` on Windows,
-  `~/.local/share/b3313-extended-multiplayer` on Linux), so you can undo a session. It keeps
-  the last 30, and makes no new one when your save is as the last copy has it.
+  `~/.local/share/b3313-extended-multiplayer` on Linux), so you can undo a session: in a
+  folder for each game, named after its ROM, or `B3313 Recompiled` for the recompiled game.
+  It keeps the last 30 of each, and makes no new one when your save is as the last copy has
+  it. Copies made by earlier versions stay where they were, straight in `save-backups`.
 
 Some servers keep the save their players play, and your own is then left out of it
 altogether. The panel asks the server as you join, and says so on the **Play** page:
@@ -483,7 +485,8 @@ game's warps. Everything for bots is on the panel's **Bots** page:
 - **Let a bot play your game** lets a bot connect to your own game while you are in a session.
 - **Bot games** starts more games beside yours while you are in a session, from 1 to 8, each a
   player of its own for a bot to play. Each opens in a small window (640 by 480), is muted,
-  ignores your controller, and costs about
+  ignores your controller, keeps its save in the panel's `bot-games\saves`, apart from yours,
+  and costs about
   a tenth of a processor core and 600 MB of memory. With **Follow you**, their Marios get into
   the game and follow yours by themselves until a bot takes over. They close when you stop
   them or leave.
@@ -515,7 +518,7 @@ your PC, open **Show what changes** under **Game** on the **Play** page.
 | Run-ahead, preemptive frames and rewind are off, and no saved state loads at startup | Each of these would put your game at a different moment from everyone else's |
 | Hotkeys for loading states, rewinding, frame stepping, fast forward, slow motion, run-ahead and preemptive frames do nothing | A game that jumps in time or changes speed falls out of step with the others |
 | The key that closes the emulator must be pressed twice | In Parallel Launcher's settings, that key is Escape, which also closes the chat line you're typing |
-| Your hotkeys on keys you type with do nothing | Otherwise typing a chat message would trigger them (for example, P pauses and ~ resets). This applies only while typing in the game is on in **Preferences** |
+| Your hotkeys on keys you type with do nothing, and those on Escape but the one that closes the emulator | Otherwise typing a chat message would trigger them (for example, P pauses and ~ resets), and Escape, which closes the line, would open the menu or pause if those were on it. This applies only while typing in the game is on in **Preferences** |
 | RetroArch takes no commands over the network | It would accept them from any PC on your network |
 | RetroArch doesn't save its settings when it closes | So none of these changes reaches your own settings |
 | On a server that keeps the save its players play, the game is started with a save of that server's, kept in a folder of the panel's and begun empty, and the game is closed when you leave the session | Your own save is then never opened: nothing the server's players got is added to it, and nothing is taken from it. See [Your save file](#your-save-file) |

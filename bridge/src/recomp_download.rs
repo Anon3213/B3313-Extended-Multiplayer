@@ -8,13 +8,13 @@
 //! TLS or zip crate for it.
 
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 /// A release's program pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +29,9 @@ pub struct Release {
     sha256: &'static str,
     /// The one folder the zip holds, with the program in it.
     folder: &'static str,
+    /// The games it plays, as `b3313_protocol::game` numbers them: each is made from one
+    /// version's multiplayer ROM, and plays no other.
+    plays: &'static [u8],
 }
 
 /// The release this bridge downloads.
@@ -39,7 +42,16 @@ pub const RELEASE: Release = Release {
     size: 16_798_070,
     sha256: "75a475ea1a6274e2e29e5ecd017ef53e38b7919bcb3bd9e1f151f01a8279de3c",
     folder: "B3313Recompiled-0.1.0-windows-x64",
+    // Unabandoned A2 Anniversary Edition alone.
+    plays: &[1],
 };
+
+/// How long curl may take to reach the server, and the slowest download it goes on with for a
+/// minute: a download that stalls ends, and is said to have failed, where it would wait for
+/// good.
+const CONNECT_SECONDS: &str = "30";
+const SLOWEST_BYTES_A_SECOND: &str = "1024";
+const SLOW_SECONDS: &str = "60";
 
 /// The program in a pack's folder.
 const PROGRAM: &str = "B3313LiveRecompiled.exe";
@@ -74,6 +86,37 @@ impl Release {
         (marked.trim() == self.sha256 && program.is_file()).then_some(program)
     }
 
+    /// Whether this release plays the game numbered `game`, as `b3313_protocol::game` numbers
+    /// them.
+    #[must_use]
+    pub fn plays(&self, game: u8) -> bool {
+        self.plays.contains(&game)
+    }
+
+    /// Why `program`, if it is this release's own under the panel's folder, cannot play the
+    /// game numbered `game`, in the player's words; None if it can. A program the player chose
+    /// themself is not judged, nor a game this program does not know (0): the program says
+    /// itself which ROM it plays.
+    #[must_use]
+    pub fn refuses(&self, program: &Path, panel_folder: &Path, game: u8) -> Option<String> {
+        let own = self.home(panel_folder).join(PROGRAM);
+        if game == 0 || self.plays(game) || !same_file(program, &own) {
+            return None;
+        }
+        let plays: Vec<String> = self
+            .plays
+            .iter()
+            .map(|&game| b3313_protocol::game::describe(game))
+            .collect();
+        Some(format!(
+            "B3313 Recompiled {} plays {} only, not {}. Join with Parallel Launcher's emulator: \
+             choose it in place of the recompiled game on the Play page, or leave out --recomp.",
+            self.version,
+            plays.join(" and "),
+            b3313_protocol::game::describe(game)
+        ))
+    }
+
     /// Downloads this release, checks it, unpacks it under the panel's folder and returns the
     /// program, or returns it at once if it is unpacked already. `progress` is kept at the bytes
     /// downloaded so far, for the panel to show. The player's own files of an earlier release
@@ -83,6 +126,24 @@ impl Release {
     /// Fails, in the player's words, if the download fails or is not the release's file, or if
     /// it cannot be unpacked.
     pub fn install(&self, panel_folder: &Path, progress: &AtomicU64) -> Result<PathBuf, String> {
+        self.install_from(panel_folder, progress, None, &AtomicBool::new(false))
+    }
+
+    /// As `install`, with the player's files carried over from the release `last_used` is
+    /// the program of, the one they played last, if it is an earlier release under the panel's
+    /// folder; and with the download stopped once `cancel` is set.
+    ///
+    /// # Errors
+    /// As `install`, and if the download was stopped, or the player's files could not all be
+    /// carried over: the release is then not taken for unpacked, and is unpacked again at the
+    /// next try.
+    pub fn install_from(
+        &self,
+        panel_folder: &Path,
+        progress: &AtomicU64,
+        last_used: Option<&Path>,
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf, String> {
         if let Some(program) = self.installed(panel_folder) {
             return Ok(program);
         }
@@ -91,15 +152,20 @@ impl Release {
             format!("Could not make the folder {}: {error}.", releases.display())
         })?;
         let zip = releases.join(format!("{}.zip", self.folder));
-        self.download(&zip, progress)?;
-        let unpacked = self.unpack(&zip, panel_folder);
+        self.download(&zip, progress, cancel)?;
+        let unpacked = self.unpack(&zip, panel_folder, last_used);
         // The zip is of no more use once unpacked, nor is a file that failed its check.
         let _ = std::fs::remove_file(&zip);
         unpacked
     }
 
     /// Fetches the pack into `zip` and checks it, removing whatever fails the check.
-    fn download(&self, zip: &Path, progress: &AtomicU64) -> Result<(), String> {
+    fn download(
+        &self,
+        zip: &Path,
+        progress: &AtomicU64,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
         let part = zip.with_extension("part");
         let failed = |what: String| {
             let _ = std::fs::remove_file(&part);
@@ -112,6 +178,9 @@ impl Release {
             .args(["--proto", "=https", "--proto-redir", "=https"])
             .arg("--max-filesize")
             .arg(self.size.to_string())
+            .args(["--connect-timeout", CONNECT_SECONDS])
+            .args(["--speed-limit", SLOWEST_BYTES_A_SECOND])
+            .args(["--speed-time", SLOW_SECONDS])
             .arg("--output")
             .arg(&part)
             .arg(self.url)
@@ -122,15 +191,9 @@ impl Release {
         let mut child = command
             .spawn()
             .map_err(|error| format!("Could not start Windows' curl to download it: {error}."))?;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(error) => return failed(format!("Could not follow the download: {error}.")),
-            }
-            let got = std::fs::metadata(&part).map_or(0, |file| file.len());
-            progress.store(got, Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(200));
+        let status = match follow(&mut child, &part, progress, cancel) {
+            Ok(status) => status,
+            Err(problem) => return failed(problem),
         };
         if !status.success() {
             let said = child
@@ -172,8 +235,13 @@ impl Release {
     }
 
     /// Unpacks the checked `zip` into the shelf, carries the player's files of earlier releases
-    /// over, and marks it whole.
-    fn unpack(&self, zip: &Path, panel_folder: &Path) -> Result<PathBuf, String> {
+    /// over, from the one `last_used` is the program of if it is one, and marks it whole.
+    fn unpack(
+        &self,
+        zip: &Path,
+        panel_folder: &Path,
+        last_used: Option<&Path>,
+    ) -> Result<PathBuf, String> {
         let releases = Self::shelf(panel_folder);
         let mut command = Command::new(system_program("tar.exe"));
         command
@@ -197,11 +265,45 @@ impl Release {
         if !program.is_file() {
             return Err(format!("The download holds no {PROGRAM}."));
         }
-        carry_player_files(&releases, &home);
+        // Not marked unpacked unless all of the player's files came over: the next try carries
+        // what is still missing.
+        carry_player_files(&releases, &home, last_used)?;
         std::fs::write(self.marker(panel_folder), self.sha256)
             .map_err(|error| format!("Could not mark it unpacked: {error}."))?;
         Ok(program)
     }
+}
+
+/// Waits for the download `child` to end, keeping `progress` at the size of `part` meanwhile,
+/// and ends it, and says so, once `cancel` is set.
+fn follow(
+    child: &mut Child,
+    part: &Path,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<ExitStatus, String> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(error) => return Err(format!("Could not follow the download: {error}.")),
+        }
+        if cancel.load(Ordering::Relaxed) {
+            // Waited for, so that the part it was writing can be removed.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("The download was stopped.".to_owned());
+        }
+        let got = std::fs::metadata(part).map_or(0, |file| file.len());
+        progress.store(got, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Whether `one` and `other` name the same file, however each is written.
+fn same_file(one: &Path, other: &Path) -> bool {
+    let whole = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    one == other || whole(one) == whole(other)
 }
 
 /// A program of Windows' own, by its path in `System32`, never found through `PATH`.
@@ -222,19 +324,42 @@ fn length(data: &[u8]) -> u64 {
     u64::try_from(data.len()).unwrap_or(u64::MAX)
 }
 
-/// Copies into `home` the player's files of every other release unpacked on `shelf`: the files
-/// in its folder that its own list of files does not name, as the program writes its saves and
-/// settings beside itself. A file `home` has already is left as it is.
-fn carry_player_files(shelf: &Path, home: &Path) {
-    let Ok(entries) = std::fs::read_dir(shelf) else {
-        return;
-    };
-    for other in entries.filter_map(|entry| Some(entry.ok()?.path())) {
-        if other == home || !other.join(SUMS).is_file() {
-            continue;
-        }
-        let Ok(sums) = std::fs::read_to_string(other.join(SUMS)) else {
-            continue;
+/// Copies into `home` the player's files of the releases unpacked before it on `shelf`: the
+/// files in a release's folder that its own list of files does not name, as the program writes
+/// its saves and settings beside itself. They are taken from the release `last_used` is the
+/// program of, the one the player played last, if it is one of them; else each from whichever
+/// release has it newest, as the player may have gone back to an older one. A file `home` has
+/// already is left as it is.
+///
+/// The ROMs the program stores beside itself are left behind: they are large, and it stores the
+/// ROM it is given again.
+///
+/// # Errors
+/// Fails, in the player's words, if a release's folder cannot be read or a file copied.
+fn carry_player_files(shelf: &Path, home: &Path, last_used: Option<&Path>) -> Result<(), String> {
+    let entries = std::fs::read_dir(shelf)
+        .map_err(|error| format!("Could not look in {}: {error}.", shelf.display()))?;
+    let mut releases: Vec<PathBuf> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|other| !same_file(other, home) && other.join(SUMS).is_file())
+        .collect();
+    // In one order whatever the system lists them in, for files equally new in two.
+    releases.sort();
+    let played_last = last_used
+        .and_then(Path::parent)
+        .and_then(|folder| releases.iter().find(|other| same_file(other, folder)));
+    if let Some(played_last) = played_last {
+        releases = vec![played_last.clone()];
+    }
+    let mut newest: BTreeMap<PathBuf, (SystemTime, PathBuf)> = BTreeMap::new();
+    let mut problems = Vec::new();
+    for release in &releases {
+        let sums = match std::fs::read_to_string(release.join(SUMS)) {
+            Ok(sums) => sums,
+            Err(error) => {
+                problems.push(format!("{}: {error}", release.join(SUMS).display()));
+                continue;
+            }
         };
         // Each line is "<hash> *<path>".
         let own: HashSet<&str> = sums
@@ -242,40 +367,237 @@ fn carry_player_files(shelf: &Path, home: &Path) {
             .filter_map(|line| line.split_once(" *").map(|(_, path)| path))
             .chain([SUMS])
             .collect();
-        copy_files_not_named(&other, &other, home, &own);
+        for (relative, path) in files_not_named(release, &own, &mut problems) {
+            let modified = std::fs::metadata(&path)
+                .and_then(|file| file.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let newer = newest
+                .get(&relative)
+                .is_none_or(|(kept, _)| modified > *kept);
+            if newer {
+                newest.insert(relative, (modified, path));
+            }
+        }
+    }
+    for (relative, (_, path)) in newest {
+        let to = home.join(&relative);
+        if to.exists() {
+            continue;
+        }
+        let copied = to
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| crate::files::copy_file(&path, &to));
+        if let Err(error) = copied {
+            problems.push(format!("{}: {error}", path.display()));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not copy your saves and settings from the earlier release into this one ({}). \
+             Nothing was lost: try again.",
+            problems.join("; ")
+        ))
     }
 }
 
-fn copy_files_not_named(root: &Path, folder: &Path, home: &Path, own: &HashSet<&str>) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
-        if path.is_dir() {
-            copy_files_not_named(root, &path, home, own);
-            continue;
-        }
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
+/// The files in `release`'s folder that `own`, its list of its own files, does not name, and
+/// that are no stored ROM, each as its path from the folder and its whole path. What cannot be
+/// read is added to `problems`.
+fn files_not_named(
+    release: &Path,
+    own: &HashSet<&str>,
+    problems: &mut Vec<String>,
+) -> Vec<(PathBuf, PathBuf)> {
+    let mut found = Vec::new();
+    let mut folders = vec![release.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                problems.push(format!("{}: {error}", folder.display()));
+                continue;
+            }
         };
-        let named = relative.to_string_lossy().replace('\\', "/");
-        let to = home.join(relative);
-        if own.contains(named.as_str()) || to.exists() {
-            continue;
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => {
+                    problems.push(format!("{}: {error}", folder.display()));
+                    continue;
+                }
+            };
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(release) else {
+                continue;
+            };
+            let named = relative.to_string_lossy().replace('\\', "/");
+            let is_rom = path
+                .extension()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("z64"));
+            if !own.contains(named.as_str()) && !is_rom {
+                found.push((relative.to_path_buf(), path.clone()));
+            }
         }
-        if let Some(parent) = to.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::copy(&path, &to);
     }
+    found
 }
 
 #[cfg(test)]
 mod tests {
     use super::{RELEASE, Release, carry_player_files, hex};
     use sha2::{Digest, Sha256};
-    use std::path::PathBuf;
-    use std::sync::atomic::AtomicU64;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::time::{Duration, SystemTime};
+
+    /// An earlier release's folder on `shelf`, with its list of its own files, its program,
+    /// and `files` of the player's, each written with its text and made `age` seconds ago.
+    fn earlier_release(
+        shelf: &Path,
+        version: &str,
+        files: &[(&str, &str)],
+        age: u64,
+    ) -> std::io::Result<PathBuf> {
+        let folder = shelf.join(format!("B3313Recompiled-{version}-windows-x64"));
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(
+            folder.join("SHA256SUMS.txt"),
+            "00 *B3313LiveRecompiled.exe\n",
+        )?;
+        std::fs::write(folder.join("B3313LiveRecompiled.exe"), version)?;
+        let made = SystemTime::now() - Duration::from_secs(age);
+        for (name, text) in files {
+            let path = folder.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, text)?;
+            std::fs::File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(made)?;
+        }
+        Ok(folder)
+    }
+
+    const SAVE: &str = "saves/b3313.a2ae.mp.bin";
+
+    /// With three releases before, the saves come from whichever has them newest, not from
+    /// the first the system lists or the one of the highest version; a file only one has comes
+    /// from that one, and the ROMs the program stored are left behind.
+    #[test]
+    fn the_newest_of_the_players_files_follow_a_new_release() -> std::io::Result<()> {
+        let shelf = scratch("newest");
+        let first = [
+            (SAVE, "0.1.0's"),
+            ("controls.json", "keys"),
+            ("b3313.a2ae.mp.z64", "ROM"),
+        ];
+        earlier_release(&shelf, "0.1.0", &first, 300)?;
+        earlier_release(&shelf, "0.2.0", &[(SAVE, "0.2.0's")], 100)?;
+        earlier_release(&shelf, "0.10.0", &[(SAVE, "0.10.0's")], 200)?;
+        let new = shelf.join("B3313Recompiled-0.11.0-windows-x64");
+        std::fs::create_dir_all(&new)?;
+        carry_player_files(&shelf, &new, None).map_err(std::io::Error::other)?;
+        let save = std::fs::read_to_string(new.join(SAVE))?;
+        let controls = std::fs::read_to_string(new.join("controls.json"))?;
+        let rom_carried = new.join("b3313.a2ae.mp.z64").exists();
+        std::fs::remove_dir_all(&shelf)?;
+        assert_eq!(save, "0.2.0's");
+        assert_eq!(controls, "keys");
+        assert!(!rom_carried, "a stored ROM was copied");
+        Ok(())
+    }
+
+    /// The release the player played last is the one their files come from, whatever is newer
+    /// elsewhere.
+    #[test]
+    fn the_players_files_follow_from_the_release_they_played_last() -> std::io::Result<()> {
+        let shelf = scratch("last-played");
+        let played = earlier_release(&shelf, "0.1.0", &[(SAVE, "0.1.0's")], 300)?;
+        let both = [(SAVE, "0.2.0's"), ("controls.json", "keys")];
+        earlier_release(&shelf, "0.2.0", &both, 100)?;
+        let new = shelf.join("B3313Recompiled-0.3.0-windows-x64");
+        std::fs::create_dir_all(&new)?;
+        let program = played.join("B3313LiveRecompiled.exe");
+        carry_player_files(&shelf, &new, Some(&program)).map_err(std::io::Error::other)?;
+        let save = std::fs::read_to_string(new.join(SAVE))?;
+        let controls_carried = new.join("controls.json").exists();
+        std::fs::remove_dir_all(&shelf)?;
+        assert_eq!(save, "0.1.0's");
+        assert!(
+            !controls_carried,
+            "a file of a release not played last came over"
+        );
+        Ok(())
+    }
+
+    /// A file that cannot be copied is said, and does not keep the others from coming over.
+    #[test]
+    fn a_file_that_cannot_be_carried_over_is_said() -> std::io::Result<()> {
+        let shelf = scratch("carry-fails");
+        let files = [(SAVE, "save"), ("controls.json", "keys")];
+        earlier_release(&shelf, "0.1.0", &files, 100)?;
+        let new = shelf.join("B3313Recompiled-0.2.0-windows-x64");
+        std::fs::create_dir_all(&new)?;
+        // A file where the saves' folder must go.
+        std::fs::write(new.join("saves"), "in the way")?;
+        let carried = carry_player_files(&shelf, &new, None);
+        let controls = std::fs::read_to_string(new.join("controls.json"))?;
+        std::fs::remove_dir_all(&shelf)?;
+        assert!(
+            carried
+                .as_ref()
+                .is_err_and(|why| why.contains("b3313.a2ae.mp.bin")),
+            "{carried:?}"
+        );
+        assert_eq!(controls, "keys");
+        Ok(())
+    }
+
+    /// A release whose program is chosen refuses a game it does not play, in words; any other
+    /// program, and a game not known, are left to the program to judge.
+    #[test]
+    fn the_downloaded_release_refuses_a_game_it_does_not_play() {
+        let panel = Path::new("panel");
+        let own = RELEASE.home(panel).join(super::PROGRAM);
+        let (plays, other) = (1, 2);
+        assert!(RELEASE.plays(plays) && !RELEASE.plays(other));
+        assert_eq!(RELEASE.refuses(&own, panel, plays), None);
+        let refusal = RELEASE.refuses(&own, panel, other).unwrap_or_default();
+        assert!(refusal.contains(RELEASE.version), "{refusal}");
+        assert!(refusal.contains("emulator"), "{refusal}");
+        let by_hand = Path::new("built").join(super::PROGRAM);
+        assert_eq!(RELEASE.refuses(&by_hand, panel, other), None);
+        assert_eq!(RELEASE.refuses(&own, panel, 0), None);
+    }
+
+    /// A download is ended once it is asked to stop, and says so.
+    #[test]
+    fn a_download_stops_when_asked() -> std::io::Result<()> {
+        // A program that runs on, as a stalled download would.
+        let mut child = std::process::Command::new(super::system_program("PING.EXE"))
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()?;
+        let cancel = AtomicBool::new(true);
+        let followed = super::follow(
+            &mut child,
+            Path::new("no part"),
+            &AtomicU64::new(0),
+            &cancel,
+        );
+        let ended = child.try_wait()?;
+        assert!(followed.is_err_and(|why| why.contains("stopped")));
+        assert!(ended.is_some(), "the download was left running");
+        Ok(())
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!(
@@ -360,7 +682,7 @@ mod tests {
         std::fs::write(old.join("graphics.json"), b"old settings")?;
         std::fs::write(new.join("SHA256SUMS.txt"), "00 *B3313LiveRecompiled.exe\n")?;
         std::fs::write(new.join("graphics.json"), b"new settings")?;
-        carry_player_files(&shelf, &new);
+        carry_player_files(&shelf, &new, None).map_err(std::io::Error::other)?;
         assert_eq!(
             std::fs::read(new.join("saves").join("b3313.a2ae.mp.bin"))?,
             b"save"
@@ -399,7 +721,7 @@ mod tests {
             .map_err(|error| error.to_string())?;
         assert!(made_zip.success());
 
-        let program = RELEASE.unpack(&zip, &panel)?;
+        let program = RELEASE.unpack(&zip, &panel, None)?;
         assert_eq!(RELEASE.installed(&panel), Some(program.clone()));
         assert_eq!(
             std::fs::read_to_string(&program).map_err(|e| e.to_string())?,
@@ -411,6 +733,41 @@ mod tests {
             "save"
         );
         std::fs::remove_dir_all(work).map_err(|error| error.to_string())
+    }
+
+    /// A release whose player's files could not all come over is not marked unpacked, so the
+    /// next try carries them again.
+    #[test]
+    fn a_pack_whose_players_files_did_not_come_over_is_not_installed() -> Result<(), String> {
+        let work = scratch("unpack-fails");
+        let made = work.join("made").join(RELEASE.folder);
+        let panel = work.join("panel");
+        let shelf = Release::shelf(&panel);
+        std::fs::create_dir_all(&made).map_err(|error| error.to_string())?;
+        earlier_release(&shelf, "0.0.9", &[(SAVE, "save")], 100).map_err(|e| e.to_string())?;
+        let write =
+            |path: PathBuf, text: &str| std::fs::write(path, text).map_err(|e| e.to_string());
+        write(made.join(super::PROGRAM), "program")?;
+        write(made.join("SHA256SUMS.txt"), "00 *B3313LiveRecompiled.exe\n")?;
+        // A file of the new release's where the saves' folder must go.
+        write(made.join("saves"), "in the way")?;
+        let zip = work.join("pack.zip");
+        let made_zip = std::process::Command::new(super::system_program("tar.exe"))
+            .args(["-a", "-cf"])
+            .arg(&zip)
+            .arg("-C")
+            .arg(work.join("made"))
+            .arg(RELEASE.folder)
+            .status()
+            .map_err(|error| error.to_string())?;
+        assert!(made_zip.success());
+
+        let unpacked = RELEASE.unpack(&zip, &panel, None);
+        let installed = RELEASE.installed(&panel);
+        std::fs::remove_dir_all(work).map_err(|error| error.to_string())?;
+        assert!(unpacked.is_err(), "{unpacked:?}");
+        assert_eq!(installed, None);
+        Ok(())
     }
 
     /// Windows' curl and tar fetch and unpack a release whole, and a second install finds it

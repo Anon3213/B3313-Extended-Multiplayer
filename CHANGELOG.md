@@ -83,6 +83,39 @@ other of new games, so each must be this version or newer.
   its players play. A program that refuses the ROM is reported in its own words.
 - The command line's bridge says "Started the game" when it starts one, no longer naming
   RetroArch, which it may not be.
+- **Emptying a stopped server's kept progress on the panel forgets its stars too**, as the
+  console's `reset` does: before, the record of the stars collected there stayed behind.
+- **`b3313-bridge play` refuses a chat or map key it cannot use**, as `--chat-key F2`, where it
+  turned the chat's key off unsaid; `off` still turns it off. `B3313_PASSWORD`,
+  `B3313_HOST_PASSWORD` and `B3313_SERVER_KEY` set but empty no longer override the panel's
+  saved ones, a path that is not Unicode no longer stops the program, and a bot game that did
+  not start is said once, not again at each change to the list of players.
+- **Your emulator hotkeys on Escape do nothing while you can type the chat in the game**, as
+  those on typing keys already did, but for the one that closes the emulator, which takes two
+  presses: Escape closes a line of chat, and a menu or pause on it acted on the same press.
+- **Each game's save copies are kept in a folder of their own** under `save-backups`, named
+  after its ROM, and the recompiled game's in `B3313 Recompiled`, 30 of each. Kept together,
+  joining with one version after another copied each save again every time, and 30 joins of
+  one version pushed out the copies of the others. Copies made before stay where they were.
+- **The recompiled game finds a ROM or program given by a path from the current folder**, as
+  `b3313-bridge play --recomp build\Game.exe --rom game.z64`, and one built by hand without
+  `portable.txt` has its saves copied aside before each join: they are in
+  `%LOCALAPPDATA%\B3313Recompiled\saves`, where the bridge did not look.
+- **Bot games keep their saves in the panel's folder** (`bot-games\saves`), no longer among
+  your own emulator's saves; the Bots page says so with the rest. Their saves from before stay
+  where they were, and a bot game begins with a save of its own again.
+- **Stopping bot games closes only their own emulators.** Before, a RetroArch that had come to
+  have the same process number, your own game's even, could be closed in their place.
+- **A newer release of the recompiled game takes your saves and settings from the right
+  one.** With several releases downloaded before, it took them from whichever the system
+  listed first, the oldest by its name; now from the one you played last, or else each file
+  from where it is newest. The ROMs it stored are not copied again, and a file that could not
+  be copied is said, and the release is unpacked again at the next try.
+- **A download of the recompiled game that stalls ends**, after a minute at under 1 KB a
+  second or 30 seconds without reaching GitHub, where it waited for good.
+- **The downloaded recompiled game is not started for a version it does not play:** B3313
+  Recompiled 0.1.0 plays Unabandoned A2 Anniversary Edition only, and joining with another
+  version's game says so, where the program ended at once.
 
 ## 0.5.2
 

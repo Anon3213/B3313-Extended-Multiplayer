@@ -295,6 +295,21 @@ impl ServerKey {
 /// The size of a `Token`: far more than anyone could guess within the time it is honoured.
 pub const TOKEN_SIZE: usize = 16;
 
+/// `TOKEN_SIZE` random bytes from the system, for a secret nobody may guess: a token, or a
+/// password made up for whoever is to know it alone.
+///
+/// # Errors
+/// Fails if the system gives no random numbers.
+pub fn random_bytes() -> Result<[u8; TOKEN_SIZE], SecureError> {
+    // A new private key is nothing but random bytes from the system (snow's resolver fills it
+    // with `getrandom`), the source the server's own key comes from.
+    let pair = builder(&[0; 32], &[])?.generate_keypair()?;
+    pair.private
+        .first_chunk::<TOKEN_SIZE>()
+        .copied()
+        .ok_or_else(|| SecureError("the new key has the wrong size".to_owned()))
+}
+
 /// A secret the server gives a player as they join, inside the handshake's encrypted reply,
 /// and that player's bridge alone shows again, sealed, when it joins again after losing the
 /// server: what tells the server it is the same player, wherever they now join from.
@@ -310,15 +325,7 @@ impl Token {
     /// # Errors
     /// Fails if the system gives no random numbers.
     pub fn generate() -> Result<Self, SecureError> {
-        // A new private key is nothing but random bytes from the system (snow's resolver
-        // fills it with `getrandom`), the source the server's own key comes from.
-        let pair = builder(&[0; 32], &[])?.generate_keypair()?;
-        let bytes = pair
-            .private
-            .first_chunk::<TOKEN_SIZE>()
-            .copied()
-            .ok_or_else(|| SecureError("the new key has the wrong size".to_owned()))?;
-        Ok(Self(bytes))
+        random_bytes().map(Self)
     }
 
     /// The token as the wire carries it.

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// How many copies of the save are kept, one made at each join.
+/// How many copies of each game's save are kept, one made at each join.
 const BACKUPS_KEPT: usize = 30;
 
 /// One thing the panel changes in the emulator for a game it starts: what, in the player's
@@ -166,7 +166,42 @@ pub fn bot_changes() -> impl Iterator<Item = &'static str> {
     BOT_CHANGES
         .iter()
         .map(|&(what, _, _)| what)
-        .chain([BOT_PICTURE.0])
+        .chain([BOT_PICTURE.0, BOT_SAVE.0])
+}
+
+/// Where a bot's game keeps its save, as what and why. The settings that do it name a folder
+/// (`bot_save_change`).
+const BOT_SAVE: (&str, &str) = (
+    "It keeps its save in a folder of the panel's, apart from yours.",
+    "Saved where your games' saves are, a bot's would sit among them under a name like your \
+     game's.",
+);
+
+/// The change that has a bot's game keep its save in `folder`.
+fn bot_save_change(folder: &Path) -> Change {
+    let (what, why) = BOT_SAVE;
+    Change {
+        what: what.to_owned(),
+        why,
+        settings: save_settings(folder),
+    }
+}
+
+/// Where the bot's game of `rom`, its own copy of the player's ROM, keeps its save: beside the
+/// bot games' copies, in the panel's folder (`bot_games::rom_copy`).
+fn bot_saves(rom: &Path) -> PathBuf {
+    rom.with_file_name("saves")
+}
+
+/// The change that says where the bot's game of `rom` keeps its save, its folder made: a
+/// server's, begun empty, with `server_save`, as for the player's game; else the bot games'.
+fn bot_save(rom: &Path, server_save: bool) -> io::Result<Change> {
+    if let Some(folder) = self::begin_save(rom, server_save)? {
+        return Ok(save_change(Some(&folder)));
+    }
+    let folder = bot_saves(rom);
+    std::fs::create_dir_all(&folder)?;
+    Ok(bot_save_change(&folder))
 }
 
 /// What a bot's game draws its picture at, and why: as what and why, then the core's options
@@ -272,6 +307,11 @@ fn is_typing_key(key: &str) -> bool {
     is_letter || is_digit || TYPING_KEYS.contains(&key)
 }
 
+/// The hotkey left on Escape, which a line of chat is also closed with: the emulator's exit,
+/// which `quit_press_twice` keeps from acting on one press. Any other hotkey on Escape, as the
+/// menu or pause, would act on the press that closes the line.
+const EXIT_HOTKEY: &str = "input_exit_emulator";
+
 /// Every hotkey `settings` has on a key that a line of chat is typed with, as the setting's
 /// name and the key. The player types the chat in the game's own window, and the emulator
 /// sees those keys too: with its usual settings a "p" would pause it and a "~" reset the game.
@@ -293,7 +333,8 @@ fn typing_hotkeys(settings: &str) -> Vec<(&str, &str)> {
                 && !["_btn", "_axis", "_mbtn", "_driver"]
                     .iter()
                     .any(|kind| name.ends_with(kind));
-            (is_hotkey && is_typing_key(key)).then_some((name, key))
+            let is_typed = is_typing_key(key) || key == "escape" && name != EXIT_HOTKEY;
+            (is_hotkey && is_typed).then_some((name, key))
         })
         .collect()
 }
@@ -343,22 +384,24 @@ const SERVER_SAVE: (&str, &str) = (
 /// that says so of no game in particular, with no settings.
 fn save_change(folder: Option<&Path>) -> Change {
     let (what, why) = SERVER_SAVE;
-    let settings = folder.map_or_else(Vec::new, |folder| {
-        // Straight into the folder, under the ROM's name, as `clear_saves` looks for it:
-        // not beside the ROM, nor in a folder of the core's or the content's name.
-        let lines = [
-            ("savefile_directory", folder.display().to_string()),
-            ("savefiles_in_content_dir", "false".to_owned()),
-            ("sort_savefiles_enable", "false".to_owned()),
-            ("sort_savefiles_by_content_enable", "false".to_owned()),
-        ];
-        lines.map(|(name, value)| (name.to_owned(), value)).into()
-    });
     Change {
         what: what.to_owned(),
         why,
-        settings,
+        settings: folder.map_or_else(Vec::new, save_settings),
     }
+}
+
+/// The settings that have a game keep its save in `folder`: straight into it, under the ROM's
+/// name, as `clear_saves` looks for it; not beside the ROM, nor in a folder of the core's or
+/// the content's name.
+fn save_settings(folder: &Path) -> Vec<(String, String)> {
+    let lines = [
+        ("savefile_directory", folder.display().to_string()),
+        ("savefiles_in_content_dir", "false".to_owned()),
+        ("sort_savefiles_enable", "false".to_owned()),
+        ("sort_savefiles_by_content_enable", "false".to_owned()),
+    ];
+    lines.map(|(name, value)| (name.to_owned(), value)).into()
 }
 
 /// The folder a game of `rom` started now keeps its save in, if it is started for a server
@@ -618,11 +661,12 @@ impl Install {
     /// Starts `rom` as a bot's game (`bot_changes_to`) and returns the emulator's process ID.
     /// Each bot's game has a ROM of its own, and its settings a file named after it, as
     /// several start at once. `server_save` is as for `start`: a bot's save is its ROM's too.
+    /// Otherwise its save is kept in the bot games' own folder (`bot_saves`).
     ///
     /// # Errors
-    /// As `start`.
+    /// As `start`, or if the bot games' save folder cannot be made.
     pub fn start_bot(&self, rom: &Path, server_save: bool) -> io::Result<u32> {
-        let save = self::begin_save(rom, server_save)?;
+        let save_change = bot_save(rom, server_save)?;
         let settings = self.read_settings()?;
         let name = rom.file_stem().unwrap_or_default().to_string_lossy();
         // The player's core options, which a game reads from beside the emulator's settings
@@ -640,7 +684,7 @@ impl Install {
         write_creating_folder(&core_options, &bot_core_options(&theirs))?;
         let mut changes = bot_changes_to(&settings);
         changes.push(bot_picture_change(&core_options));
-        changes.extend(save.as_deref().map(|folder| save_change(Some(folder))));
+        changes.push(save_change);
         self.launch(rom, &changes, &format!("{name}.retroarch.cfg"))
     }
 
@@ -653,9 +697,10 @@ impl Install {
         spawn(command)
     }
 
-    /// Copies `rom`'s save files into a new folder under `backups`, named by the time, and
-    /// returns how many there were. A session adds what anyone in it gets to the player's own
-    /// save for good, so each join keeps the save as it was before.
+    /// Copies `rom`'s save files into a new folder, named by the time, in the folder under
+    /// `backups` named after the ROM, and returns how many there were. A session adds what
+    /// anyone in it gets to the player's own save for good, so each join keeps the save as it
+    /// was before.
     ///
     /// # Errors
     /// Fails if a save is there but cannot be copied.
@@ -664,6 +709,9 @@ impl Install {
         let (Some(saves), Some(game)) = (save_directory(&settings), rom.file_stem()) else {
             return Ok(0);
         };
+        // Each game's copies apart: kept together, a join of one game after another's would
+        // copy it again each time, and thirty joins of one would push the other's out.
+        let backups = backups.join(game);
         // The emulator names each save after the ROM: its name, then the kind of save.
         let of_this_game = |path: &PathBuf| path.file_stem() == Some(game) && path.is_file();
         let found: Vec<PathBuf> = match std::fs::read_dir(saves) {
@@ -675,7 +723,7 @@ impl Install {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
-        back_up(&found, backups)
+        back_up(&found, &backups)
     }
 }
 
@@ -707,10 +755,14 @@ pub(crate) fn back_up(found: &[PathBuf], backups: &Path) -> io::Result<usize> {
     Ok(found.len())
 }
 
-/// Starts the emulator and returns its process ID.
+/// Starts the emulator and returns its process ID. Its process is kept (`Started`), so that
+/// `close` ends that process and no other that has its number since.
 #[cfg(windows)]
 fn spawn(mut command: Command) -> io::Result<u32> {
-    Ok(command.spawn()?.id())
+    let child = command.spawn()?;
+    let pid = child.id();
+    Started::keep(pid, child);
+    Ok(pid)
 }
 
 /// Starts the emulator and returns its process ID: that of the `RetroArch` it comes to run,
@@ -749,7 +801,12 @@ fn spawn(mut command: Command) -> io::Result<u32> {
     let started = child.id();
     // Waited for, so that it does not stay in the process list as a zombie once it ends.
     std::thread::spawn(move || child.wait());
-    Ok(crate::process::emulator_started_by(started))
+    let pid = crate::process::emulator_started_by(started);
+    // The process it runs as, kept by when it started, as it may not be this one's child.
+    if let Some(since) = started_at(pid) {
+        Started::keep(pid, since);
+    }
+    Ok(pid)
 }
 
 /// Lets any program of the same user read and write this process's memory, as Windows lets
@@ -795,48 +852,107 @@ fn window_change() -> Option<Change> {
     None
 }
 
-/// Closes the emulator with the process ID `pid`, as a bot's game is closed when its bot
-/// games are stopped. Nothing is done if no emulator runs under that ID any more: the player
-/// may have closed it, and another program have the ID now.
+/// Closes the emulator this program started as process `pid`, as a bot's game is closed when
+/// its bot games are stopped. Nothing is done to a process this program did not start, or one
+/// that has ended: the player may have closed it, and another program, their own game even,
+/// have its number now.
 ///
 /// # Errors
-/// Fails if the running programs cannot be listed, or the emulator cannot be closed.
+/// Fails if the emulator cannot be closed.
 pub fn close(pid: u32) -> io::Result<()> {
-    if !crate::process::find_processes(crate::process::EMULATOR)?.contains(&pid) {
-        return Ok(());
-    }
-    // Ended at once: nobody plays a bot's game, and what it saved is the session's.
-    let mut command = force_end(pid);
-    let status = command
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("{command:?} ended with {status}")))
+    match Started::take(pid) {
+        // Ended at once: nobody plays a bot's game, and what it saved is the session's.
+        Some(started) => started.end(),
+        None => Ok(()),
     }
 }
 
-/// The command that ends process `pid` at once.
+/// An emulator this program started, by its process ID, with what tells it from any process
+/// given that number after it ends: on Windows its process, held open, which keeps the number
+/// its own; on Linux when it started, as it may be no child of this one (`spawn`).
+#[derive(Debug)]
+struct Started {
+    pid: u32,
+    proof: Proof,
+}
+
 #[cfg(windows)]
-fn force_end(pid: u32) -> Command {
-    use std::os::windows::process::CommandExt as _;
-    /// Runs a console program without opening a window for it.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new("taskkill");
-    command
-        .args(["/PID", &pid.to_string(), "/F"])
-        .creation_flags(CREATE_NO_WINDOW);
-    command
+type Proof = std::process::Child;
+#[cfg(target_os = "linux")]
+type Proof = u64;
+
+/// The emulators started and not closed yet.
+static STARTED: std::sync::Mutex<Vec<Started>> = std::sync::Mutex::new(Vec::new());
+
+/// The list of emulators started, which nothing can leave half changed.
+fn started_list() -> std::sync::MutexGuard<'static, Vec<Started>> {
+    STARTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The command that ends process `pid` at once.
+impl Started {
+    /// Keeps the emulator started as `pid`, forgetting those that have ended since.
+    fn keep(pid: u32, proof: Proof) {
+        let mut list = started_list();
+        list.retain_mut(Self::is_running);
+        list.push(Self { pid, proof });
+    }
+
+    /// The emulator started as `pid`, taken from the list, if it is there.
+    fn take(pid: u32) -> Option<Self> {
+        let mut list = started_list();
+        let at = list.iter().position(|started| started.pid == pid)?;
+        Some(list.swap_remove(at))
+    }
+
+    #[cfg(windows)]
+    fn is_running(&mut self) -> bool {
+        matches!(self.proof.try_wait(), Ok(None))
+    }
+
+    /// Ends it, through the process held open, which no other can be.
+    #[cfg(windows)]
+    fn end(mut self) -> io::Result<()> {
+        if !self.is_running() {
+            return Ok(());
+        }
+        self.proof.kill()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_running(&mut self) -> bool {
+        started_at(self.pid) == Some(self.proof)
+    }
+
+    /// Ends it, if the process of its number is still the one that started when it did.
+    #[cfg(target_os = "linux")]
+    fn end(mut self) -> io::Result<()> {
+        if !self.is_running() {
+            return Ok(());
+        }
+        let pid = libc::pid_t::try_from(self.pid)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: takes no pointers: the arguments are plain numbers.
+        let ended = unsafe { libc::kill(pid, libc::SIGKILL) };
+        let error = io::Error::last_os_error();
+        // One that ended since the look above is closed already.
+        if ended == 0 || error.raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+}
+
+/// When process `pid` started, in the system's ticks since it booted, from its
+/// `/proc/<pid>/stat`: the field that follows the name in parentheses, and nineteen more.
+/// None if there is no such process.
 #[cfg(target_os = "linux")]
-fn force_end(pid: u32) -> Command {
-    let mut command = Command::new("kill");
-    command.args(["-s", "KILL", &pid.to_string()]);
-    command
+fn started_at(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_ascii_whitespace().nth(19)?.parse().ok()
 }
 
 /// Where the panel keeps a file named `file` that a game it starts reads: among the panel's own
@@ -980,8 +1096,28 @@ mod tests {
         }
         // Nobody types in it, so the player's hotkeys stay as they are.
         assert!(!written.contains("input_pause_toggle"));
-        // Said to the player: each of those, and the picture's size.
-        assert_eq!(super::bot_changes().count(), super::BOT_CHANGES.len() + 1);
+        // Said to the player: each of those, the picture's size and where it saves.
+        assert_eq!(super::bot_changes().count(), super::BOT_CHANGES.len() + 2);
+    }
+
+    #[test]
+    fn a_bots_game_saves_in_a_folder_of_the_bot_games_and_not_the_players() -> std::io::Result<()> {
+        let work = scratch("bot-saves");
+        let rom = work.join("bot-games").join("game-bot1.z64");
+        let change = super::bot_save(&rom, false)?;
+        let saves = work.join("bot-games").join("saves");
+        let made = saves.is_dir();
+        std::fs::remove_dir_all(&work)?;
+        assert!(made, "the folder is made for the emulator to save in");
+        let written = overrides(std::slice::from_ref(&change));
+        assert!(
+            written.contains(&format!("savefile_directory = \"{}\"", saves.display())),
+            "{written}"
+        );
+        assert!(written.contains("sort_savefiles_enable = \"false\""));
+        // What the player is shown of it is among what a bot's game is changed in.
+        assert!(super::bot_changes().any(|what| what == change.what));
+        Ok(())
     }
 
     #[test]
@@ -1084,6 +1220,7 @@ mod tests {
                       input_state_slot_increase = \"num7\"\n\
                       input_menu_toggle = \"f1\"\n\
                       input_exit_emulator = \"escape\"\n\
+                      input_close_content = \"escape\"\n\
                       input_toggle_fullscreen = \"f11\"\n\
                       input_screenshot = \"nul\"\n\
                       input_player1_a = \"x\"\n\
@@ -1102,7 +1239,8 @@ mod tests {
             "input_pause_toggle = \"nul\"\n\
              input_reset = \"nul\"\n\
              input_volume_up = \"nul\"\n\
-             input_state_slot_increase = \"nul\""
+             input_state_slot_increase = \"nul\"\n\
+             input_close_content = \"nul\""
         );
     }
 
@@ -1175,15 +1313,19 @@ mod tests {
             settings,
             core: PathBuf::from("core.dll"),
         };
-        let backups = work.join("backups");
+        let all_backups = work.join("backups");
+        // This game's are kept apart, in a folder of its name.
+        let backups = all_backups.join("game");
         // Older backups than are kept: only the newest stay, and nothing else there is touched.
         for old in 1..=BACKUPS_KEPT {
             std::fs::create_dir_all(backups.join(old.to_string()))?;
         }
         std::fs::create_dir_all(backups.join("the player's own folder"))?;
+        // Copies made before each game had a folder are never removed.
+        std::fs::create_dir_all(all_backups.join("1"))?;
 
         assert_eq!(
-            install.back_up_saves(Path::new("C:/games/game.z64"), &backups)?,
+            install.back_up_saves(Path::new("C:/games/game.z64"), &all_backups)?,
             2
         );
 
@@ -1194,6 +1336,7 @@ mod tests {
         assert!(!backups.join("1").exists());
         assert!(backups.join("2").exists());
         assert!(backups.join("the player's own folder").exists());
+        assert!(all_backups.join("1").exists());
         let copied = made.iter().find(|folder| folder.join("game.srm").exists());
         let Some(copied) = copied else {
             unreachable!("the save was not copied");
@@ -1210,22 +1353,83 @@ mod tests {
         let earlier = backups.join((seconds - 10).to_string());
         std::fs::rename(copied, &earlier)?;
         assert_eq!(
-            install.back_up_saves(Path::new("C:/games/game.z64"), &backups)?,
+            install.back_up_saves(Path::new("C:/games/game.z64"), &all_backups)?,
             2
         );
         assert!(backups.join("2").exists());
         assert_eq!(std::fs::read_dir(&backups)?.count(), BACKUPS_KEPT + 1);
+        // Another game's join between two of this one's neither copies this one again nor
+        // pushes its copies out.
+        assert_eq!(
+            install.back_up_saves(Path::new("C:/games/another game.z64"), &all_backups)?,
+            1
+        );
+        assert_eq!(
+            install.back_up_saves(Path::new("C:/games/game.z64"), &all_backups)?,
+            2
+        );
+        assert_eq!(std::fs::read_dir(&backups)?.count(), BACKUPS_KEPT + 1);
+        assert_eq!(
+            std::fs::read_dir(all_backups.join("another game"))?.count(),
+            1
+        );
         // Changed since, they are backed up again.
         std::fs::write(saves.join("game.srm"), b"further")?;
-        install.back_up_saves(Path::new("C:/games/game.z64"), &backups)?;
+        install.back_up_saves(Path::new("C:/games/game.z64"), &all_backups)?;
         assert!(!backups.join("2").exists());
         assert!(earlier.exists());
+        assert!(all_backups.join("another game").exists());
         // A game never played has nothing to copy, and that is no failure.
         assert_eq!(
-            install.back_up_saves(Path::new("unplayed.z64"), &backups)?,
+            install.back_up_saves(Path::new("unplayed.z64"), &all_backups)?,
             0
         );
         std::fs::remove_dir_all(work)
+    }
+
+    /// A program that waits half a minute, as an emulator would run on.
+    fn waiting() -> std::process::Command {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new(r"C:\Windows\System32\PING.EXE");
+            command.args(["-n", "30", "127.0.0.1"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("30");
+            command
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null());
+        command
+    }
+
+    #[test]
+    fn closing_ends_only_an_emulator_this_program_started() -> std::io::Result<()> {
+        use crate::ram::ProcessMemory as _;
+        // A program that only has the number, as one given it after the emulator ended would:
+        // it is left running.
+        let mut other = waiting().spawn()?;
+        super::close(other.id())?;
+        let left_running = other.try_wait()?.is_none();
+        other.kill()?;
+        other.wait()?;
+        assert!(left_running, "a program this one did not start was ended");
+
+        // One started as the emulator is, which is ended.
+        let pid = super::spawn(waiting())?;
+        let process = crate::process::Process::open(pid)?;
+        super::close(pid)?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !process.has_exited() {
+            assert!(std::time::Instant::now() < until, "it was not ended");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // Closed, it is forgotten: its number is nothing to close again.
+        super::close(pid)
     }
 
     #[test]

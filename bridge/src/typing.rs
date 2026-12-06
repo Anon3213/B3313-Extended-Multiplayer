@@ -32,6 +32,17 @@ pub fn chat_key(named: &str) -> Option<char> {
     }
 }
 
+/// A key named on the command line or in an environment variable: one `chat_key` takes, as
+/// `Some(Some(key))`, or `off`, as `Some(None)`. Anything else is `None`, a mistake to point
+/// out: taken for "off", a key mistyped would turn the chat or the minimap off unsaid.
+#[must_use]
+pub fn key_or_off(named: &str) -> Option<Option<char>> {
+    if named.trim().eq_ignore_ascii_case("off") {
+        return Some(None);
+    }
+    chat_key(named).map(Some)
+}
+
 /// How many seconds the game shows the chat's rows after the newest arrived, unless the
 /// player chooses otherwise, and the fewest and the most they may choose.
 pub const DEFAULT_CHAT_SECONDS: u8 = 8;
@@ -220,7 +231,7 @@ impl Draft {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLINK, Draft, Key, SENT_KEPT, chat_key, chat_lines, chat_seconds};
+    use super::{BLINK, Draft, Key, SENT_KEPT, chat_key, chat_lines, chat_seconds, key_or_off};
     use crate::text::{ChatSize, ROW_BYTES, TEXT_END};
     use b3313_protocol::MAX_MESSAGE_LENGTH;
     use std::time::Instant;
@@ -392,6 +403,17 @@ mod tests {
         assert_eq!(chat_key("/"), None);
         assert_eq!(chat_key("off"), None);
         assert_eq!(chat_key(""), None);
+    }
+
+    #[test]
+    fn a_key_named_is_a_key_or_off_and_anything_else_is_a_mistake() {
+        assert_eq!(key_or_off("T"), Some(Some('t')));
+        assert_eq!(key_or_off(" off "), Some(None));
+        assert_eq!(key_or_off("OFF"), Some(None));
+        // A key the game cannot take is not "off": the player is told, not left without one.
+        assert_eq!(key_or_off("F2"), None);
+        assert_eq!(key_or_off("/"), None);
+        assert_eq!(key_or_off(""), None);
     }
 
     #[test]

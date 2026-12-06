@@ -408,15 +408,23 @@ impl Canvas {
     }
 
     /// Fills the pixels whose centers are inside the triangle `corners`, in either winding,
-    /// and returns which, as `[column, row]`.
+    /// and returns which, as `[column, row]`: for a mark, which is outlined after.
     fn triangle(&mut self, corners: [[f32; 2]; 3], ink: u8) -> Vec<[i32; 2]> {
+        let mut filled = Vec::new();
+        self.fill_triangle(corners, ink, |pixel| filled.push(pixel));
+        filled
+    }
+
+    /// Fills the triangle as `triangle` does, telling `each` of every pixel filled. Floors,
+    /// hundreds of them twenty times a second, keep no list of their pixels.
+    fn fill_triangle(&mut self, corners: [[f32; 2]; 3], ink: u8, mut each: impl FnMut([i32; 2])) {
         let [a, b, c] = corners;
         let edge = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
             (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
         };
         let area = edge(a, b, c);
         if area == 0.0 || !area.is_finite() {
-            return Vec::new();
+            return;
         }
         // The pixels the triangle's box covers, on the picture.
         let pixels = |values: [f32; 3]| {
@@ -428,7 +436,6 @@ impl Canvas {
         };
         let (left, right) = pixels(corners.map(|[column, _]| column));
         let (top, bottom) = pixels(corners.map(|[_, row]| row));
-        let mut filled = Vec::new();
         for row in top..bottom {
             for column in left..right {
                 let center = [place_of(column) + 0.5, place_of(row) + 0.5];
@@ -437,11 +444,10 @@ impl Canvas {
                     .all(|&side| side * area >= 0.0);
                 if inside {
                     self.set(column, row, ink);
-                    filled.push([column, row]);
+                    each([column, row]);
                 }
             }
         }
-        filled
     }
 
     /// Draws the line from `from` to `to`, the part of it on the picture.
@@ -656,7 +662,11 @@ pub fn draw(terrain: &Terrain, view: &View, marks: &[Mark]) -> Picture {
     };
     for floor in &terrain.floors {
         if view.reaches(floor.low, floor.high, FLOORS_BELOW, FLOORS_ABOVE) && near(&floor.corners) {
-            canvas.triangle(floor.corners.map(|corner| view.place(corner)), FLOOR);
+            canvas.fill_triangle(
+                floor.corners.map(|corner| view.place(corner)),
+                FLOOR,
+                |_| {},
+            );
         }
     }
     for wall in &terrain.walls {
