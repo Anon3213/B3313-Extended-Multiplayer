@@ -23,8 +23,8 @@ Each bot plays its own game, in its own emulator, joined to the session like any
 - **Bot games beside yours, from the panel:** while you are in a session, the **Bots** page
   starts from 1 to 8 more games, each a player of its own in your session: your game, copied,
   in an emulator of its own that opens in a window 640 by 480 behind the panel, whatever size
-  your own game's is, draws its picture at 640 by 480, is muted, reads no controller, and goes
-  on running behind other windows. A bot that looks at the screen gets that 640 by 480
+  your own game's is, draws its picture at 640 by 480, is muted, reads no controller, goes on
+  running behind other windows, and keeps its save in the panel's folder, apart from yours. A bot that looks at the screen gets that 640 by 480
   picture. The page lists the port each one's bot connects to, `127.0.0.1:33131` and
   on, and whether one has; **Stop bot games**, or leaving, closes them. Under **When they
   join**, **Follow you** has their Marios get into the game and follow yours until a bot takes

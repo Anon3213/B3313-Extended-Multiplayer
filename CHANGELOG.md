@@ -101,6 +101,9 @@ other of new games, so each must be this version or newer.
   `b3313-bridge play --recomp build\Game.exe --rom game.z64`, and one built by hand without
   `portable.txt` has its saves copied aside before each join: they are in
   `%LOCALAPPDATA%\B3313Recompiled\saves`, where the bridge did not look.
+- **Bot games keep their saves in the panel's folder** (`bot-games\saves`), no longer among
+  your own emulator's saves; the Bots page says so with the rest. Their saves from before stay
+  where they were, and a bot game begins with a save of its own again.
 
 ## 0.5.2
 

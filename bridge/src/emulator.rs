@@ -166,7 +166,42 @@ pub fn bot_changes() -> impl Iterator<Item = &'static str> {
     BOT_CHANGES
         .iter()
         .map(|&(what, _, _)| what)
-        .chain([BOT_PICTURE.0])
+        .chain([BOT_PICTURE.0, BOT_SAVE.0])
+}
+
+/// Where a bot's game keeps its save, as what and why. The settings that do it name a folder
+/// (`bot_save_change`).
+const BOT_SAVE: (&str, &str) = (
+    "It keeps its save in a folder of the panel's, apart from yours.",
+    "Saved where your games' saves are, a bot's would sit among them under a name like your \
+     game's.",
+);
+
+/// The change that has a bot's game keep its save in `folder`.
+fn bot_save_change(folder: &Path) -> Change {
+    let (what, why) = BOT_SAVE;
+    Change {
+        what: what.to_owned(),
+        why,
+        settings: save_settings(folder),
+    }
+}
+
+/// Where the bot's game of `rom`, its own copy of the player's ROM, keeps its save: beside the
+/// bot games' copies, in the panel's folder (`bot_games::rom_copy`).
+fn bot_saves(rom: &Path) -> PathBuf {
+    rom.with_file_name("saves")
+}
+
+/// The change that says where the bot's game of `rom` keeps its save, its folder made: a
+/// server's, begun empty, with `server_save`, as for the player's game; else the bot games'.
+fn bot_save(rom: &Path, server_save: bool) -> io::Result<Change> {
+    if let Some(folder) = self::begin_save(rom, server_save)? {
+        return Ok(save_change(Some(&folder)));
+    }
+    let folder = bot_saves(rom);
+    std::fs::create_dir_all(&folder)?;
+    Ok(bot_save_change(&folder))
 }
 
 /// What a bot's game draws its picture at, and why: as what and why, then the core's options
@@ -349,22 +384,24 @@ const SERVER_SAVE: (&str, &str) = (
 /// that says so of no game in particular, with no settings.
 fn save_change(folder: Option<&Path>) -> Change {
     let (what, why) = SERVER_SAVE;
-    let settings = folder.map_or_else(Vec::new, |folder| {
-        // Straight into the folder, under the ROM's name, as `clear_saves` looks for it:
-        // not beside the ROM, nor in a folder of the core's or the content's name.
-        let lines = [
-            ("savefile_directory", folder.display().to_string()),
-            ("savefiles_in_content_dir", "false".to_owned()),
-            ("sort_savefiles_enable", "false".to_owned()),
-            ("sort_savefiles_by_content_enable", "false".to_owned()),
-        ];
-        lines.map(|(name, value)| (name.to_owned(), value)).into()
-    });
     Change {
         what: what.to_owned(),
         why,
-        settings,
+        settings: folder.map_or_else(Vec::new, save_settings),
     }
+}
+
+/// The settings that have a game keep its save in `folder`: straight into it, under the ROM's
+/// name, as `clear_saves` looks for it; not beside the ROM, nor in a folder of the core's or
+/// the content's name.
+fn save_settings(folder: &Path) -> Vec<(String, String)> {
+    let lines = [
+        ("savefile_directory", folder.display().to_string()),
+        ("savefiles_in_content_dir", "false".to_owned()),
+        ("sort_savefiles_enable", "false".to_owned()),
+        ("sort_savefiles_by_content_enable", "false".to_owned()),
+    ];
+    lines.map(|(name, value)| (name.to_owned(), value)).into()
 }
 
 /// The folder a game of `rom` started now keeps its save in, if it is started for a server
@@ -624,11 +661,12 @@ impl Install {
     /// Starts `rom` as a bot's game (`bot_changes_to`) and returns the emulator's process ID.
     /// Each bot's game has a ROM of its own, and its settings a file named after it, as
     /// several start at once. `server_save` is as for `start`: a bot's save is its ROM's too.
+    /// Otherwise its save is kept in the bot games' own folder (`bot_saves`).
     ///
     /// # Errors
-    /// As `start`.
+    /// As `start`, or if the bot games' save folder cannot be made.
     pub fn start_bot(&self, rom: &Path, server_save: bool) -> io::Result<u32> {
-        let save = self::begin_save(rom, server_save)?;
+        let save_change = bot_save(rom, server_save)?;
         let settings = self.read_settings()?;
         let name = rom.file_stem().unwrap_or_default().to_string_lossy();
         // The player's core options, which a game reads from beside the emulator's settings
@@ -646,7 +684,7 @@ impl Install {
         write_creating_folder(&core_options, &bot_core_options(&theirs))?;
         let mut changes = bot_changes_to(&settings);
         changes.push(bot_picture_change(&core_options));
-        changes.extend(save.as_deref().map(|folder| save_change(Some(folder))));
+        changes.push(save_change);
         self.launch(rom, &changes, &format!("{name}.retroarch.cfg"))
     }
 
@@ -990,8 +1028,29 @@ mod tests {
         }
         // Nobody types in it, so the player's hotkeys stay as they are.
         assert!(!written.contains("input_pause_toggle"));
-        // Said to the player: each of those, and the picture's size.
-        assert_eq!(super::bot_changes().count(), super::BOT_CHANGES.len() + 1);
+        // Said to the player: each of those, the picture's size and where it saves.
+        assert_eq!(super::bot_changes().count(), super::BOT_CHANGES.len() + 2);
+    }
+
+    #[test]
+    fn a_bots_game_saves_in_a_folder_of_the_bot_games_and_not_the_players() -> std::io::Result<()>
+    {
+        let work = scratch("bot-saves");
+        let rom = work.join("bot-games").join("game-bot1.z64");
+        let change = super::bot_save(&rom, false)?;
+        let saves = work.join("bot-games").join("saves");
+        let made = saves.is_dir();
+        std::fs::remove_dir_all(&work)?;
+        assert!(made, "the folder is made for the emulator to save in");
+        let written = overrides(&[change.clone()]);
+        assert!(
+            written.contains(&format!("savefile_directory = \"{}\"", saves.display())),
+            "{written}"
+        );
+        assert!(written.contains("sort_savefiles_enable = \"false\""));
+        // What the player is shown of it is among what a bot's game is changed in.
+        assert!(super::bot_changes().any(|what| what == change.what));
+        Ok(())
     }
 
     #[test]
