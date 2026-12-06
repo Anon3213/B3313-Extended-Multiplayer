@@ -126,8 +126,15 @@ other of new games, so each must be this version or newer.
   version's game says so, where the program ended at once. The Play page says so beside the
   choice and Join is refused before anything starts, and **Download** is not offered for
   another version, its tip saying why.
-- **The recompiled game's download can be stopped**, by **Cancel** beside it, which changes
-  nothing. Your saves and settings come from the release you have chosen.
+- **The recompiled game's download can be stopped**, by **Cancel** beside it, which leaves the
+  game chosen as it was, or by closing the panel, which asks first. Your saves and settings
+  come from the release you have chosen.
+- **While the panel closes after its bot games, nothing new starts:** Join, Start server,
+  Start bot games and Download are off, as the panel would close what they started unasked,
+  and a preference changed meanwhile is kept.
+- **Fixed: joined again under another player number, as when the server started again, the
+  colors the server had given you by your first number were kept as your own choice** for
+  every session after.
 - **An earlier release of the recompiled game can be updated:** when it is the one chosen,
   **Update to B3313 Recompiled …** on the Play page downloads the release this program pins
   and plays it in its place, with your saves and settings.
@@ -157,7 +164,8 @@ other of new games, so each must be this version or newer.
   rest of the memory they write at the same moment.
 - **The panel's text fields edit by words and can undo.** Ctrl with the arrows, Backspace or
   Delete moves or deletes a word at a time, a double click selects a word and a triple click
-  everything, and Ctrl+Z undoes (Ctrl+Y or Ctrl+Shift+Z does again) up to a hundred edits.
+  everything, and Ctrl+Z undoes (Ctrl+Y or Ctrl+Shift+Z does again) up to a hundred edits,
+  what was typed a word at a time.
 - **Colors easier to read:** the faint text of every color scheme, and the green, yellow and
   red of the light schemes and of a few dark ones, are darker or lighter against their
   backgrounds.
@@ -169,8 +177,8 @@ other of new games, so each must be this version or newer.
   not counted on from when the panel opened, so a change of the clock or a long sleep no
   longer shifts them.
 - **A newer panel's preferences survive an older one.** Settings the panel does not know are
-  written back as they were when it saves, so going back a version and forward again loses
-  nothing.
+  written back as they were when it saves, those of a saved server with that server, so going
+  back a version and forward again loses nothing.
 - On Linux, the panel no longer waits on GNOME's settings each time the desktop's appearance
   or its own preferences change.
 - **Fixed: a server's save that could not be written once stopped being kept.** It is now
