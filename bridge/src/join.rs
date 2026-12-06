@@ -448,6 +448,31 @@ fn current_rom(
     }
 }
 
+/// Why the recompiled game `program` cannot play the game numbered `game`, if it is the
+/// release this program downloads and that does not play that version (`Release::refuses`):
+/// said before it is started, where it would end at once.
+fn recomp_refusal(program: &Path, game: u8) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let folder = crate::files::folder()?;
+        crate::recomp_download::RELEASE.refuses(program, &folder, game)
+    }
+    #[cfg(not(windows))]
+    {
+        // Nothing is downloaded there: a program is the player's own, and says itself.
+        let _ = (program, game);
+        None
+    }
+}
+
+/// Why the recompiled game `program` cannot play the game the panel built at `rom`, in the
+/// player's words, for the Play page to say beside the choice before anyone joins; None if it
+/// can, or it is not known that it cannot (a program or ROM the player chose themself).
+#[must_use]
+pub fn recomp_cannot_play(program: &Path, rom: &Path) -> Option<String> {
+    recomp_refusal(program, game_setup::built_at(rom)?.number())
+}
+
 /// How much of a ROM a session reads: the game's code at 0x1000, which it knows the game by in
 /// the emulator's memory (`ram::attach`, `ram::find_moved`), and nothing after it.
 const SESSION_ROM_BYTES: usize = 0x1040;
@@ -554,17 +579,16 @@ impl Request {
             .map(Recomp::new)
     }
 
-    /// Asks the server what its session asks of the save a game of `rom` plays, before the
+    /// Asks the server what its session asks of the save the game numbered `game` plays, before the
     /// game is started: a server may keep the save its players play, and the game is then
     /// started with that one. What would keep the player from joining, as a wrong password,
     /// is learned here too, with no game started for it.
     fn ask(
         &self,
         server: (SocketAddr, Option<PublicKey>),
-        rom: &[u8],
+        game: u8,
         stop: &AtomicBool,
     ) -> Result<Terms, Failure> {
-        let game = game_setup::number_of(rom);
         let mut go_on = || !stop.load(Ordering::Relaxed);
         let asked = Connection::ask(server, &self.password, game, JOIN_TIMEOUT, &mut go_on);
         asked.map_err(|error| {
@@ -592,6 +616,14 @@ impl Request {
         let rom = self
             .current_rom()
             .map_err(failed(headline::GAME_NOT_READY))?;
+        let game = game_setup::number_of(&rom);
+        // Before the server is asked: the game could not be started whatever it answered.
+        if let Some(refusal) = self
+            .chosen_recomp()
+            .and_then(|recomp| recomp_refusal(recomp.program(), game))
+        {
+            return Err((headline::NOT_WITH_THE_RECOMP, refusal, None));
+        }
         // Looking the name up and building the game take a while: a player who left
         // meanwhile is not to have the game start in front of them.
         if stop.load(Ordering::Relaxed) {
@@ -605,7 +637,7 @@ impl Request {
         // was kept for its address: one kept from before the server was set up anew would
         // refuse its own owner.
         let server_key = own.as_ref().map(|hosting| hosting.key).or(key);
-        let terms = self.ask((server, server_key), &rom, stop)?;
+        let terms = self.ask((server, server_key), game, stop)?;
         let server_save = plays_servers_save(terms, self.pid)?;
         if server_save && self.chosen_recomp().is_some() {
             let reason = NOT_WITH_THE_RECOMP.to_owned();
@@ -730,6 +762,35 @@ mod tests {
 
     fn never_rebuilt(_: &Path, _: &Path) -> Result<Built, String> {
         unreachable!("this ROM is not one to build again")
+    }
+
+    /// The recompiled game this program downloads is said not to play a version it does not,
+    /// before it is started; a program the player chose themself is left to say so itself.
+    #[cfg(windows)]
+    #[test]
+    fn the_downloaded_recompiled_game_is_not_started_for_a_version_it_does_not_play() {
+        use crate::recomp_download::RELEASE;
+        let Some(folder) = crate::files::folder() else {
+            return;
+        };
+        let program = folder
+            .join("recomp")
+            .join(format!("B3313Recompiled-{}-windows-x64", RELEASE.version))
+            .join("B3313LiveRecompiled.exe");
+        for game in &GAMES {
+            let Some(rom) = game.rom_path() else {
+                continue;
+            };
+            let refused = super::recomp_cannot_play(&program, &rom);
+            assert_eq!(refused.is_some(), !RELEASE.plays(game.number()), "{game:?}");
+            let by_hand = super::recomp_cannot_play(Path::new("Game.exe"), &rom);
+            assert_eq!(by_hand, None);
+        }
+        // Nor is a ROM the panel did not build judged.
+        assert_eq!(
+            super::recomp_cannot_play(&program, Path::new("mine.z64")),
+            None
+        );
     }
 
     /// A session keeps only the start of the ROM, and that is enough to find the game by.

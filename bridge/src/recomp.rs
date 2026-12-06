@@ -45,6 +45,12 @@ impl Recomp {
         Self { program }
     }
 
+    /// The program, as the player chose it.
+    #[must_use]
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
     /// The folder it runs from, where it finds its `assets` and, beside `portable.txt`, keeps
     /// its `saves`: its own folder, or the one above for a program left where it was built.
     fn folder(&self) -> PathBuf {

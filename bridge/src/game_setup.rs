@@ -301,6 +301,16 @@ impl Game {
     pub fn is_current(&self, rom: &[u8]) -> bool {
         has_sha256(rom, self.multiplayer_sha256)
     }
+
+    /// The number this game tells its bridge, and a server, that it is, as
+    /// `b3313_protocol::game` numbers them by name.
+    #[must_use]
+    pub fn number(&self) -> u8 {
+        let mut numbered = b3313_protocol::game::GAMES.iter();
+        numbered
+            .find_map(|&(number, name)| (name == self.name).then_some(number))
+            .unwrap_or(0)
+    }
 }
 
 /// The number the game of the ROM `rom` tells its bridge, and a server, that it is, as
@@ -309,14 +319,10 @@ impl Game {
 #[must_use]
 pub fn number_of(rom: &[u8]) -> u8 {
     let hash = sha256_hex(rom);
-    let built = GAMES
+    GAMES
         .iter()
-        .find(|game| game.multiplayer_sha256.trim() == hash);
-    let number = built.and_then(|built| {
-        let mut numbered = b3313_protocol::game::GAMES.iter();
-        numbered.find_map(|&(number, name)| (name == built.name).then_some(number))
-    });
-    number.unwrap_or(0)
+        .find(|game| game.multiplayer_sha256.trim() == hash)
+        .map_or(0, Game::number)
 }
 
 /// The game whose ROM the panel keeps at `rom`, if it is one the panel built.

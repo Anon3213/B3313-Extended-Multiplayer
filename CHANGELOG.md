@@ -104,6 +104,18 @@ other of new games, so each must be this version or newer.
 - **Bot games keep their saves in the panel's folder** (`bot-games\saves`), no longer among
   your own emulator's saves; the Bots page says so with the rest. Their saves from before stay
   where they were, and a bot game begins with a save of its own again.
+- **Stopping bot games closes only their own emulators.** Before, a RetroArch that had come to
+  have the same process number, your own game's even, could be closed in their place.
+- **A newer release of the recompiled game takes your saves and settings from the right
+  one.** With several releases downloaded before, it took them from whichever the system
+  listed first, the oldest by its name; now from the one you played last, or else each file
+  from where it is newest. The ROMs it stored are not copied again, and a file that could not
+  be copied is said, and the release is unpacked again at the next try.
+- **A download of the recompiled game that stalls ends**, after a minute at under 1 KB a
+  second or 30 seconds without reaching GitHub, where it waited for good.
+- **The downloaded recompiled game is not started for a version it does not play:** B3313
+  Recompiled 0.1.0 plays Unabandoned A2 Anniversary Edition only, and joining with another
+  version's game says so, where the program ended at once.
 
 ## 0.5.2
 
