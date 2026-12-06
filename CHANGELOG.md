@@ -74,9 +74,11 @@ other of new games, so each must be this version or newer.
   long name is cut short to make room. `/health` in the chat hides and shows it, the panel's
   Preferences page has it as a switch, and `b3313-bridge play` takes `--no-health` or
   `B3313_HEALTH=off`.
-- **The game can be played in a recompiled program in place of the emulator**, for whoever
-  has one (it is not released with this program): **Recompiled game** on the Play page, or
-  `b3313-bridge play --recomp <program>` (`B3313_RECOMP`). Its players and the emulator's
+- **The game can be played in a recompiled program in place of the emulator**, B3313
+  Recompiled, released apart from this program: on Windows, **Download** under **Recompiled
+  game** on the Play page fetches its release, refuses any file but that one, and chooses
+  it; **Choose…** there, or `b3313-bridge play --recomp <program>` (`B3313_RECOMP`), takes
+  one built by hand. Its players and the emulator's
   play together. A bot can't take its picture, and it can't join a server that keeps the save
   its players play. A program that refuses the ROM is reported in its own words.
 - The command line's bridge says "Started the game" when it starts one, no longer naming

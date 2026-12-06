@@ -1061,7 +1061,9 @@ impl Panel {
         // The bytes shown go on changing while the download runs.
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
                 let going = this.update(cx, |this, cx| {
                     cx.notify();
                     this.play.downloading.is_some()

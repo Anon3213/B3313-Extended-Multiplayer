@@ -152,7 +152,8 @@ impl Release {
         if let Err(problem) = self.check(&data) {
             return failed(problem);
         }
-        std::fs::rename(&part, zip).map_err(|error| format!("Could not keep the download: {error}."))
+        std::fs::rename(&part, zip)
+            .map_err(|error| format!("Could not keep the download: {error}."))
     }
 
     /// Whether `data` is this release's pack.
@@ -300,7 +301,12 @@ mod tests {
         assert!(pinned.url.contains(&format!("/v{}/", pinned.version)));
         assert!(pinned.folder.contains(pinned.version));
         assert_eq!(pinned.sha256.len(), 64);
-        assert!(pinned.sha256.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            pinned
+                .sha256
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
         assert_ne!(pinned.size, 0);
     }
 
@@ -344,7 +350,10 @@ mod tests {
         std::fs::create_dir_all(old.join("saves"))?;
         std::fs::create_dir_all(old.join("assets"))?;
         std::fs::create_dir_all(&new)?;
-        std::fs::write(old.join("SHA256SUMS.txt"), "00 *B3313LiveRecompiled.exe\n00 *assets/a.ttf\n")?;
+        std::fs::write(
+            old.join("SHA256SUMS.txt"),
+            "00 *B3313LiveRecompiled.exe\n00 *assets/a.ttf\n",
+        )?;
         std::fs::write(old.join("B3313LiveRecompiled.exe"), b"old program")?;
         std::fs::write(old.join("assets").join("a.ttf"), b"old font")?;
         std::fs::write(old.join("saves").join("b3313.a2ae.mp.bin"), b"save")?;
@@ -352,7 +361,10 @@ mod tests {
         std::fs::write(new.join("SHA256SUMS.txt"), "00 *B3313LiveRecompiled.exe\n")?;
         std::fs::write(new.join("graphics.json"), b"new settings")?;
         carry_player_files(&shelf, &new);
-        assert_eq!(std::fs::read(new.join("saves").join("b3313.a2ae.mp.bin"))?, b"save");
+        assert_eq!(
+            std::fs::read(new.join("saves").join("b3313.a2ae.mp.bin"))?,
+            b"save"
+        );
         assert_eq!(std::fs::read(new.join("graphics.json"))?, b"new settings");
         assert!(!new.join("B3313LiveRecompiled.exe").exists());
         assert!(!new.join("assets").exists());
@@ -370,7 +382,8 @@ mod tests {
         for folder in [&made, &old.join("saves")] {
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         }
-        let write = |path: PathBuf, text: &str| std::fs::write(path, text).map_err(|e| e.to_string());
+        let write =
+            |path: PathBuf, text: &str| std::fs::write(path, text).map_err(|e| e.to_string());
         write(made.join(super::PROGRAM), "program")?;
         write(made.join("SHA256SUMS.txt"), "00 *B3313LiveRecompiled.exe\n")?;
         write(old.join("SHA256SUMS.txt"), "00 *B3313LiveRecompiled.exe\n")?;
@@ -388,9 +401,15 @@ mod tests {
 
         let program = RELEASE.unpack(&zip, &panel)?;
         assert_eq!(RELEASE.installed(&panel), Some(program.clone()));
-        assert_eq!(std::fs::read_to_string(&program).map_err(|e| e.to_string())?, "program");
+        assert_eq!(
+            std::fs::read_to_string(&program).map_err(|e| e.to_string())?,
+            "program"
+        );
         let carried = program.with_file_name("saves").join("b3313.a2ae.mp.bin");
-        assert_eq!(std::fs::read_to_string(carried).map_err(|e| e.to_string())?, "save");
+        assert_eq!(
+            std::fs::read_to_string(carried).map_err(|e| e.to_string())?,
+            "save"
+        );
         std::fs::remove_dir_all(work).map_err(|error| error.to_string())
     }
 
@@ -406,7 +425,11 @@ mod tests {
         assert!(program.is_file());
         assert_eq!(progress.into_inner(), RELEASE.size);
         assert_eq!(RELEASE.install(&panel, &AtomicU64::new(0))?, program);
-        assert!(!Release::shelf(&panel).join(format!("{}.zip", RELEASE.folder)).exists());
+        assert!(
+            !Release::shelf(&panel)
+                .join(format!("{}.zip", RELEASE.folder))
+                .exists()
+        );
         std::fs::remove_dir_all(panel).map_err(|error| error.to_string())
     }
 }
