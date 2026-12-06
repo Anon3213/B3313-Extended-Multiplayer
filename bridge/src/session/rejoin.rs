@@ -4,9 +4,7 @@
 use super::api::{End, Event, Options};
 use super::finding::{Lookout, see_to_game};
 use super::{Session, is_other_game};
-use crate::client::{
-    Connection, JOIN_TIMEOUT, is_no_network, is_session_full, is_unproven_refusal, resolve_within,
-};
+use crate::client::{Connection, JOIN_TIMEOUT, is_no_network, is_session_full, resolve_within};
 use crate::mailbox::Mailbox;
 use crate::people::People;
 use crate::ram::ProcessMemory;
@@ -93,7 +91,7 @@ pub(super) fn rejoin<M: ProcessMemory>(
     let mut server = options.server;
     link.people.lose_link();
     let deadline = Instant::now() + REJOIN_FOR;
-    // The last refusal that may not last, to say why if the time runs out.
+    // The session found full, to say why if the time runs out.
     let mut refused = None;
     let mut said_full = false;
     let joined = loop {
@@ -156,14 +154,12 @@ pub(super) fn rejoin<M: ProcessMemory>(
                 refused = Some(error);
                 thread::sleep(REJOIN_PAUSE.saturating_sub(now.elapsed()));
             }
-            // Said outside the handshake, by the server or by anyone who can send from its
-            // address: not believed until the time runs out.
-            Err(error) if is_unproven_refusal(&error) => {
-                refused = Some(error);
-                thread::sleep(REJOIN_PAUSE.saturating_sub(now.elapsed()));
-            }
-            // Another server at the address, one that now wants another save played, or a
-            // session that now plays another game.
+            // Another server at the address, one that now wants another save played, a session
+            // that now plays another game, or a server of another version or password. A
+            // refusal said outside the handshake was waited on within the try for an Accept
+            // that says otherwise (`REFUSAL_SETTLES`), so one that stands is the server's own:
+            // trying again would only show the server a wrong password more, and it stops
+            // answering an address that showed it a few.
             Err(error) => return Err(End::Refused(error)),
         }
         if Instant::now() >= deadline {

@@ -209,9 +209,10 @@ other of new games, so each must be this version or newer.
   for the moment, most often with your own place not yet freed, is tried again until there is
   room, and the game tells you so once. A game the emulator is loading again meanwhile is
   looked for rather than taken for closed. A moment without a network no longer makes the
-  bridge join again by itself, and a refusal that anyone could have sent from the server's
-  address is not believed until the time to join runs out; a wrong password is still told
-  at once.
+  bridge join again by itself. A refusal that anyone could have sent from the server's
+  address, of the password or of the version, no longer keeps a join from the server's own
+  answer, and one the server means ends joining again at once, as before, so a password the
+  server's owner changed does not lock your address out by being tried again and again.
 - **Coins you collect while the server is away all count** once it is back, not only the last
   sixteen.
 - **Your deaths are counted on** across joining again, for the games that judge by them.
