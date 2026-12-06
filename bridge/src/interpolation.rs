@@ -23,6 +23,9 @@ pub const DELAY: Duration = Duration::from_millis(100);
 const HISTORY: usize = 8;
 /// Arrivals the clock estimate is taken over, about two seconds.
 const CLOCK_WINDOW: usize = 64;
+/// Arrivals in a row, about a quarter second, all later by more than `DELAY` than the quickest
+/// before them, that have the clock forget those before.
+const RE_ANCHOR_AFTER: usize = 8;
 /// Blend weights are fixed point out of this, so integer fields need no float conversions.
 const WEIGHT_ONE: u16 = 4096;
 
@@ -53,6 +56,16 @@ impl SenderClock {
             self.lateness.pop_front();
         }
         self.lateness.push_back(local - sent);
+        // Every one of the last few far later than the quickest: the sender's send slots fell
+        // behind the clock, as when its bridge was held up, and count on from later than the
+        // window's quickest says. Drawn by it, the player would be drawn ahead of every state
+        // there is, held at each in turn, until the window had passed.
+        let recent = self.lateness.len().saturating_sub(RE_ANCHOR_AFTER);
+        if let Some(quickest) = self.lateness.iter().take(recent).min().copied()
+            && (self.lateness.iter().skip(recent)).all(|&late| late - quickest > micros(DELAY))
+        {
+            self.lateness.drain(..recent);
+        }
     }
 
     /// How long after the anchor's slot `sequence`'s was, or, negative, how long before: an
@@ -467,6 +480,36 @@ mod tests {
         let now = start + interval * 2;
         assert_eq!(clock.draw_time(now), Some(66_000 - 100_000));
         assert_eq!(DELAY, Duration::from_millis(100));
+    }
+
+    /// A sender held up for half a second, whose send slots then count on from later: after a
+    /// few states its player is drawn `DELAY` behind its newest again, between states, and not
+    /// for the window's two seconds ahead of all of them.
+    #[test]
+    fn a_sender_held_up_is_drawn_behind_its_newest_again_after_a_few_states() {
+        let start = Instant::now();
+        let mut clock = SenderClock::default();
+        let stall = Duration::from_millis(500);
+        let arrival = |sequence: u32| {
+            let late = if sequence < 40 { Duration::ZERO } else { stall };
+            start + TICK_INTERVAL * sequence + late
+        };
+        let slot = i64::try_from(TICK_INTERVAL.as_micros()).unwrap_or(0);
+        let delay = i64::try_from(DELAY.as_micros()).unwrap_or(0);
+        for sequence in 0..40 {
+            clock.observe(sequence, arrival(sequence));
+        }
+        assert_eq!(clock.draw_time(arrival(39)), Some(39 * slot - delay));
+        // A few late states could be the network's: the clock waits them out.
+        for sequence in 40..44 {
+            clock.observe(sequence, arrival(sequence));
+        }
+        let ahead = clock.draw_time(arrival(43)).unwrap_or(0) - 43 * slot;
+        assert!(ahead > 0, "{ahead}");
+        for sequence in 44..50 {
+            clock.observe(sequence, arrival(sequence));
+        }
+        assert_eq!(clock.draw_time(arrival(49)), Some(49 * slot - delay));
     }
 
     fn state_at(x: f32) -> PlayerState {
