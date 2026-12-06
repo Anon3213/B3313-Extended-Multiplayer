@@ -402,10 +402,12 @@ def build_release() -> None:
 
     # The toolchain rust-toolchain.toml names, into the release folder if it is not there,
     # named here, as a rustup older than 1.28 (Ubuntu's) installs nothing unnamed. Nothing
-    # else: left to itself, rustup would update itself too, for the whole PC.
+    # else: left to itself, rustup would update itself too, for the whole PC, and fetch the
+    # documentation, which no build reads. The components the file names, rustup adds when
+    # cargo first runs.
     with (SOURCES / "rust-toolchain.toml").open("rb") as pinned:
         channel = tomllib.load(pinned)["toolchain"]["channel"]
-    install = ("rustup", "toolchain", "install", channel, "--no-self-update")
+    install = ("rustup", "toolchain", "install", channel, "--no-self-update", "--profile", "minimal")
     subprocess.run(install, cwd=SOURCES, check=True, env=environment)
     built = (SOURCES, panel)
     for workspace in built:

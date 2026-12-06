@@ -7,16 +7,44 @@ on:
   push:
     tags: ["v*"]
 
+# Only the job that makes the draft may write to the repository: the builds run hundreds of
+# other people's crates' build scripts and macros, which could change what a later step of the
+# same job runs (through $GITHUB_PATH or $GITHUB_ENV), so no job that builds holds a token that
+# writes. The builds hand their files on as artifacts of the run instead.
 permissions:
-  contents: write
+  contents: read
 
 # Actions are named by commit, with the version that commit was: a release's programs are
 # built with nothing that can change without a change here. The Rust toolchain is the one
 # rust-toolchain.toml names, which rustup, on every runner, installs.
 jobs:
+  # Before anything else, as it takes seconds: a tag is for the version the panel says it is,
+  # and that version has its part of CHANGELOG.md, from its heading to the next, which is the
+  # draft's text.
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      # Every checkout leaves out the token, which a later step has no need of.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" panel/Cargo.toml \
+            || { echo "panel/Cargo.toml is not version $version"; exit 1; }
+          awk -v heading="## $version" '/^## /{wanted = ($0 == heading)} wanted' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no heading ## $version"; exit 1; }
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
   # Everything the Check workflow runs, on the tagged commit itself: a tag pushed on a commit
   # whose checks fail, or before they had run, makes no draft that looks ready to publish.
   check:
+    needs: version
     permissions:
       contents: read
     uses: ./.github/workflows/check.yml
@@ -25,38 +53,25 @@ jobs:
     needs: check
     runs-on: windows-latest
     steps:
-      # Every checkout leaves out the token, which could write to the repository: the build
-      # runs hundreds of other people's crates' build scripts, and only the steps that make
-      # the release need the token, which they are given.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Before anything is built: a tag is for the version the panel says it is, and that
-      # version has its part of CHANGELOG.md, from its heading to the next, which is the
-      # draft's text.
-      - run: |
-          version="${GITHUB_REF_NAME#v}"
-          grep -qx "version = \"$version\"" panel/Cargo.toml \
-            || { echo "panel/Cargo.toml is not version $version"; exit 1; }
-          awk -v heading="## $version" '/^## /{wanted = ($0 == heading)} wanted' CHANGELOG.md > notes.md
-          test -s notes.md || { echo "CHANGELOG.md has no heading ## $version"; exit 1; }
-        shell: bash
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv sync --locked
       - run: uv run --no-sync python scripts/release.py
-      - run: |
-          gh release create "$GITHUB_REF_NAME" --draft \
-            --title "B3313 Extended Multiplayer ${GITHUB_REF_NAME#v}" \
-            --notes-file notes.md dist/*.zip dist/*.sha256
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
 
   # The players' download for Linux, as release.py builds it there: the panel, the bridge and
   # the server, with the panel's desktop entry, icon and install.sh. Built on the oldest Ubuntu
   # GitHub has, so they need no C library newer than its, which current distributions all have.
   linux:
-    needs: windows
+    needs: check
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,16 +85,20 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv sync --locked
       - run: uv run --no-sync python scripts/release.py
-      - run: gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
 
   # Linked statically with musl, so each runs on any distribution whatever its C library, and
   # linked by Rust's own linker, so no C toolchain for musl is needed. Each is built on a runner
   # of its own processor. Built in the runner's own folders, not release.py's, as only the
   # server is in it: the paths it records name the runner's home, /home/runner, and no person.
   linux-server:
-    needs: windows
+    needs: check
     strategy:
       matrix:
         include:
@@ -109,6 +128,37 @@ jobs:
             "$name/THIRD-PARTY-LICENSES.txt" ${{ matrix.target }}
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
-          gh release upload "${{ github.ref_name }}" "$name.tar.gz" "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-server-${{ matrix.arch }}
+          path: |
+            b3313-server-*.tar.gz
+            b3313-server-*.tar.gz.sha256
+          if-no-files-found: error
+
+  # The draft, made only once every build has succeeded, with all of their files at once. No
+  # code of the repository and no build tool runs here: it holds the one token that writes.
+  publish:
+    needs: [version, windows, linux, linux-server]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      # With no checkout, gh is told the repository.
+      - run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" --draft \
+            --title "B3313 Extended Multiplayer ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md dist/*
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
