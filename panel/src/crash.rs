@@ -487,8 +487,7 @@ mod tests {
     use std::io;
 
     #[test]
-    fn old_reports_go_with_their_minidumps_and_so_does_a_minidump_left_alone() -> io::Result<()>
-    {
+    fn old_reports_go_with_their_minidumps_and_so_does_a_minidump_left_alone() -> io::Result<()> {
         let folder = std::env::temp_dir().join(format!("b3313-crashes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder)?;
@@ -505,9 +504,15 @@ mod tests {
         write("README.txt".to_owned())?;
         remove_old_reports(&folder);
         let left = |name: String| folder.join(name).exists();
-        assert!(!left(format!("{}.dmp", stem(1))), "the lone old minidump stays");
+        assert!(
+            !left(format!("{}.dmp", stem(1))),
+            "the lone old minidump stays"
+        );
         assert!(!left(format!("{}.txt", stem(2))) && !left(format!("{}.dmp", stem(2))));
-        assert!(left(format!("{}.dmp", stem(28))), "the newest crash's minidump goes");
+        assert!(
+            left(format!("{}.dmp", stem(28))),
+            "the newest crash's minidump goes"
+        );
         assert!(left(format!("{}.txt", stem(REPORTS_KEPT + 2))));
         assert!(left("README.txt".to_owned()));
         let kept = fs::read_dir(&folder).map_or(0, Iterator::count);

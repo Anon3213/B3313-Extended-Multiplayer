@@ -413,9 +413,7 @@ impl Preferences {
             .filter(|(key, _)| !key.starts_with('#'))
         {
             if !preferences.read_look(key, value) && !preferences.read_behavior(key, value) {
-                preferences
-                    .unknown
-                    .push((key.to_owned(), value.to_owned()));
+                preferences.unknown.push((key.to_owned(), value.to_owned()));
             }
         }
         preferences.servers.truncate(RECENT_SERVERS);
@@ -586,8 +584,13 @@ impl Preferences {
                 self.recent_files.push(PathBuf::from(value));
             }
             // Known, though empty or a recent file past those kept, which are passed over.
-            "server" | "server_password" | "server_host_password" | "listen_address"
-            | "invite_name" | "seen_crash" | "recent_file" => {}
+            "server"
+            | "server_password"
+            | "server_host_password"
+            | "listen_address"
+            | "invite_name"
+            | "seen_crash"
+            | "recent_file" => {}
             _ => return false,
         }
         true
@@ -1150,8 +1153,12 @@ mod tests {
                      future_list = a = b\nfuture_list = c\n# commented = out\n";
         let read = Preferences::parse(newer);
         assert_eq!(read.theme, ThemeName::Red);
-        let kept = [("future_sound", "chime"), ("future_list", "a = b"), ("future_list", "c")]
-            .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let kept = [
+            ("future_sound", "chime"),
+            ("future_list", "a = b"),
+            ("future_list", "c"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
         // Known settings, even empty ones, are not taken for a newer panel's; nor is a comment.
         assert_eq!(read.unknown, kept);
         let written = read.format();

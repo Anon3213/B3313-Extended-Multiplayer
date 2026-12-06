@@ -88,7 +88,10 @@ extern "system" fn on_unhandled_exception(pointers: *const EXCEPTION_POINTERS) -
     // leaves without room.
     // SAFETY: Windows passes the filter valid exception pointers, kept until it returns.
     let exception = unsafe { read_exception(pointers) };
-    if may_trace(exception.as_ref().map(|exception| exception.0), super::capturing()) {
+    if may_trace(
+        exception.as_ref().map(|exception| exception.0),
+        super::capturing(),
+    ) {
         let trace = (super::thread_name(), Backtrace::force_capture().to_string());
         if let Some(mut slot) = super::try_lock(&TRACE) {
             *slot = Some(trace);

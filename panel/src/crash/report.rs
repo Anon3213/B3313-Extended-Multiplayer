@@ -444,9 +444,7 @@ impl Noted {
                 "The session's status was given: {} of {} players",
                 status.players, status.max_players
             ),
-            Event::ProgressNotKept(why) => {
-                kept("The session's progress could not be kept", why)
-            }
+            Event::ProgressNotKept(why) => kept("The session's progress could not be kept", why),
             Event::StarsNotKept(why) => kept("The stars found could not be kept", why),
             Event::Joined(..)
             | Event::Left(_)
@@ -928,10 +926,7 @@ mod tests {
             "{shared}"
         );
         assert!(shared.contains("b3313_patch = b3313 a2ae.bps"), "{shared}");
-        assert!(
-            shared.contains("recomp = B3313 Recompiled.exe"),
-            "{shared}"
-        );
+        assert!(shared.contains("recomp = B3313 Recompiled.exe"), "{shared}");
         let shared = for_sharing(&settings.format());
         assert!(shared.contains("log_file = server.log"), "{shared}");
         assert!(
@@ -1085,7 +1080,10 @@ mod tests {
             dashboard.apply(event, now);
         }
         // `list`'s answer, which the panel shows as a message, and messages of its own.
-        if let Some(listed) = events.iter().find(|event| matches!(event, Event::Players(_))) {
+        if let Some(listed) = events
+            .iter()
+            .find(|event| matches!(event, Event::Players(_)))
+        {
             crash::record("message", &Noted::event(listed));
         }
         dashboard.note(

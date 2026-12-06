@@ -1073,7 +1073,10 @@ mod tests {
         let later = opened + Duration::from_hours(10);
         dashboard.note(Kind::Session, "after waking".to_owned(), later);
         let after = crate::system::local_time_of_day();
-        let time = dashboard.log().back().map(|entry| dashboard.time_of_day(entry));
+        let time = dashboard
+            .log()
+            .back()
+            .map(|entry| dashboard.time_of_day(entry));
         // Between the clock's readings, unless midnight came between them.
         let within = time.is_some_and(|time| {
             if before <= after {
