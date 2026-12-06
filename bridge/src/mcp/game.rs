@@ -7,6 +7,7 @@
 use super::words;
 use crate::bots::ANNOUNCEMENT;
 use crate::json::{self, Value};
+use b3313_protocol::Message;
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -99,13 +100,58 @@ pub(super) struct Game {
     unheard: u32,
     /// The lines the model said that the chat has yet to bring back, which are not news.
     said: VecDeque<String>,
-    /// The other players as the bridge last listed them, each by name and number: one the
-    /// model does not hear is told to it by number, as a name is its player's to choose and
-    /// would be words from them.
+    /// Every other player the bridge listed while the link is up, each by name and the number
+    /// it last gave them, the latest last: one the model does not hear is told to it by number,
+    /// as a name is its player's to choose and would be words from them. It only grows, as the
+    /// bridge's words may name a player it no longer lists, as one who left the level.
     roster: Vec<(String, u32)>,
     /// Why the bridge said it lets this bot go, if it did: what the model is told when the
     /// link then closes.
     parting: Option<String>,
+}
+
+/// The most players the roster keeps; the earliest listed go first.
+const ROSTER_MOST: usize = 256;
+
+/// Whether a character belongs to a word, which a name is found only at the edges of.
+const fn is_word(character: char) -> bool {
+    character.is_ascii_alphanumeric()
+}
+
+/// `text` with each of `names` put as what is given with it, in one pass from the left: at
+/// each place the longest name that is a whole word there, and what was put in is never read
+/// again. So a short name is not found inside a word or another's name, and a name is not
+/// found inside what was put for another.
+pub(super) fn with_names_put(text: &str, names: &[(&str, &str)]) -> String {
+    let mut names: Vec<&(&str, &str)> = names.iter().filter(|(name, _)| !name.is_empty()).collect();
+    names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    let mut put = String::with_capacity(text.len());
+    let mut skip_to = 0;
+    let mut previous = None;
+    for (at, character) in text.char_indices() {
+        let ends_word = previous.is_some_and(is_word);
+        previous = Some(character);
+        if at < skip_to {
+            continue;
+        }
+        let rest = text.get(at..).unwrap_or_default();
+        let whole = |name: &str| {
+            let after = rest
+                .get(name.len()..)
+                .and_then(|after| after.chars().next());
+            let starts_alone = !(ends_word && name.starts_with(is_word));
+            let ends_alone = !(after.is_some_and(is_word) && name.ends_with(is_word));
+            rest.starts_with(name) && starts_alone && ends_alone
+        };
+        match names.iter().find(|(name, _)| whole(name)) {
+            Some((name, instead)) => {
+                put.push_str(instead);
+                skip_to = at + name.len();
+            }
+            None => put.push(character),
+        }
+    }
+    put
 }
 
 /// The value of an object with its member `key` made by `change` from the text it was.
@@ -155,13 +201,16 @@ impl Game {
     }
 
     /// `words` of the bridge's with the name of every player the model does not hear put as
-    /// their number, the longest names first, as one may be the beginning of another.
-    fn unnamed(&self, words: &str) -> String {
-        let mut names: Vec<&str> = self.roster.iter().map(|(name, _)| name.as_str()).collect();
-        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
-        names.iter().fold(words.to_owned(), |words, name| {
-            words.replace(name, &self.called(name))
-        })
+    /// their number: whatever the bridge says, as its refusals and what Mario does, may name
+    /// one.
+    pub(super) fn unnamed(&self, words: &str) -> String {
+        let called: Vec<(&str, String)> = (self.roster.iter())
+            .map(|(name, _)| (name.as_str(), self.called(name)))
+            .collect();
+        let names: Vec<(&str, &str)> = (called.iter())
+            .map(|(name, instead)| (*name, instead.as_str()))
+            .collect();
+        with_names_put(words, &names)
     }
 
     /// The state the bridge gave, as the model is told it: it notes who is here, and has the
@@ -169,14 +218,18 @@ impl Game {
     pub(super) fn told_state(&mut self, state: &Value) -> Value {
         let players = state.get("players").and_then(Value::as_array);
         let players = players.unwrap_or_default();
-        self.roster = (players.iter())
-            .filter_map(|player| {
-                let number = player.get("player")?.as_f64()?;
-                // A player's number is a small whole one.
-                let number = format!("{number:.0}").parse().ok()?;
-                Some((player.get("name")?.as_str()?.to_owned(), number))
-            })
-            .collect();
+        let listed = players.iter().filter_map(|player| {
+            let number = player.get("player")?.as_f64()?;
+            // A player's number is a small whole one.
+            let number: u32 = format!("{number:.0}").parse().ok()?;
+            Some((player.get("name")?.as_str()?.to_owned(), number))
+        });
+        for (name, number) in listed {
+            self.roster.retain(|(kept, _)| *kept != name);
+            self.roster.push((name, number));
+        }
+        let over = self.roster.len().saturating_sub(ROSTER_MOST);
+        self.roster.drain(..over);
         let Value::Object(members) = state else {
             return state.clone();
         };
@@ -207,17 +260,21 @@ impl Game {
             }
             _ => return None,
         };
-        let (name, _) = self.roster.iter().find(|(_, listed)| *listed == number)?;
+        // The latest to have the number, which another may have had before.
+        let (name, _) = self.roster.iter().rfind(|(_, listed)| *listed == number)?;
         Some((name.clone(), self.called(name)))
     }
 
     /// Notes a line the model is saying, so that the chat bringing it back is not told to
-    /// the model as its player's.
+    /// the model as its player's. Kept as the chat will bring it back: cleaned as any line is.
     pub(super) fn saying(&mut self, line: &str) {
+        let Some(line) = Message::new(line) else {
+            return;
+        };
         if self.said.len() >= SAID_MOST {
             self.said.pop_front();
         }
-        self.said.push_back(line.trim().to_owned());
+        self.said.push_back(line.as_str().to_owned());
     }
 
     /// Whose lines of the chat a picture for the model may have, as `picture` takes it: all
@@ -305,7 +362,7 @@ impl Game {
             // Another bot plays the game, or the session has bots turned off: the bridge's
             // words say which, and what to do.
             Ok(refused) => {
-                self.link = None;
+                self.drop_link();
                 let why = refused.get("error").and_then(Value::as_str);
                 Err(Stopped::Lost(format!(
                     "The game's bridge refused this bot: {}.",
@@ -313,7 +370,7 @@ impl Game {
                 )))
             }
             Err(stopped) => {
-                self.link = None;
+                self.drop_link();
                 Err(match stopped {
                     Stopped::TimedOut => Stopped::Lost(
                         "The game's bridge did not answer: the game may be paused in the \
@@ -338,9 +395,19 @@ impl Game {
         if sent {
             Ok(id)
         } else {
-            self.link = None;
+            self.drop_link();
             Err(Stopped::Lost(self.nobody_listening()))
         }
+    }
+
+    /// Forgets the link and all that held only for it: who the bot played, why the bridge
+    /// said it would let it go, and the players it listed, whose numbers a link made later,
+    /// perhaps to another session, may give others.
+    fn drop_link(&mut self) {
+        self.link = None;
+        self.welcome = None;
+        self.parting = None;
+        self.roster.clear();
     }
 
     /// The next line the bridge sent, if one came within a moment. A link the bridge closed
@@ -372,10 +439,10 @@ impl Game {
                 Err(_) => break,
             }
         }
-        self.link = None;
-        self.welcome = None;
         // A bridge that lets the bot go says why first, as when bots are turned off.
-        if let Some(why) = self.parting.take() {
+        let parting = self.parting.take();
+        self.drop_link();
+        if let Some(why) = parting {
             return Err(Stopped::Lost(format!(
                 "The game's bridge let this bot go: {why}"
             )));
@@ -388,12 +455,21 @@ impl Game {
     }
 
     /// Keeps what the bridge sent unasked as news, in words, if it is news; or, if it is an
-    /// error that answers nothing, as why the link is about to close.
+    /// error the bridge sent as it closes, as why the link is about to close.
     fn note(&mut self, message: &Value) {
         let kind = message.get("type").and_then(Value::as_str);
-        if kind == Some("error") && message.get("re").is_none() {
-            let why = message.get("error").and_then(Value::as_str);
-            self.parting = why.map(str::to_owned);
+        if kind == Some("error") {
+            // A bridge from before `closing` sent an error that answers nothing only as it let
+            // the bot go: this server gives every request an id.
+            let closing = match message.get("closing") {
+                Some(closing) => *closing == Value::Bool(true),
+                None => message.get("re").is_none(),
+            };
+            if closing {
+                let why = message.get("error").and_then(Value::as_str);
+                self.parting = why.map(str::to_owned);
+            }
+            // A refusal of a request this server no longer waits for is no news.
             return;
         }
         let is_chat = message.get("type").and_then(Value::as_str) == Some("chat");
@@ -498,5 +574,68 @@ impl Game {
             self.note(&message);
         }
         self.news.drain(..).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Game, Hear, with_names_put};
+    use crate::json::{self, Value};
+
+    /// A name is found only as a whole word, the longest at each place, and never in what was
+    /// put for another.
+    #[test]
+    fn names_are_put_as_whole_words_in_one_pass() {
+        let put = |text: &str, names: &[(&str, &str)]| with_names_put(text, names);
+        assert_eq!(
+            put("a is warping to a.", &[("a", "player 3")]),
+            "player 3 is warping to player 3."
+        );
+        assert_eq!(
+            put(
+                "Lu and Luigi, and Luigis",
+                &[("Lu", "player 2"), ("Luigi", "player 4")]
+            ),
+            "player 2 and player 4, and Luigis"
+        );
+        // What is put in is not read again for a name, though it holds one.
+        assert_eq!(
+            put(
+                "player follows 5",
+                &[("player", "player 5"), ("5", "player 6")]
+            ),
+            "player 5 follows player 6"
+        );
+        // A name with no letter at an end is found beside letters there.
+        assert_eq!(put("x[Bot]y", &[("[Bot]", "player 7")]), "xplayer 7y");
+        assert_eq!(put("nothing here", &[("", "player 1")]), "nothing here");
+    }
+
+    fn state(players: &[(&str, u8)]) -> Result<Value, String> {
+        let listed: Vec<String> = (players.iter())
+            .map(|(name, number)| format!(r#"{{"name":"{name}","player":{number}}}"#))
+            .collect();
+        json::parse(&format!(
+            r#"{{"type":"state","players":[{}],"doing":null}}"#,
+            listed.join(",")
+        ))
+    }
+
+    /// A player the model does not hear is told by number in whatever the bridge says, after
+    /// they are no longer listed too, as one who left the level.
+    #[test]
+    fn a_player_once_listed_stays_unnamed_for_the_life_of_the_link() -> Result<(), String> {
+        let mut game = Game::new(0, Hear::named("luigi"));
+        game.told_state(&state(&[("Luigi", 2), ("Eve", 5)])?);
+        game.told_state(&state(&[("Luigi", 2)])?);
+        assert_eq!(
+            game.unnamed("Luigi could be Eve or Luigi."),
+            "Luigi could be player 5 or Luigi."
+        );
+        // A number another has now is the newer player's.
+        game.told_state(&state(&[("Mallory", 5)])?);
+        let asked = game.player_asked(&Value::Number(5.0));
+        assert_eq!(asked.map(|(name, _)| name).as_deref(), Some("Mallory"));
+        Ok(())
     }
 }

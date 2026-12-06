@@ -1122,4 +1122,110 @@ mod tests {
         );
         Ok(())
     }
+
+    /// An error the bridge says leaves the link open is no reason given for the link closing
+    /// later.
+    #[test]
+    fn an_error_that_keeps_the_link_is_not_why_it_closed() -> Result<(), String> {
+        let listener =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|error| error.to_string())?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| error.to_string())?
+            .port();
+        thread::spawn(move || {
+            let Some(Ok(stream)) = listener.incoming().next() else {
+                return;
+            };
+            let Ok(mut writer) = stream.try_clone() else {
+                return;
+            };
+            let mut looks = 0;
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                let Ok(request) = json::parse(&line) else {
+                    continue;
+                };
+                let kind = text(&request, &["type"]);
+                if kind == "look" {
+                    looks += 1;
+                }
+                if looks > 1 {
+                    // Closed without a word.
+                    return;
+                }
+                let mut told = usual(&request)
+                    .and_then(|answers| answers.into_iter().next())
+                    .and_then(|(_, told)| json::parse(&told.replace('\n', " ")).ok())
+                    .unwrap_or(Value::Null);
+                if let Some(id) = request.get("id") {
+                    told.insert("re", id.clone());
+                }
+                if kind == "look" {
+                    let kept = r#"{"type":"error","error":"not for this bot","closing":false}"#;
+                    let _ = writeln!(writer, "{kept}");
+                }
+                let _ = writeln!(writer, "{told}");
+            }
+        });
+        let client = Client::of(port);
+        let looked = client.ask(LOOK)?;
+        assert_eq!(
+            at(&looked, &["result", "isError"]),
+            Some(&Value::Bool(false))
+        );
+        let again = LOOK.replace(r#""id":1"#, r#""id":2"#);
+        let answer = client.ask(&again)?;
+        let words = said(&answer);
+        assert!(words.contains("closed the link"), "{words}");
+        assert!(!words.contains("not for this bot"), "{words}");
+        Ok(())
+    }
+
+    /// Whatever the bridge says, as a refusal or what Mario does, names a player the model
+    /// does not hear by number, though they were listed only in an earlier look.
+    #[test]
+    fn the_bridges_words_name_a_player_not_heard_by_number() -> Result<(), String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const BESIDE: &str = r#"{"type":"state","playing":true,"not_playing":null,"level":6,
+            "area":1,"mario":{"pos":[0,0,0],"yaw":0,"action":"0x0c400201","group":"stationary",
+            "floor":null,"health":8,"health_most":8,"coins":0,"stars":0,"lives":4,"speed":0},
+            "players":[{"name":"Luigi","player":2,"level":6,"area":1,"pos":[0,0,0],
+            "distance":10,"heading":0,"left":0,"above":0},
+            {"name":"a","player":5,"level":9,"area":2,"pos":[5,5,5],"distance":null}],
+            "doing":null,"pad_frames_left":0,"frame":1}"#;
+        let looks = AtomicUsize::new(0);
+        let play = move |request: &Value| match text(request, &["type"]) {
+            // Listed in the first look alone, as one who then left the level.
+            "look" if looks.fetch_add(1, Ordering::Relaxed) == 0 => {
+                vec![(true, BESIDE.replace('\n', " "))]
+            }
+            "warp" => vec![(
+                true,
+                r#"{"type":"error","error":"a is warping there: wait for a."}"#.to_owned(),
+            )],
+            "follow" => vec![(
+                true,
+                r#"{"type":"ok","doing":"Following Luigi, as a went."}"#.to_owned(),
+            )],
+            _ => usual(request).unwrap_or_default(),
+        };
+        let (port, _asked) = bridge(play).map_err(|error| error.to_string())?;
+        let client = Client::hearing(port, Hear::named("luigi"));
+        client.ask(LOOK)?;
+        let warp = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"warp","arguments":{"level":9}}}"#;
+        let refused = client.ask(warp)?;
+        let refused = said(&refused);
+        assert!(
+            refused.starts_with("player 5 is warping there: wait for player 5."),
+            "{refused}"
+        );
+        let follow = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"follow_player","arguments":{"player":"Luigi"}}}"#;
+        let following = client.ask(follow)?;
+        let following = said(&following);
+        assert!(
+            following.starts_with("Following Luigi, as player 5 went."),
+            "{following}"
+        );
+        Ok(())
+    }
 }

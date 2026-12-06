@@ -4,7 +4,7 @@
 //! somewhere waits here for the bridge's `done`, and every result ends with where Mario is
 //! now and what was said or happened since the model's last call.
 
-use super::game::{Game, Stopped};
+use super::game::{Game, Stopped, with_names_put};
 use super::words;
 use crate::json::Value;
 use std::fmt::Write as _;
@@ -124,9 +124,9 @@ fn ask(
     let (id, answer) = game.ask(request, ANSWER_WITHIN, cancelled)?;
     if answer.get("type").and_then(Value::as_str) == Some("error") {
         let why = answer.get("error").and_then(Value::as_str);
+        // A refusal may name players, as one that cannot tell whom a name means.
         return Err(Failed::Because(
-            why.unwrap_or("The bridge refused, without a reason.")
-                .to_owned(),
+            game.unnamed(why.unwrap_or("The bridge refused, without a reason.")),
         ));
     }
     Ok((id, answer))
@@ -160,12 +160,13 @@ fn with_player(
         "player" => (key.clone(), name.as_str().into()),
         _ => (key.clone(), value.clone()),
     });
+    let again = [(name.as_str(), told_as.as_str())];
     match tool(game, &Value::Object(named.collect()), cancelled) {
         Ok(told) => Ok(Told {
-            words: told.words.replace(&name, &told_as),
+            words: with_names_put(&told.words, &again),
             ..told
         }),
-        Err(Failed::Because(why)) => Err(Failed::Because(why.replace(&name, &told_as))),
+        Err(Failed::Because(why)) => Err(Failed::Because(with_names_put(&why, &again))),
         Err(Failed::Cancelled) => Err(Failed::Cancelled),
     }
 }
@@ -188,14 +189,14 @@ fn travel(
         Ok(done) => {
             let words = done.get("words").and_then(Value::as_str).unwrap_or("Done.");
             let arrived = done.get("ok") == Some(&Value::Bool(true));
-            Ok((words.to_owned(), !arrived))
+            Ok((game.unnamed(words), !arrived))
         }
         Err(Stopped::TimedOut) => Ok((
             format!(
                 "Still under way after {} seconds ({}) Call look to see how it goes, or stop \
                  to end it.",
                 ARRIVE_WITHIN.as_secs(),
-                started.get("doing").and_then(Value::as_str).unwrap_or("."),
+                game.unnamed(started.get("doing").and_then(Value::as_str).unwrap_or(".")),
             ),
             false,
         )),
@@ -271,7 +272,8 @@ fn act(
     cancelled: Cancel<'_>,
 ) -> Result<Told, Failed> {
     let answer = ask(game, kind, arguments, cancelled)?.1;
-    let doing = answer.get("doing").and_then(Value::as_str).unwrap_or(done);
+    let doing = answer.get("doing").and_then(Value::as_str);
+    let doing = doing.map_or_else(|| done.to_owned(), |doing| game.unnamed(doing));
     let state = look(game, cancelled)?;
     Ok(Told {
         words: format!("{doing}\n{}\n", words::status(&state)),
