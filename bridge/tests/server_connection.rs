@@ -6,7 +6,7 @@ use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{
     ChatLine, Claim, HitKind, Message, Name, Outfit, PLAYER_STATE_SIZE, PlayerId, PlayerUpdate,
-    RemoveReason, Role, RosterEntry, Rule, Rules, Terms,
+    RemoveReason, Role, RosterEntry, Rule, Rules, Terms, UNCOUNTED_COIN,
 };
 use b3313_server::config::Keeping;
 use b3313_server::{Command, Config, Order, StopOnDrop, serve, serve_with_console};
@@ -264,6 +264,44 @@ fn coins_a_lost_connection_had_not_sent_go_with_the_one_joined_again() -> io::Re
         }
         let names: Vec<u16> = heard.iter().map(|coin| coin.name).collect();
         assert_eq!(names, [5]);
+        Ok(())
+    })
+}
+
+/// B3313's green, orange, purple and white coins are worth nothing or less to the game, which
+/// reports that value's low byte: such a coin goes to the others as one that counts for nobody,
+/// and one with no name, which no other game could find, is not sent at all.
+#[test]
+fn a_coin_whose_effect_was_its_collectors_alone_goes_uncounted() -> io::Result<()> {
+    with_server(|server| {
+        let mut other = Connection::join(server, "", 0)?;
+        let mut collector = Connection::join(server, "", 0)?;
+        let coin = |name: u16, value: u8| RingCoin {
+            place: (16, 1),
+            name,
+            value,
+        };
+        // A green coin's -3, a nameless purple coin's -1, a white coin's 0, and a yellow one.
+        let reported = [coin(5, 0xFD), coin(0, 0xFF), coin(6, 0), coin(7, 1)];
+        for reported in &reported {
+            collector.queue_coin(reported);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut heard = Vec::new();
+        while heard.len() < 3 && Instant::now() < deadline {
+            other.send_state(standing_at(0.0))?;
+            collector.send_state(standing_at(7.0))?;
+            collector.send_coins()?;
+            collector.poll(Instant::now())?;
+            heard.extend(
+                other
+                    .poll(Instant::now() + Duration::from_millis(33))?
+                    .coins,
+            );
+        }
+        let heard: Vec<(u16, u8)> = heard.iter().map(|coin| (coin.name, coin.value)).collect();
+        assert_eq!(heard, [(5, UNCOUNTED_COIN), (6, UNCOUNTED_COIN), (7, 1)]);
         Ok(())
     })
 }

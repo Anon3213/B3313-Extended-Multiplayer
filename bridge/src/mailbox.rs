@@ -271,6 +271,8 @@ const _: () = assert!(
 );
 const _: () = assert!(b3313_protocol::MAX_PLAYERS == byte::PLAYER_SLOTS);
 const _: () = assert!(b3313_protocol::MAX_COIN_VALUE == byte::MAX_COIN_VALUE);
+// The game takes a coin above the most one is worth as one that only goes.
+const _: () = assert!(b3313_protocol::UNCOUNTED_COIN > byte::MAX_COIN_VALUE);
 const _: () = assert!(b3313_protocol::progress::SHARED_SAVE_FLAGS == layout::SHARED_SAVE_FLAGS);
 const _: () = assert!(
     b3313_protocol::WORLD_INPUTS_SIZE == len::WORLD_TRACKERS_OFFSET + 4 * len::TRACKER_FLOATS

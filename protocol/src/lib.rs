@@ -254,6 +254,7 @@ pub struct Coin {
     pub name: u16,
     /// What it is worth to everyone in the level. From the server it may be nothing: a named
     /// coin collected before the receiver came to the area, which its game only takes away.
+    /// `UNCOUNTED_COIN` is a named coin collected now that counts for nobody else.
     pub value: u8,
     /// Raised by one per coin by each sender, and by the server for each receiver, so repeats are
     /// dropped.
@@ -263,6 +264,12 @@ pub struct Coin {
 /// The most a coin is worth: a blue coin's 5, with room to spare. The game's
 /// `MP_MAX_COIN_VALUE`, which the bridge checks.
 pub const MAX_COIN_VALUE: u8 = 10;
+/// The value of a coin whose effect was its collector's alone, as B3313's green, orange, purple
+/// and white coins heal, hurt or do something odd: it counts for nobody else, and only goes from
+/// their games. Unlike a coin worth nothing, it was collected while the receiver was there, so a
+/// game that lacks it does not wait for it to appear. Above `MAX_COIN_VALUE`, as the game's
+/// `coinsIn` ring takes it.
+pub const UNCOUNTED_COIN: u8 = 0xFF;
 /// The most coins one packet carries; more wait for the next.
 pub const MAX_COINS_PER_PACKET: usize = 8;
 
@@ -1514,8 +1521,9 @@ impl Reader<'_> {
         })
     }
 
-    /// Reads a count and that many coins, each worth at least `least` and named, if at all, as
-    /// an object. One worth nothing must have a name: it is only there to be taken away.
+    /// Reads a count and that many coins, each worth at least `least` or `UNCOUNTED_COIN`, and
+    /// named, if at all, as an object. One that counts for nothing must have a name: it is only
+    /// there to be taken away.
     fn coins(&mut self, least: u8) -> Result<Vec<Coin>, DecodeError> {
         let count = usize::from(self.byte()?);
         if count > MAX_COINS_PER_PACKET {
@@ -1531,9 +1539,9 @@ impl Reader<'_> {
                     id: u16::from_be_bytes(self.array()?),
                 };
                 let named = is_object_id(coin.name);
-                let is_worth_something = coin.value > 0;
-                let well_named = named || (coin.name == 0 && is_worth_something);
-                if well_named && (least..=MAX_COIN_VALUE).contains(&coin.value) {
+                let counts = (least.max(1)..=MAX_COIN_VALUE).contains(&coin.value);
+                let only_goes = (least == 0 && coin.value == 0) || coin.value == UNCOUNTED_COIN;
+                if (named && only_goes) || ((named || coin.name == 0) && counts) {
                     Ok(coin)
                 } else {
                     Err(DecodeError::Malformed)
@@ -1665,8 +1673,8 @@ mod tests {
         ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping,
         PlayerId, PlayerSet, PlayerState, PlayerUpdate, Position, Progress, Race, RejectReason,
         RemoveReason, Role, RosterEntry, RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream,
-        Tag, TagPhase, Terms, Timer, WORLD_INPUTS_SIZE, WhereAmI, Whereabouts, WorldInputs,
-        is_newer_id,
+        Tag, TagPhase, Terms, Timer, UNCOUNTED_COIN, WORLD_INPUTS_SIZE, WhereAmI, Whereabouts,
+        WorldInputs, is_newer_id,
     };
 
     fn message(text: &str) -> Message {
@@ -2672,6 +2680,31 @@ mod tests {
         let too_many = Packet::Coins(vec![coin(1, 1); 9]).encode();
         // The encoder keeps a packet decodable by sending eight.
         assert!(matches!(Packet::decode(&too_many), Ok(Packet::Coins(coins)) if coins.len() == 8));
+    }
+
+    /// A coin whose effect was its collector's alone goes both ways, but only named: it is
+    /// only there to be taken away. No other value above the most a coin is worth is one.
+    #[test]
+    fn an_uncounted_coin_must_name_an_object() {
+        let decode = |coin: Coin| Packet::decode(&Packet::Coins(vec![coin]).encode());
+        let told = |coin: Coin| Packet::decode(&Packet::CoinsCollected(vec![coin]).encode());
+        let uncounted = coin(7, UNCOUNTED_COIN);
+        assert_eq!(decode(uncounted), Ok(Packet::Coins(vec![uncounted])));
+        assert_eq!(told(uncounted), Ok(Packet::CoinsCollected(vec![uncounted])));
+        assert_eq!(decode(coin(0, UNCOUNTED_COIN)), Err(DecodeError::Malformed));
+        assert_eq!(told(coin(0, UNCOUNTED_COIN)), Err(DecodeError::Malformed));
+        assert_eq!(
+            decode(coin(241, UNCOUNTED_COIN)),
+            Err(DecodeError::Malformed)
+        );
+        assert_eq!(
+            decode(coin(7, UNCOUNTED_COIN - 1)),
+            Err(DecodeError::Malformed)
+        );
+        assert_eq!(
+            told(coin(7, MAX_COIN_VALUE + 1)),
+            Err(DecodeError::Malformed)
+        );
     }
 
     #[test]

@@ -25,7 +25,7 @@ use b3313_protocol::{
     Ack, Coin, Hit, Hurt, Inbox, Interaction, MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Message,
     Name, Outbox, Outfit, PING_SHOWN, PLAYER_STATE_SIZE, Packet, Ping, PlayerId, PlayerState,
     PlayerUpdate, Position, Progress, REJOIN_WINDOW, RejectReason, RemoveReason, Role, Rule, Rules,
-    SESSION_SIZE, Sighting, StarNews, Stream, Vitals, Whereabouts, WorldInputs,
+    SESSION_SIZE, Sighting, StarNews, Stream, UNCOUNTED_COIN, Vitals, Whereabouts, WorldInputs,
 };
 use std::hash::{BuildHasher as _, RandomState};
 use std::net::{IpAddr, SocketAddr};
@@ -1914,7 +1914,14 @@ impl Session {
         }
         let allowance =
             &mut shared_allowances(&mut self.allowances, collector.address.ip(), now).coins;
-        if !allowance.take(coin.value, sharing, now) {
+        // One that counts for nobody else still takes a coin from every game, so it costs as
+        // much as the least coin: otherwise a changed bridge could empty the level for free.
+        let cost = if coin.value == UNCOUNTED_COIN {
+            1
+        } else {
+            coin.value
+        };
+        if !allowance.take(cost, sharing, now) {
             if allowance.may_log_refusal(now)
                 && let Some(id) = Self::id(from)
             {
@@ -2279,7 +2286,7 @@ mod tests {
     use b3313_protocol::{
         Ack, Coin, Hit, HitKind, Interaction, Message, Name, OBJECT_STATE_SIZE, ObjectSet, Outfit,
         PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, PlayerId, PlayerState, PlayerUpdate, Progress,
-        RejectReason, RemoveReason, Role, Stream, WORLD_INPUTS_SIZE,
+        RejectReason, RemoveReason, Role, Stream, UNCOUNTED_COIN, WORLD_INPUTS_SIZE,
     };
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
@@ -4543,6 +4550,80 @@ mod tests {
         session.tick(now);
         enter(&mut session, 1, 4, 16);
         assert_eq!(coins_for(&mut session, 1), []);
+    }
+
+    /// A coin whose effect was its collector's alone, as B3313's green and purple coins heal or
+    /// hurt, goes from the others' games and adds nothing to their counts, and from the game
+    /// of whoever comes later as any collected coin does. Each still takes a coin's worth of
+    /// its address's allowance, as it takes a coin from every game.
+    #[test]
+    fn an_uncounted_coin_goes_for_everyone_and_counts_for_nobody() {
+        let mut session = Session::new();
+        let now = Instant::now();
+        let playing = Packet::State {
+            sequence: 1,
+            state: state(0),
+        };
+        for port in 0..3 {
+            send(&mut session, client(port), &hello(), now);
+        }
+        send(&mut session, client(0), &playing, now);
+        send(&mut session, client(1), &playing, now);
+        let coins_for = |session: &mut Session, port: u16| -> Vec<(u16, u8)> {
+            let outgoing = session.tick(now).into_iter();
+            outgoing
+                .filter(|&(address, _)| address == client(port))
+                .filter_map(|(_, packet)| match packet {
+                    Packet::CoinsCollected(coins) => Some(coins),
+                    _ => None,
+                })
+                .flatten()
+                .map(|coin| (coin.name, coin.value))
+                .collect()
+        };
+        let uncounted = |id: u16| Coin {
+            level: 16,
+            area: 1,
+            name: 7,
+            value: UNCOUNTED_COIN,
+            id,
+        };
+        send(
+            &mut session,
+            client(0),
+            &Packet::Coins(vec![uncounted(0)]),
+            now,
+        );
+        assert_eq!(coins_for(&mut session, 1), [(7, UNCOUNTED_COIN)]);
+        acknowledge(&mut session, 1, Stream::Coins, 0, now);
+
+        // Player 2 comes to the area later: it goes from their game too, worth nothing.
+        send(&mut session, client(2), &playing, now);
+        assert_eq!(coins_for(&mut session, 2), [(7, 0)]);
+
+        // Forty in all, the allowance of one alone at an address, are taken; one more is not.
+        let refused = |session: &mut Session| {
+            let events = session.take_events();
+            events
+                .iter()
+                .any(|event| matches!(event, Event::CoinsRefused(_)))
+        };
+        for id in 1..40 {
+            send(
+                &mut session,
+                client(0),
+                &Packet::Coins(vec![uncounted(id)]),
+                now,
+            );
+        }
+        assert!(!refused(&mut session));
+        send(
+            &mut session,
+            client(0),
+            &Packet::Coins(vec![uncounted(40)]),
+            now,
+        );
+        assert!(refused(&mut session));
     }
 
     /// The rules each player at `ports` was sent over one tick: the last, if any.

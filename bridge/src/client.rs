@@ -17,7 +17,7 @@ use b3313_protocol::{
     MAX_INTERACTIONS_PER_PACKET, MAX_STARS_PER_PACKET, Message, Mode, Name, ObjectState, Outbox,
     Outfit, PROTOCOL_VERSION, Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress,
     RejectReason, RemoveReason, RosterEntry, Rules, Sighting, Star, StarNews, Stream, Terms, Timer,
-    Whereabouts, WorldInputs, game, is_oversized_datagram,
+    UNCOUNTED_COIN, Whereabouts, WorldInputs, game, is_oversized_datagram,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -1428,13 +1428,17 @@ impl Connection {
     }
 
     /// Queues a coin this Mario collected; `send_coins` carries it until the server has it.
-    /// One the protocol could not carry, worth nothing or too much, is dropped.
+    /// One worth nothing or too much, as B3313's green, orange, purple and white coins are to
+    /// the game, did what it did for this Mario alone: it goes from the others' games
+    /// uncounted, if it has a name to be found by there, and is dropped if not.
     pub fn queue_coin(&mut self, coin: &RingCoin) {
-        if !(1..=MAX_COIN_VALUE).contains(&coin.value) {
+        let counts = (1..=MAX_COIN_VALUE).contains(&coin.value);
+        if !counts && coin.name == 0 {
             return;
         }
         let (level, area) = coin.place;
-        let (name, value) = (coin.name, coin.value);
+        let name = coin.name;
+        let value = if counts { coin.value } else { UNCOUNTED_COIN };
         self.coins.push(|id| Coin {
             level,
             area,

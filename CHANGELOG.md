@@ -72,6 +72,10 @@ other of new games, so each must be this version or newer.
   a session. The server itself refuses the hits, so no player's program can get around it,
   but for those a game being played counts: a hunter's on a runner, a seeker's on a hider,
   and a hit of whoever is it in tag. Players still bump into each other.
+- **B3313's green, orange, purple and white coins go for everyone** when one player collects
+  one, as yellow coins do. Before, they stayed in the others' games, to be collected again
+  there. What such a coin does, healing, hurting or anything else, is still only for whoever
+  collected it, and it adds no coins to the others' counts.
 - **A star claimed away from where it is no longer moves it** in the list of stars the server
   keeps, so a race or a hunt for that star still counts it where it really is.
 - **The others' health is shown after their names**, as "Luigi 6/8", eight being full: a

@@ -570,6 +570,7 @@ mod tests {
     use b3313_protocol::objects::object_id;
     use b3313_protocol::{
         MAX_OBJECTS_PER_PACKET, OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, PlayerId,
+        UNCOUNTED_COIN,
     };
     use std::io;
     use std::time::{Duration, Instant};
@@ -756,6 +757,37 @@ mod tests {
         while !second.state_may_go(&mailbox)? {}
         second.queue_coins(&earlier);
         assert_eq!(second.coins_waiting.len(), 2);
+        Ok(())
+    }
+
+    /// A coin that counts for nobody else, collected now, is no coin of the server's word on
+    /// earlier ones, though it too is worth nothing to the game: it is given whatever word the
+    /// game has had, and the word after it then names it as one the game has had taken.
+    #[test]
+    fn an_uncounted_coin_collected_now_is_given_as_one_collected_now() -> io::Result<()> {
+        let process = game();
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut first = ObjectSync::default();
+        assert!(first.state_may_go(&mailbox)?);
+        let mut second = ObjectSync::default();
+        assert!(second.state_may_go(&mailbox)?);
+        second.queue_coins(&[coin(1, 7, UNCOUNTED_COIN)]);
+        assert_eq!(
+            second.coins_waiting.len(),
+            1,
+            "given after another bridge's word"
+        );
+
+        let process = game();
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut sync = ObjectSync::default();
+        assert!(sync.state_may_go(&mailbox)?);
+        sync.queue_coins(&[coin(1, 7, UNCOUNTED_COIN)]);
+        sync.coins_waiting.clear();
+        sync.no_state_went();
+        assert!(sync.state_may_go(&mailbox)?);
+        sync.queue_coins(&[coin(1, 7, 0)]);
+        assert_eq!(sync.coins_waiting.len(), 0, "taken away already");
         Ok(())
     }
 
