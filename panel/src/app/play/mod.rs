@@ -9,6 +9,7 @@ use super::bots_page::BotGames;
 use super::chat::{ChatEntry, ChatLog};
 use super::messages::ToastTone;
 use super::{Page, Panel, page_frame};
+use crate::crash::{self, Noted};
 use crate::emulator::{Change, Install};
 use crate::format::{clock, millis};
 use crate::icons::IconName;
@@ -30,7 +31,7 @@ pub(super) use game_files::GAME_MEANING;
 use game_files::emulator_blocker;
 use gpui::{AnyElement, Context, Entity, Subscription, prelude::*};
 use server_fields::{Filled, Secret, SecretField};
-use status::{chat_refusal, hit_text};
+use status::{chat_refusal, hit_noted, hit_text};
 use std::collections::VecDeque;
 #[cfg(windows)]
 use std::sync::{Arc, atomic::AtomicU64};
@@ -316,7 +317,7 @@ impl Play {
     }
 
     fn hear(&mut self, from: Option<PlayerId>, name: String, text: String) {
-        crate::crash::note("chat", &crate::crash::chat_note(&text));
+        crash::record("chat", &Noted::chat(&text));
         let speaker = from.and_then(|from| self.listed(from));
         let role = speaker.map(|listed| listed.role);
         let at = system::local_time_of_day();
@@ -405,18 +406,23 @@ impl Play {
         }
     }
 
-    fn note(&mut self, text: String) {
-        crate::crash::note("play", &text);
+    /// Shows `text` among what happened, and keeps `noted` of it for a crash report, which
+    /// leaves out what `text` may hold of players' names, addresses and folders.
+    fn note(&mut self, text: String, noted: &Noted) {
+        crash::record("play", noted);
         self.show_event(text);
+    }
+
+    /// Notes the panel's own words, which a crash report keeps as they are.
+    fn note_fixed(&mut self, text: &'static str) {
+        self.note(text.to_owned(), &Noted::fixed(text));
     }
 
     /// Notes a hit between this player and `other`: by their name on the page, and by their
     /// number in a crash report, which leaves players' names out.
     fn note_hit(&mut self, other: PlayerId, kind: HitKind, by_them: bool) {
-        let [shown, reported] = [self.called(other), format!("player {}", other.get())]
-            .map(|who| hit_text(&who, kind, by_them));
-        crate::crash::note("play", &reported);
-        self.show_event(shown);
+        let shown = hit_text(&self.called(other), kind, by_them);
+        self.note(shown, &hit_noted(other, kind, by_them));
     }
 
     fn show_event(&mut self, text: String) {
@@ -494,10 +500,9 @@ impl Panel {
             self.save_preferences();
             self.play.joined.push(kept.clone());
             self.play.server = kept;
-            self.play.note(
+            self.play.note_fixed(
                 "Remembered this server's key: at this address, only this server is joined \
-                 from now on"
-                    .to_owned(),
+                 from now on",
             );
         }
     }
@@ -510,12 +515,11 @@ impl Panel {
             return;
         }
         match notice {
-            Notice::SaveNotCopied => self.play.note(
+            Notice::SaveNotCopied => self.play.note_fixed(
                 "No save of this game was found to copy aside. A game not yet played has \
-                 none; one you started yourself may keep its save elsewhere"
-                    .to_owned(),
+                 none; one you started yourself may keep its save elsewhere",
             ),
-            Notice::ServerSave => self.play.note(crate::join::SERVER_SAVE.to_owned()),
+            Notice::ServerSave => self.play.note_fixed(crate::join::SERVER_SAVE),
             Notice::Event(Event::WaitingForGame) => self.play.state = PlayState::WaitingForGame,
             Notice::Event(Event::Joining) => self.play.state = PlayState::Joining,
             Notice::Event(Event::Reconnecting(limit)) => {
@@ -526,8 +530,7 @@ impl Panel {
                 // Who was there is not who will be: the server may be a new one, and this
                 // player's number another, which an old list would name someone else by.
                 self.play.roster.clear();
-                self.play
-                    .note("Lost the server; joining it again".to_owned());
+                self.play.note_fixed("Lost the server; joining it again");
                 // Worth looking up for, from the game or another page.
                 self.alert_due = true;
             }
@@ -536,18 +539,29 @@ impl Panel {
             Notice::Event(Event::Server(key)) => self.note_server_key(&key),
             Notice::Event(Event::WrongRom(found)) => {
                 let text = b3313_bridge::session::describe_wrong_rom(found);
-                self.play.note(text.clone());
+                let noted = found.map_or_else(
+                    || Noted::fixed("The game running is not the multiplayer ROM"),
+                    |version| {
+                        Noted::fixed("The game running has mailbox version ")
+                            .then_number(i64::from(version))
+                    },
+                );
+                self.play.note(text.clone(), &noted);
                 self.report_problem(text);
             }
             Notice::Event(Event::LookingForGame) => self
                 .play
-                .note(b3313_bridge::session::LOOKING_FOR_GAME.to_owned()),
+                .note_fixed(b3313_bridge::session::LOOKING_FOR_GAME),
             Notice::Event(Event::GameFound) => {
-                self.play.note(b3313_bridge::session::GAME_FOUND.to_owned());
+                self.play.note_fixed(b3313_bridge::session::GAME_FOUND);
             }
             // Kept for a report alone: the game shows the player where they are.
             Notice::Event(Event::Place { level, area }) => {
-                crate::crash::note("play", &format!("In level {level}, area {area}"));
+                let noted = Noted::fixed("In level ")
+                    .then_number(i64::from(level))
+                    .then(", area ")
+                    .then_number(i64::from(area));
+                crash::record("play", &noted);
             }
             Notice::Event(Event::Hit(target, kind)) => self.play.note_hit(target, kind, false),
             Notice::Event(Event::HitBy(attacker, kind)) => {
@@ -581,7 +595,7 @@ impl Panel {
                 if matches!(notice, BotNotice::Unavailable(_)) {
                     self.report_problem(text.clone());
                 }
-                self.play.note(text);
+                self.play.note(text, &bot_noted(&notice));
             }
             // The chat says who changed them; the Bots page starts no bot game while bots are
             // turned off.
@@ -590,44 +604,55 @@ impl Panel {
                 headline,
                 reason,
                 detail,
-            } => {
-                let left = matches!(self.play.state, PlayState::Ended { left: true, .. });
-                // The thread has finished; this only collects it.
-                drop(self.play.bridge.take());
-                // Bot games were started for this session, and go with it.
-                self.play.bots.end_session();
-                self.play.link = None;
-                self.play.roster.clear();
-                self.play.note(reason.clone());
-                if !left {
-                    self.alert_due = true;
-                    self.show_toast(ToastTone::Error, reason.clone());
-                }
-                if let Some(detail) = &detail {
-                    crate::crash::note("play", detail);
-                }
-                self.play.state = PlayState::Ended {
-                    headline,
-                    reason,
-                    left,
-                    detail,
-                };
-            }
+            } => self.note_ended(headline, reason, detail),
         }
+    }
+
+    /// Takes in that the session is over, for the reason said, and collects what ran it.
+    fn note_ended(&mut self, headline: &'static str, reason: String, detail: Option<String>) {
+        let left = matches!(self.play.state, PlayState::Ended { left: true, .. });
+        // The thread has finished; this only collects it.
+        drop(self.play.bridge.take());
+        // Bot games were started for this session, and go with it.
+        self.play.bots.end_session();
+        self.play.link = None;
+        self.play.roster.clear();
+        self.play
+            .note(reason.clone(), &ended_noted(headline, &reason));
+        if !left {
+            self.alert_due = true;
+            self.show_toast(ToastTone::Error, reason.clone());
+        }
+        if let Some(detail) = &detail {
+            let noted = Noted::fixed("What the system said of it").then_length_of(detail);
+            crash::record("play", &noted);
+        }
+        self.play.state = PlayState::Ended {
+            headline,
+            reason,
+            left,
+            detail,
+        };
     }
 
     /// Puts on the record that the session started the game, and with how many changes to
     /// the emulator's settings, as they are the player's; the Game panel lists them.
     fn note_game_started(&mut self) {
-        let text = match self.emulator_changes() {
-            _ if self.play.recomp => "Started the recompiled game".to_owned(),
-            Some(Ok(changes)) => format!(
-                "Started the game with {} changes to the emulator's settings, for this run only",
-                changes.len()
-            ),
-            _ => "Started the game".to_owned(),
-        };
-        self.play.note(text);
+        match self.emulator_changes() {
+            _ if self.play.recomp => self.play.note_fixed("Started the recompiled game"),
+            Some(Ok(changes)) => {
+                let text = format!(
+                    "Started the game with {} changes to the emulator's settings, for this run \
+                     only",
+                    changes.len()
+                );
+                let noted = Noted::fixed("Started the game with ")
+                    .then_number(i64::try_from(changes.len()).unwrap_or(i64::MAX))
+                    .then(" changes to the emulator's settings");
+                self.play.note(text, &noted);
+            }
+            _ => self.play.note_fixed("Started the game"),
+        }
     }
 
     /// Takes in that the session is joined, as `player`, and remembers its server: now and
@@ -652,7 +677,9 @@ impl Panel {
         }
         let (place, _) = server_parts(&self.play.server);
         let text = format!("Joined {place} as player {}", player.get());
-        self.play.note(text);
+        // The server's address is left out, as a report hides the servers it knows.
+        let noted = Noted::fixed("Joined a server as player ").then_number(i64::from(player.get()));
+        self.play.note(text, &noted);
     }
 
     /// Why Join cannot go ahead yet, if it cannot.
@@ -887,10 +914,66 @@ fn outfit_chosen_in_game(kept: Option<Outfit>, worn: Outfit, player: PlayerId) -
     (kept != Some(worn) && !given && worn != marked && own != marked).then_some(worn)
 }
 
+/// What a crash report keeps of a session's end: its headline, the panel's own words, and how
+/// long the reason was, as the reason can name a server or the folder of a file.
+pub(super) fn ended_noted(headline: &'static str, reason: &str) -> Noted {
+    Noted::fixed("The session ended: ")
+        .then(headline)
+        .then_length_of(reason)
+}
+
+/// What a crash report keeps of what a session said of its bot API: the panel's own words,
+/// without why a port could not be opened, which the system words.
+fn bot_noted(notice: &BotNotice) -> Noted {
+    match notice {
+        BotNotice::Listening(address) => Noted::fixed("A bot can connect to this game, at port ")
+            .then_number(i64::from(address.port())),
+        BotNotice::Unavailable(why) => {
+            Noted::fixed("No bot can connect to this game").then_length_of(why)
+        }
+        BotNotice::Connected => Noted::fixed("A bot is playing this game"),
+        BotNotice::Left => Noted::fixed("The bot playing this game left"),
+        BotNotice::TurnedOff => Noted::fixed("Bots are turned off in this session"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PlayState, Standing, outfit_chosen_in_game, sentence};
-    use b3313_protocol::{Outfit, PlayerId};
+    use super::{
+        PlayState, Standing, bot_noted, ended_noted, hit_noted, outfit_chosen_in_game, sentence,
+    };
+    use b3313_bridge::assist::BotNotice;
+    use b3313_protocol::{HitKind, Outfit, PlayerId};
+
+    /// What a crash report keeps of what the session told the page names no player, server or
+    /// folder, which the page shows and a report, meant to be shared, must not.
+    #[test]
+    fn what_a_report_keeps_of_the_session_names_nobody_and_no_folder() {
+        let Some(player) = PlayerId::new(3) else {
+            unreachable!("the test's player number");
+        };
+        let why = r"Could not open D:\Rosalina\bots: the port 41400 is in use";
+        let noted = [
+            ended_noted(
+                "Game not started",
+                r"Could not start D:\Rosalina\B3313LiveRecompiled.exe at rosalina-home.org",
+            ),
+            bot_noted(&BotNotice::Unavailable(why.to_owned())),
+            bot_noted(&BotNotice::Listening(([127, 0, 0, 1], 41400).into())),
+            hit_noted(player, HitKind::Punch, true),
+            hit_noted(player, HitKind::Kick, false),
+        ];
+        for noted in &noted {
+            for private in ["Rosalina", "rosalina", "D:", "127.0.0.1"] {
+                assert!(!noted.as_str().contains(private), "{noted:?}");
+            }
+        }
+        // What names nobody stays, to tell what happened.
+        assert!(noted[0].as_str().contains("Game not started"));
+        assert!(noted[2].as_str().contains("41400"));
+        assert_eq!(noted[3].as_str(), "Player 3 punched you");
+        assert_eq!(noted[4].as_str(), "You kicked player 3");
+    }
 
     #[test]
     fn only_an_outfit_the_player_chose_in_the_game_is_kept_for_the_next_session() {

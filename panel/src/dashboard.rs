@@ -365,23 +365,6 @@ impl Dashboard {
         }
     }
 
-    /// Changes nothing: each entry now keeps the time of day it was logged at. Kept only while
-    /// the panel still calls it.
-    #[must_use]
-    pub const fn with_time_of_day(self, _opened: Duration) -> Self {
-        self
-    }
-
-    /// When an entry happened, as time since midnight.
-    #[must_use]
-    #[expect(
-        clippy::unused_self,
-        reason = "the Log asks the dashboard, as it did when times counted from its opening"
-    )]
-    pub const fn time_of_day(&self, entry: &LogEntry) -> Duration {
-        entry.of_day
-    }
-
     /// Takes in an event of the one session a test is about.
     #[cfg(test)]
     pub fn apply(&mut self, event: &Event, now: Instant) {
@@ -1066,17 +1049,13 @@ mod tests {
     #[test]
     fn times_of_day_are_the_clock_s_when_logged() {
         let opened = Instant::now();
-        let evening = Duration::from_mins(23 * 60 + 59);
-        let mut dashboard = Dashboard::new(opened).with_time_of_day(evening);
+        let mut dashboard = Dashboard::new(opened);
         let before = crate::system::local_time_of_day();
         // Ten hours on by the panel's own count, as after a long sleep.
         let later = opened + Duration::from_hours(10);
         dashboard.note(Kind::Session, "after waking".to_owned(), later);
         let after = crate::system::local_time_of_day();
-        let time = dashboard
-            .log()
-            .back()
-            .map(|entry| dashboard.time_of_day(entry));
+        let time = dashboard.log().back().map(|entry| entry.of_day);
         // Between the clock's readings, unless midnight came between them.
         let within = time.is_some_and(|time| {
             if before <= after {

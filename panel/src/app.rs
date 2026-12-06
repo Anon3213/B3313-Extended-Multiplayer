@@ -400,7 +400,7 @@ impl Panel {
             invite_name,
             running: None,
             pending: Pending::default(),
-            dashboard: Dashboard::new(now).with_time_of_day(system::local_time_of_day()),
+            dashboard: Dashboard::new(now),
             bans: BanList::default(),
             ban_input,
             say_input,
@@ -627,7 +627,7 @@ impl Panel {
 
     /// When an entry happened, on the user's clock and in their format.
     fn entry_time(&self, entry: &LogEntry) -> String {
-        format::time_of_day(self.dashboard.time_of_day(entry), self.hour24)
+        format::time_of_day(entry.of_day, self.hour24)
     }
 
     /// Empties the log, offering to put it back.
@@ -673,7 +673,8 @@ impl Panel {
         if page != self.page {
             // Arranging is of the page in view; leaving it is done arranging.
             self.page_arranging = None;
-            crate::crash::note("panel", &format!("Showed {}", page.title()));
+            let noted = crate::crash::Noted::fixed("Showed ").then(page.title());
+            crate::crash::record("panel", &noted);
         }
         self.page = page;
         // What the Play page lists as changed in the emulator is what a join would change,

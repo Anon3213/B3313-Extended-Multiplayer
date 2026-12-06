@@ -4,12 +4,13 @@ use super::{PlayState, Standing, StateWords, sentence, standing_color};
 use crate::app::chat::{Chat, ChatBox};
 use crate::app::roles::{role_icon, role_meaning};
 use crate::app::{Page, Panel};
+use crate::crash::Noted;
 use crate::format::{self, byte_rate, clock, millis};
 use crate::icons::IconName;
 use crate::theme::{MONO, Theme, scaled};
 use crate::widgets::{Button, OneLine as _, Tip, Tone, card, card_header, dot};
 use b3313_bridge::session::HEADLINE_MOST;
-use b3313_protocol::{HitKind, MAX_MESSAGE_LENGTH, Message};
+use b3313_protocol::{HitKind, MAX_MESSAGE_LENGTH, Message, PlayerId};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*};
 use std::time::Instant;
 
@@ -397,15 +398,38 @@ pub(super) fn chat_refusal(typed: &str) -> Option<String> {
 /// A hit of `kind` between this player and `who`, `by_them` or by this player: "You punched
 /// Luigi", "Luigi punched you".
 pub(super) fn hit_text(who: &str, kind: HitKind, by_them: bool) -> String {
-    let word = match kind {
-        HitKind::Punch => "punched",
-        HitKind::Kick => "kicked",
-        HitKind::Trip => "tripped",
-    };
+    let word = hit_word(kind);
     if by_them {
         format!("{who} {word} you")
     } else {
         format!("You {word} {who}")
+    }
+}
+
+/// The same hit as a crash report keeps it, by the other player's number, as it leaves
+/// players' names out: "You punched player 3".
+pub(super) fn hit_noted(other: PlayerId, kind: HitKind, by_them: bool) -> Noted {
+    let number = i64::from(other.get());
+    let word = hit_word(kind);
+    if by_them {
+        Noted::fixed("Player ")
+            .then_number(number)
+            .then(" ")
+            .then(word)
+            .then(" you")
+    } else {
+        Noted::fixed("You ")
+            .then(word)
+            .then(" player ")
+            .then_number(number)
+    }
+}
+
+const fn hit_word(kind: HitKind) -> &'static str {
+    match kind {
+        HitKind::Punch => "punched",
+        HitKind::Kick => "kicked",
+        HitKind::Trip => "tripped",
     }
 }
 

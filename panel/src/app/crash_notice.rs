@@ -3,7 +3,8 @@
 //! told of what the panel is doing.
 
 use super::messages::ToastTone;
-use super::{Panel, display_name, play::PlayState};
+use super::play::{PlayState, ended_noted};
+use super::{Panel, display_name};
 use crate::crash::{self, stem_time};
 use crate::format::{self, clock};
 use crate::icons::IconName;
@@ -219,11 +220,13 @@ impl Panel {
                 player.get(),
                 clock(since.elapsed())
             ),
+            // The reason can name a server or the folder of a file.
             PlayState::Ended {
                 left: false,
+                headline,
                 reason,
                 ..
-            } => format!("ended: {reason}"),
+            } => ended_noted(headline, reason).as_str().to_owned(),
             PlayState::Idle
             | PlayState::WaitingForGame
             | PlayState::Joining

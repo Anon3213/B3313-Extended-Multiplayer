@@ -392,8 +392,7 @@ pub fn describe_exception(code: u32, address: usize, information: &[usize]) -> S
 
 /// What the activity keeps of a line of chat: that it was said and how long it was, which can
 /// matter to a crash in drawing it, and not its words or who said them, which are the players'.
-#[must_use]
-pub fn chat_note(text: &str) -> String {
+fn chat_note(text: &str) -> String {
     format!("A line of chat, {} characters", text.chars().count())
 }
 
@@ -418,10 +417,30 @@ impl Noted {
         self
     }
 
+    /// These, followed by a number, which names nobody: a player's, a level's, a count.
+    #[must_use]
+    pub fn then_number(mut self, number: i64) -> Self {
+        let _ = write!(self.0, "{number}");
+        self
+    }
+
+    /// These, followed by how long `text` is, of which nothing else is kept.
+    #[must_use]
+    pub fn then_length_of(mut self, text: &str) -> Self {
+        let _ = write!(self.0, " ({} characters)", text.chars().count());
+        self
+    }
+
     /// A message the panel showed, or other text that may say anything, by its length alone.
     #[must_use]
     pub fn message(text: &str) -> Self {
         Self(format!("A message, {} characters", text.chars().count()))
+    }
+
+    /// A line of chat, by its length alone.
+    #[must_use]
+    pub fn chat(text: &str) -> Self {
+        Self(chat_note(text))
     }
 
     /// An event a server reported, as the log words it, but without anything a player said or
@@ -1102,13 +1121,30 @@ mod tests {
             r"could not read D:\Rosalina\server.conf".to_owned(),
             now,
         );
-        crash::note("play", "Rosalina punched you");
+        // What a session told the Play page, as it keeps it.
+        crash::record("chat", &Noted::chat("Rosalina punched you"));
+        let ended = r"could not start D:\Rosalina\B3313LiveRecompiled.exe";
+        crash::record(
+            "play",
+            &Noted::fixed("The session ended: ")
+                .then("Game not started")
+                .then_length_of(ended),
+        );
+        crash::record(
+            "play",
+            &Noted::fixed("In level ")
+                .then_number(9)
+                .then(", area ")
+                .then_number(1),
+        );
         let preferences = "theme = red\nserver = rosalina-home.duckdns.org:41313\n";
         let gathered = crash::gather(&What::Asked, None, None, Some(preferences));
         let text = crash::hidden(&gathered, Some(preferences));
         assert!(text.contains("The players were listed: 1"), "{text}");
         assert!(text.contains("Player 3 took a name"), "{text}");
-        for private in ["osalina", "castle"] {
+        assert!(text.contains("In level 9, area 1"), "{text}");
+        assert!(text.contains("Game not started (51 characters)"), "{text}");
+        for private in ["osalina", "castle", "LiveRecompiled"] {
             assert!(!text.contains(private), "{private:?} kept in:\n{text}");
         }
     }
