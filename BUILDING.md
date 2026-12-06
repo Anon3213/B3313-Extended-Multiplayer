@@ -26,10 +26,12 @@ uv run --no-sync python scripts/check.py
 ```
 
 `check.py` runs every lint and test, for both Rust workspaces and the scripts, on either
-system. The panel is a workspace of its own:
+system. The panel is a workspace of its own, built from its folder, so that its
+`.cargo/config.toml` applies as it does to the release:
 
 ```bash
-cargo run --manifest-path panel/Cargo.toml
+cd panel
+cargo run
 ```
 
 The bridge's keyboard and mouse on Linux are read through X11; their tests need an X server,
@@ -83,6 +85,11 @@ the game's ROM, and the game's own code is left as it is.
    ```bash
    uv run --no-sync python scripts/make_patch.py
    ```
+
+   With them it writes `sources.sha256`, the code the patches were made from: a test fails
+   while `TrollEngine/Multiplayer/` differs from it, so that no release carries patches older
+   than the code. A change that leaves the built ROMs as they were (a comment, say) needs only
+   `make_patch.py --sources`.
 
 ### Another version of B3313
 

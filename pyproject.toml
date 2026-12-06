@@ -10,6 +10,8 @@ dev = ["pyright", "pytest", "ruff"]
 
 [tool.uv]
 package = false
+# The checks on GitHub run the uv their workflows name, this version.
+required-version = ">=0.13.10"
 
 [tool.ruff]
 line-length = 100

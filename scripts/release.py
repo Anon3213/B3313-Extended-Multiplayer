@@ -36,6 +36,7 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,8 @@ DIST = ROOT / "dist"
 _ON_WINDOWS = sys.platform == "win32"
 # What a release is built for: the system it is built on.
 _PLATFORM = "x86_64-pc-windows-msvc" if _ON_WINDOWS else "x86_64-unknown-linux-gnu"
-# The programs released from each workspace: a release answers for the crates in those.
+# The programs released from each workspace, which alone are built: a release answers for the
+# crates in those.
 _TOOLS = ("b3313-server", "b3313-bridge")
 _PANEL = ("b3313-panel",)
 _METADATA = ("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform")
@@ -70,6 +72,40 @@ def _target_dir(workspace: Path) -> Path:
     return RELEASE_DIR / "target" / workspace.name
 
 
+# What the builder's own environment could say that changes what rustup, cargo and rustc
+# make: a release is built as the repository's files say and no other way.
+_BUILD_SETTINGS = frozenset(
+    {
+        "RUSTFLAGS",
+        "RUSTDOCFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_ENCODED_RUSTDOCFLAGS",
+        "CARGO_INCREMENTAL",
+        "RUSTC",
+        "RUSTDOC",
+        "RUSTUP_TOOLCHAIN",
+    }
+)
+_BUILD_SETTING_PREFIXES = (
+    "RUSTC_",
+    "CARGO_PROFILE_",
+    "CARGO_BUILD_",
+    "CARGO_TARGET_",
+    "CARGO_UNSTABLE_",
+)
+
+
+def without_build_settings(environment: Mapping[str, str]) -> dict[str, str]:
+    """`environment` with nothing in it that changes how a release is built. Names are
+    compared in capitals, as Windows compares them."""
+    return {
+        name: value
+        for name, value in environment.items()
+        if name.upper() not in _BUILD_SETTINGS
+        and not name.upper().startswith(_BUILD_SETTING_PREFIXES)
+    }
+
+
 def _build_environment() -> dict[str, str]:
     """The environment a release is built in: every folder the build uses is the release
     folder's own. rustup fetches the toolchain there, and cargo the crates, the first time.
@@ -89,7 +125,7 @@ def _build_environment() -> dict[str, str]:
     if subprocess.run(("git", "diff", "--cached", "--quiet"), cwd=ROOT, check=False).returncode:
         commit += "+staged"
     return {
-        **os.environ,
+        **without_build_settings(os.environ),
         "B3313_COMMIT": commit,
         "RUSTUP_HOME": str(RELEASE_DIR / "rustup"),
         "CARGO_HOME": str(RELEASE_DIR / "cargo"),
@@ -170,10 +206,12 @@ def linked_crates(metadata: dict[str, Any], programs: tuple[str, ...]) -> set[st
 
 def license_texts(folder: Path) -> list[str]:
     """The license texts a crate's package holds. A crate that keeps its licenses in the
-    folder above ships links to them, which arrive as files holding only a path: no text."""
+    folder above ships links to them, which arrive as files holding only a path: no text.
+    Named in any case, on every system, as Windows finds them: a Linux release's list must be
+    the same."""
     texts: list[str] = []
     for pattern in _LICENSE_FILES:
-        for file in sorted(folder.glob(pattern)):
+        for file in sorted(folder.glob(pattern, case_sensitive=False)):
             if file.is_file():
                 text = file.read_text(encoding="utf-8", errors="replace").strip()
                 is_link = text.startswith("../") and "\n" not in text
@@ -321,11 +359,12 @@ def _write_text(file: Path, text: str) -> None:
     file.write_text(text, encoding="utf-8", newline="\n")
 
 
-def _release_files(tools: Path, app: Path) -> dict[Path, str]:
-    """What a release holds, from where, under what name: the programs and what goes with
-    them on this system, then what goes in every release."""
-    panel = SOURCES / "panel"
-    if _ON_WINDOWS:
+def release_files(tools: Path, app: Path, sources: Path, windows: bool) -> dict[Path, str]:
+    """What a release holds, from where, under what name: the programs, built in `tools` and
+    `app`, and what goes with them on Windows or Linux, then what goes in every release, from
+    the copy of the sources."""
+    panel = sources / "panel"
+    if windows:
         programs = {
             # The crash reporter reads the .pdb by the name the program was built with.
             app / "b3313-panel.exe": "B3313 Extended Multiplayer.exe",
@@ -340,16 +379,16 @@ def _release_files(tools: Path, app: Path) -> dict[Path, str]:
             tools / "b3313-bridge": "b3313-bridge",
             panel / "linux" / "install.sh": "install.sh",
             panel / "linux" / "b3313-panel.desktop": "b3313-panel.desktop",
-            SOURCES / "icons" / "panel.png": "b3313-panel.png",
+            sources / "icons" / "panel.png": "b3313-panel.png",
         }
     return programs | {
-        SOURCES / "server" / "server.example.conf": "server.example.conf",
-        SOURCES / "README.md": "README.md",
-        SOURCES / "HOSTING.md": "HOSTING.md",
-        SOURCES / "BOTS.md": "BOTS.md",
-        SOURCES / "CHANGELOG.md": "CHANGELOG.md",
-        SOURCES / "LICENSE.txt": "LICENSE.txt",
-        SOURCES / "NOTICE.md": "NOTICE.md",
+        sources / "server" / "server.example.conf": "server.example.conf",
+        sources / "README.md": "README.md",
+        sources / "HOSTING.md": "HOSTING.md",
+        sources / "BOTS.md": "BOTS.md",
+        sources / "CHANGELOG.md": "CHANGELOG.md",
+        sources / "LICENSE.txt": "LICENSE.txt",
+        sources / "NOTICE.md": "NOTICE.md",
         panel / "assets" / "icons" / "LICENSE": "LUCIDE-LICENSE.txt",
     }
 
@@ -402,28 +441,32 @@ def build_release() -> None:
 
     # The toolchain rust-toolchain.toml names, into the release folder if it is not there,
     # named here, as a rustup older than 1.28 (Ubuntu's) installs nothing unnamed. Nothing
-    # else: left to itself, rustup would update itself too, for the whole PC.
+    # else: left to itself, rustup would update itself too, for the whole PC, and fetch the
+    # documentation, which no build reads. The components the file names, rustup adds when
+    # cargo first runs.
     with (SOURCES / "rust-toolchain.toml").open("rb") as pinned:
         channel = tomllib.load(pinned)["toolchain"]["channel"]
-    install = ("rustup", "toolchain", "install", channel, "--no-self-update")
+    install = ("rustup", "toolchain", "install", channel, "--no-self-update", "--profile=minimal")
     subprocess.run(install, cwd=SOURCES, check=True, env=environment)
-    built = (SOURCES, panel)
-    for workspace in built:
-        # --locked: a release is of the crates the lock file names, which were checked.
+    built = ((SOURCES, _TOOLS), (panel, _PANEL))
+    for workspace, programs in built:
+        # --locked: a release is of the crates the lock file names, which were checked. Only
+        # the programs released, and not the test tools beside them in the workspace.
         target = str(_target_dir(workspace))
-        build = ("cargo", "build", "--release", "--locked", "--target-dir", target)
+        packages = [argument for program in programs for argument in ("--package", program)]
+        build = ("cargo", "build", "--release", "--locked", "--target-dir", target, *packages)
         subprocess.run(build, cwd=workspace, check=True, env=environment)
 
     folder = DIST / name
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
-    tools, app = (_target_dir(workspace) / "release" for workspace in built)
+    tools, app = (_target_dir(workspace) / "release" for workspace, _ in built)
     # Everything is from the release folder's copy of the sources, as the programs are.
-    for source, target in _release_files(tools, app).items():
+    for source, target in release_files(tools, app, SOURCES, _ON_WINDOWS).items():
         # With its permissions, so the programs and install.sh stay runnable.
         shutil.copy2(source, folder / target)
-    licenses = third_party_licenses(((SOURCES, _TOOLS), (panel, _PANEL)), _PLATFORM, environment)
+    licenses = third_party_licenses(built, _PLATFORM, environment)
     _write_text(folder / "THIRD-PARTY-LICENSES.txt", licenses)
     named = [file.name for file in sorted(folder.iterdir()) if names_home(file)]
     if named:

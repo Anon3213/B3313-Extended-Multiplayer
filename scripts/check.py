@@ -9,45 +9,42 @@ import sys
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
+_PANEL = _ROOT / "panel"
+_RUFF = ("uv", "run", "--no-sync", "ruff")
+_SCRIPTS = ("--no-respect-gitignore", "scripts", "tests")
 
-_PANEL = ("--manifest-path", "panel/Cargo.toml")
-
-# `--locked` so that a lock file left behind its manifests fails here, as the release's build
-# would after the tag is pushed, instead of being quietly rewritten.
+# Each command with the folder it runs in. The Python checks first, as they take seconds and
+# the Rust ones minutes. `--locked` so that a lock file left behind its manifests fails here,
+# as the release's build would after the tag is pushed, instead of being quietly rewritten.
 _COMMANDS = (
-    ("cargo", "fmt", "--check"),
-    ("cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"),
-    ("cargo", "nextest", "run", "--locked"),
-    ("cargo", "deny", "check"),
-    # The control panel is a workspace of its own, with its own dependency policy.
-    ("cargo", "fmt", "--check", *_PANEL),
-    ("cargo", "clippy", "--locked", "--all-targets", *_PANEL, "--", "-D", "warnings"),
-    ("cargo", "nextest", "run", "--locked", *_PANEL),
-    ("cargo", "deny", *_PANEL, "check"),
+    (_ROOT, ("uv", "lock", "--check")),
     # Every script, those git is told to ignore too, as pyright and pytest check them: ruff
     # alone would leave out what .git/info/exclude names.
-    ("uv", "run", "--no-sync", "ruff", "check", "--no-respect-gitignore", "scripts", "tests"),
-    (
-        "uv",
-        "run",
-        "--no-sync",
-        "ruff",
-        "format",
-        "--check",
-        "--no-respect-gitignore",
-        "scripts",
-        "tests",
-    ),
-    ("uv", "run", "--no-sync", "pyright"),
-    ("uv", "run", "--no-sync", "pytest", "-q"),
+    (_ROOT, (*_RUFF, "check", *_SCRIPTS)),
+    (_ROOT, (*_RUFF, "format", "--check", *_SCRIPTS)),
+    (_ROOT, ("uv", "run", "--no-sync", "pyright")),
+    (_ROOT, ("uv", "run", "--no-sync", "pytest", "-q")),
+    (_ROOT, ("cargo", "fmt", "--check")),
+    (_ROOT, ("cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings")),
+    (_ROOT, ("cargo", "nextest", "run", "--locked")),
+    (_ROOT, ("cargo", "deny", "check")),
+    # The control panel is a workspace of its own, with its own dependency policy, checked
+    # from its folder, as it is released, so that its .cargo/config.toml applies.
+    (_PANEL, ("cargo", "fmt", "--check")),
+    (_PANEL, ("cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings")),
+    (_PANEL, ("cargo", "nextest", "run", "--locked")),
+    (_PANEL, ("cargo", "deny", "check")),
 )
 
 
 def main() -> None:
-    for command in _COMMANDS:
-        print(f"== {' '.join(command)}", flush=True)
-        if subprocess.run(command, check=False, cwd=_ROOT).returncode:
-            sys.exit(f"Failed: {' '.join(command)}")
+    for folder, command in _COMMANDS:
+        shown = " ".join(command)
+        if folder != _ROOT:
+            shown += f"  (in {folder.relative_to(_ROOT).as_posix()})"
+        print(f"== {shown}", flush=True)
+        if subprocess.run(command, check=False, cwd=folder).returncode:
+            sys.exit(f"Failed: {shown}")
     print("All checks passed.")
 
 
