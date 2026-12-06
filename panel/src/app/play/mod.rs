@@ -25,7 +25,7 @@ use b3313_bridge::session::Event;
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
 use b3313_protocol::{HitKind, Outfit, PlayerId, RosterEntry};
-use b3313_server::hide_and_seek::seekers_outfit;
+use b3313_server::seekers_outfit;
 pub(super) use game_files::GAME_MEANING;
 use game_files::emulator_blocker;
 use gpui::{AnyElement, Context, Entity, Subscription, prelude::*};
