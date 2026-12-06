@@ -1,6 +1,7 @@
 //! The Bots page: whether a bot on this PC may play the player's own game, and games beside it
 //! for bots to play in the player's session (`crate::bot_games`), started and stopped here.
 
+use super::closing;
 use super::messages::ToastTone;
 use super::overview::{hint, label};
 use super::play::PlayState;
@@ -20,7 +21,7 @@ use b3313_protocol::{Rule, Rules};
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// The bot games: how many to start, those running, and the player's request for the session
@@ -45,18 +46,11 @@ pub(super) struct BotGames {
     /// What the player's session allows, as its server last said: no bot game is started
     /// while it has bots turned off, and those running leave by themselves.
     rules: Rules,
-    /// When the window, asked to close, began closing the bot games, which it closes after.
-    closing_since: Option<Instant>,
 }
 
 /// The longest the focus is held while bot games open; they are usually in the session, their
 /// windows open, within a few seconds.
 const FOCUS_HELD_FOR: Duration = Duration::from_secs(20);
-
-/// How long the window waits for the bot games to close before another click on its close
-/// button closes it at once. They close within seconds, a game still joining once it has
-/// looked the server up; one that never does must not keep the window open for good.
-const CLOSING_PATIENCE: Duration = Duration::from_secs(30);
 
 impl Default for BotGames {
     fn default() -> Self {
@@ -69,7 +63,6 @@ impl Default for BotGames {
             own_port_when_off: None,
             hear_everyone: false,
             rules: Rules::ALLOWED,
-            closing_since: None,
         }
     }
 }
@@ -113,7 +106,8 @@ impl BotGames {
     pub(super) fn end_session(&mut self) {
         self.joined_with = None;
         self.rules = Rules::ALLOWED;
-        self.stop_games();
+        // Not waited for: the panel goes on.
+        let _ = self.stop_games();
     }
 
     /// Takes in what the player's session allows, as its server says.
@@ -128,29 +122,25 @@ impl BotGames {
 
     /// Takes every bot game out of the session and closes it. Done on a thread of its own:
     /// each waits for its session to leave and its emulator to close, which the window is not
-    /// to wait for.
-    fn stop_games(&mut self) {
-        let games = self.take_games();
-        if !games.is_empty() {
-            // Should no thread start, they are closed here, the window waiting.
-            let _ = std::thread::Builder::new()
-                .name("b3313-bot-games".to_owned())
-                .spawn(move || drop(games));
-        }
-    }
-
-    /// Takes every bot game away, for whoever takes them to close by dropping them: each
-    /// waits for its session to leave and its emulator to close.
-    fn take_games(&mut self) -> Vec<BotGame> {
+    /// to wait for. What hears once they are all closed, or that thread ended without a word,
+    /// as by a panic; None with no game to close, or closed here, should no thread start.
+    pub(super) fn stop_games(&mut self) -> Option<mpsc::Receiver<()>> {
         self.release_focus();
-        std::mem::take(&mut self.games)
-    }
-
-    /// Whether the window, asked to close, is to wait for the bot games it is closing: until
-    /// they are closed, or `CLOSING_PATIENCE` has passed, `now` being the time asked again.
-    pub(super) fn window_waits(&self, now: Instant) -> bool {
-        self.closing_since
-            .is_some_and(|since| now.saturating_duration_since(since) < CLOSING_PATIENCE)
+        let games = std::mem::take(&mut self.games);
+        if games.is_empty() {
+            return None;
+        }
+        let (sender, closed) = mpsc::channel::<()>();
+        // Should no thread start, the games, moved into it, are closed here as it is given up,
+        // the window waiting.
+        std::thread::Builder::new()
+            .name("b3313-bot-games".to_owned())
+            .spawn(move || {
+                drop(games);
+                let _ = sender.send(());
+            })
+            .ok()
+            .map(|_| closed)
     }
 
     /// How many bot games are running, in the session or on the way.
@@ -276,47 +266,6 @@ fn model_notes(theme: &Theme) -> [gpui::Div; 2] {
 }
 
 impl Panel {
-    /// Closes the bot games off the panel's thread, the window standing meanwhile, and then
-    /// the window, however that thread ends: as the panel closes, when the program ends with
-    /// the window and would cut short a thread left closing them.
-    pub(super) fn close_window_after_bot_games(
-        &mut self,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let games = self.play.bots.take_games();
-        if games.is_empty() {
-            window.remove_window();
-            return;
-        }
-        let (sender, closed) = mpsc::channel::<()>();
-        // On a thread of its own, as each game waits for its session and its emulator. Should
-        // none start, the games, moved into it, are closed here as it is given up.
-        let started = std::thread::Builder::new()
-            .name("b3313-bot-games".to_owned())
-            .spawn(move || {
-                drop(games);
-                let _ = sender.send(());
-            });
-        if started.is_err() {
-            window.remove_window();
-            return;
-        }
-        // Another click on the close button waits for them meanwhile (`window_waits`).
-        self.play.bots.closing_since = Some(Instant::now());
-        cx.spawn_in(window, async move |this, cx| {
-            // Closed, or the thread ended without a word, as by a panic: the window goes either
-            // way.
-            while matches!(closed.try_recv(), Err(TryRecvError::Empty)) {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-            }
-            let _ = this.update_in(cx, |_, window, _| window.remove_window());
-        })
-        .detach();
-    }
-
     pub(super) fn render_bots_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
         let subtitle = match self.play.bots.counts() {
@@ -518,7 +467,11 @@ impl Panel {
         // The panel's own server as it runs now, not as it ran when the player joined: it may
         // have been stopped, or started again elsewhere, since.
         joined.hosting = self.hosting();
-        if !matches!(self.play.state, PlayState::Playing { .. }) || !self.play.bots.allows_bots() {
+        // Closing, the window takes away whatever runs as it goes.
+        if !matches!(self.play.state, PlayState::Playing { .. })
+            || !self.play.bots.allows_bots()
+            || self.closing.agreed()
+        {
             return;
         }
         // By the name the server gave the player, which may not be the one typed.
@@ -619,10 +572,13 @@ impl Panel {
                 Button::new("bot-games-start", format!("Start {count} bot {games}"))
                     .small()
                     .icon(IconName::Play)
-                    .tooltip(
+                    .enabled(!self.closing.agreed())
+                    .tooltip(if self.closing.agreed() {
+                        closing::CLOSING
+                    } else {
                         "Starts them, each in an emulator of its own, and joins them to your \
-                         session",
-                    )
+                         session"
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.start_bot_games(cx))),
             );
         div()
@@ -693,7 +649,7 @@ impl Panel {
                     .tone(Tone::Danger)
                     .tooltip("Takes them out of the session and closes their emulators")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.play.bots.stop_games();
+                        let _ = this.play.bots.stop_games();
                         cx.notify();
                     })),
             ),
@@ -703,21 +659,9 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{BotGames, CLOSING_PATIENCE, claude_code_command, claude_desktop_entry};
+    use super::{BotGames, claude_code_command, claude_desktop_entry};
     use b3313_bridge::bots;
     use std::path::Path;
-    use std::time::{Duration, Instant};
-
-    /// Another click on the close button waits while the bot games close, but not for good.
-    #[test]
-    fn the_window_waits_for_the_bot_games_it_is_closing_for_a_while() {
-        let now = Instant::now();
-        let mut games = BotGames::default();
-        assert!(!games.window_waits(now), "nothing is being closed");
-        games.closing_since = Some(now);
-        assert!(games.window_waits(now + Duration::from_secs(1)));
-        assert!(!games.window_waits(now + CLOSING_PATIENCE));
-    }
 
     #[test]
     fn a_model_is_given_the_bridge_and_the_port_only_when_it_is_not_the_usual() {

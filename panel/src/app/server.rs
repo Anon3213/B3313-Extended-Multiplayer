@@ -74,7 +74,8 @@ impl Panel {
 
     /// Starts the server; again at once after it stopped, if `restarting`.
     fn start_server(&mut self, restarting: bool, cx: &mut Context<Self>) {
-        if self.running.is_some() {
+        // Closing, the window would stop it unasked as it goes.
+        if self.running.is_some() || self.closing.agreed() {
             return;
         }
         // The router's port of a server stopped to be started again: kept open for this
@@ -537,7 +538,12 @@ pub(super) fn server_buttons(panel: &Panel, cx: &mut Context<Panel>) -> Vec<AnyE
             Button::new("start", "Start server")
                 .icon(IconName::Play)
                 .tone(Tone::Primary)
-                .tooltip("Starts serving on the listen address (Enter in that field)")
+                .enabled(!panel.closing.agreed())
+                .tooltip(if panel.closing.agreed() {
+                    super::closing::CLOSING
+                } else {
+                    "Starts serving on the listen address (Enter in that field)"
+                })
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
                 .into_any_element(),
         ]

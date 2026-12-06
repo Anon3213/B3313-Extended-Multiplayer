@@ -686,7 +686,10 @@ impl Panel {
 
     /// Why Join cannot go ahead yet, if it cannot.
     fn join_blocker(&self, cx: &Context<Self>) -> Option<String> {
-        let blocker = if self.play.bridge.is_some() {
+        // Closing, the window would take the session away unasked as it goes.
+        let blocker = if self.closing.agreed() {
+            super::closing::CLOSING
+        } else if self.play.bridge.is_some() {
             let leaving = matches!(self.play.state, PlayState::Ended { left: true, .. });
             if leaving {
                 "Still leaving the last session"

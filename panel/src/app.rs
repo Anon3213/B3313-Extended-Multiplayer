@@ -4,6 +4,7 @@ mod arrange;
 mod bans_page;
 mod bots_page;
 mod chat;
+mod closing;
 mod column_resize;
 mod crash_notice;
 mod log_page;
@@ -29,7 +30,7 @@ use crate::dashboard::{Dashboard, Kind, LogColumn, LogEntry, PlayerColumn, Seat}
 use crate::format;
 use crate::icons::IconName;
 use crate::page_layout::ArrangedPage;
-use crate::preferences::{Preferences, StartPage, WindowPlacement};
+use crate::preferences::{Preferences, StartPage};
 use crate::settings::SettingsForm;
 use crate::sort::{Sort, SortOrder};
 use crate::system;
@@ -41,8 +42,8 @@ use b3313_server::bans::BanList;
 use gpui::{
     AnyElement, App, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
     FontWeight, KeyBinding, KeyDownEvent, MouseMoveEvent, MouseUpEvent, PromptLevel, ScrollDelta,
-    ScrollHandle, ScrollWheelEvent, SharedString, Subscription, Task, Window, WindowBounds,
-    actions, canvas, div, prelude::*, px,
+    ScrollHandle, ScrollWheelEvent, SharedString, Subscription, Task, Window, actions, canvas, div,
+    prelude::*, px,
 };
 use messages::{Toast, Undo};
 use server::{Pending, Running};
@@ -245,8 +246,8 @@ struct Selected {
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent flags (following the log, closing, an alert due, the clock), not \
-              states of one thing"
+    reason = "independent flags (following the log, an alert due, the clock, the system's \
+              contrast), not states of one thing"
 )]
 pub struct Panel {
     focus: FocusHandle,
@@ -277,8 +278,7 @@ pub struct Panel {
     toast: Option<Toast>,
     /// The uptime last drawn, in whole seconds, so the clock redraws once a second.
     shown_uptime: u64,
-    /// Set once the user has agreed to close, so closing does not ask again.
-    closing: bool,
+    closing: closing::Closing,
     preferences: Preferences,
     /// Where the preferences are kept, and their changes not yet written there.
     preferences_file: preferences_apply::PreferencesFile,
@@ -319,15 +319,6 @@ pub struct Panel {
 }
 
 impl Panel {
-    /// Lets the panel decide whether the window closes, as with settings not yet saved.
-    fn ask_before_closing(window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |this, cx| this.should_close(window, cx))
-                .unwrap_or(true)
-        });
-    }
-
     /// A panel editing `form`, drawn as `preferences` say; `problem` is shown if opening the
     /// settings the user asked for failed. With the preferences comes why their file could
     /// not be read, if it could not: the panel then saves none, which would replace it.
@@ -415,7 +406,7 @@ impl Panel {
             page_scroll: PageScroll::default(),
             toast: None,
             shown_uptime: 0,
-            closing: false,
+            closing: closing::Closing::default(),
             preferences_file: preferences_apply::PreferencesFile::new(unread.is_some()),
             selected: None,
             log_search,
@@ -567,63 +558,6 @@ impl Panel {
     }
 
     // --- The window ---
-
-    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Closing already, after the bot games: closed now, they would be closed on this
-        // thread, the window standing still meanwhile.
-        if self.play.bots.window_waits(Instant::now()) {
-            self.show_toast(
-                messages::ToastTone::Success,
-                "Closing the bot games first; the panel closes once they have".to_owned(),
-            );
-            cx.notify();
-            return false;
-        }
-        let server_players = self.running.as_ref().map(|_| self.dashboard.player_count());
-        let losses = closing_losses(
-            server_players,
-            self.play.in_session(),
-            self.play.bots.running(),
-            self.form.is_dirty(),
-        );
-        if self.closing || losses.is_empty() {
-            self.remember_window(window);
-            return true;
-        }
-        Self::confirm(
-            window,
-            cx,
-            "Close the panel?",
-            &losses.join(" "),
-            "Close",
-            |this, window, cx| {
-                this.closing = true;
-                this.close_router_port();
-                this.stop_now(cx);
-                this.remember_window(window);
-                this.close_window_after_bot_games(window, cx);
-            },
-        );
-        false
-    }
-
-    /// Saves where the window is and its size, to open there next time.
-    fn remember_window(&mut self, window: &Window) {
-        let (maximized, bounds) = match window.window_bounds() {
-            WindowBounds::Windowed(bounds) => (false, bounds),
-            // Full screen reopens maximized: the panel offers no full screen of its own.
-            WindowBounds::Maximized(bounds) | WindowBounds::Fullscreen(bounds) => (true, bounds),
-        };
-        self.preferences.window = Some(WindowPlacement {
-            maximized,
-            x: f32::from(bounds.origin.x),
-            y: f32::from(bounds.origin.y),
-            width: f32::from(bounds.size.width),
-            height: f32::from(bounds.size.height),
-        });
-        self.save_preferences();
-        self.flush_preferences();
-    }
 
     /// Shows a native question; `then` runs if the user picks `confirm`.
     fn confirm(
@@ -915,44 +849,6 @@ fn window_title(state: Option<(usize, bool)>, playing: Option<&str>) -> String {
     }
 }
 
-/// What closing the window would lose, which asks the user first if anything: `server_players`,
-/// the players on the server while it runs, `in_session`, whether this PC's player is in a
-/// session, `bot_games`, how many bot games are running, and `unsaved`, whether the settings
-/// have changes not saved. A running server always asks, as its owner may not have meant to
-/// stop it; it names players only if any.
-fn closing_losses(
-    server_players: Option<usize>,
-    in_session: bool,
-    bot_games: usize,
-    unsaved: bool,
-) -> Vec<String> {
-    let mut losses = Vec::new();
-    match server_players {
-        Some(0) => losses.push("The server will stop.".to_owned()),
-        Some(1) => {
-            losses.push("The server will stop, disconnecting the one player on it.".to_owned());
-        }
-        Some(players) => losses.push(format!(
-            "The server will stop, disconnecting the {players} players playing."
-        )),
-        // The session is the panel's to keep: a window closed by mistake would take the
-        // player out of it without a word.
-        None if in_session => {
-            losses.push("You will leave the session; your game plays on alone.".to_owned());
-        }
-        None => {}
-    }
-    match bot_games {
-        0 => {}
-        1 => losses.push("The bot game will close.".to_owned()),
-        games => losses.push(format!("The {games} bot games will close.")),
-    }
-    if unsaved {
-        losses.push("Unsaved settings will be lost.".to_owned());
-    }
-    losses
-}
-
 /// A page's title and actions above, its content scrolling beneath.
 /// How far the page in view is scrolled, which Page Up, Page Down, Home and End change from
 /// anywhere on it. A page begins at its top each time it comes into view, as it did when
@@ -1069,24 +965,7 @@ fn display_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{closing_losses, window_title};
-
-    #[test]
-    fn closing_asks_while_a_server_runs_and_names_players_only_if_any() {
-        // Nothing to lose: closed without a question.
-        assert_eq!(closing_losses(None, false, 0, false), Vec::<String>::new());
-        // A server with nobody on it still asks, without saying anyone is disconnected.
-        let empty = closing_losses(Some(0), false, 0, false).join(" ");
-        assert_ne!(empty, "");
-        assert!(!empty.contains("disconnect"), "{empty}");
-        let busy = closing_losses(Some(3), false, 0, false).join(" ");
-        assert!(busy.contains("disconnecting the 3 players"), "{busy}");
-        // Joined to another's server, and settings not saved.
-        assert_eq!(closing_losses(None, true, 0, true).len(), 2);
-        // Bot games running, which close with the panel.
-        let bots = closing_losses(None, true, 2, false).join(" ");
-        assert!(bots.contains("2 bot games"), "{bots}");
-    }
+    use super::window_title;
 
     #[test]
     fn the_title_says_the_servers_state_first() {

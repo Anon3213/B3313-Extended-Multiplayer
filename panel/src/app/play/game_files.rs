@@ -146,14 +146,15 @@ impl Panel {
     #[cfg(windows)]
     fn download_recomp(&mut self, cx: &mut Context<Self>) {
         use b3313_bridge::recomp_download::RELEASE;
-        if self.play.downloading.is_some() {
+        // Closing, the window would leave it to run on alone.
+        if self.play.downloading.is_some() || self.closing.agreed() {
             return;
         }
         let Some(folder) = b3313_bridge::files::folder() else {
             self.report_problem("There is no folder to keep the recompiled game in.".to_owned());
             return;
         };
-        let download = RecompDownload::default();
+        let mut download = RecompDownload::default();
         // A program the player chooses meanwhile is theirs, and stays.
         let chosen_before = self.preferences.recomp.clone();
         let (progress, cancel) = (Arc::clone(&download.progress), Arc::clone(&download.cancel));
@@ -168,9 +169,12 @@ impl Panel {
                     RELEASE.install_from(&folder, &progress, last_used.as_deref(), &cancel);
                 let _ = sender.send(installed);
             });
-        if let Err(error) = started {
-            self.report_problem(format!("Could not start the download: {error}."));
-            return;
+        match started {
+            Ok(thread) => download.thread = Some(thread),
+            Err(error) => {
+                self.report_problem(format!("Could not start the download: {error}."));
+                return;
+            }
         }
         self.play.downloading = Some(download);
         // The bytes shown go on changing while the download runs, until it ends.
@@ -247,6 +251,37 @@ impl Panel {
         }
     }
 
+    /// Whether the recompiled game is being downloaded.
+    pub(in crate::app) const fn downloading(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.play.downloading.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            // Nothing is downloaded there.
+            let _ = self;
+            false
+        }
+    }
+
+    /// Stops the recompiled game's download, if one runs, as the window closes: Windows' curl
+    /// is a program of its own, which would go on writing the download with the panel gone,
+    /// beside the next one's. The thread that ends curl, for the window to give a moment.
+    pub(in crate::app) fn stop_download(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        #[cfg(windows)]
+        {
+            let download = self.play.downloading.as_mut()?;
+            download.cancel.store(true, Ordering::Relaxed);
+            download.thread.take()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self;
+            None
+        }
+    }
+
     /// The button that downloads the recompiled game as `offer` says, or how far its download
     /// is, with a button that stops it.
     #[cfg(windows)]
@@ -311,6 +346,11 @@ impl Panel {
                 true,
             ),
             RecompOffer::Unplayable(why) => ("recomp-download", "Download".to_owned(), why, false),
+        };
+        let (tooltip, offered) = if self.closing.agreed() {
+            (crate::app::closing::CLOSING.to_owned(), false)
+        } else {
+            (tooltip, offered)
         };
         Button::new(id, text)
             .small()
@@ -826,13 +866,14 @@ impl Downloaded {
     }
 }
 
-/// The recompiled game's download under way: the bytes in so far, and whether the player asked
-/// for it to stop.
+/// The recompiled game's download under way: the bytes in so far, whether the player asked for
+/// it to stop, and its thread, until the window, closing, takes it to wait for.
 #[cfg(windows)]
 #[derive(Debug, Default)]
 pub(super) struct RecompDownload {
     progress: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Why Join cannot go ahead with what is to run the game, if it cannot: of the `RetroArch`
