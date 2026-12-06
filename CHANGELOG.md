@@ -188,7 +188,8 @@ other of new games, so each must be this version or newer.
 - **Wrong passwords lock an address out less readily.** Five wrong passwords close together
   still keep that address out for a minute, but typos a minute apart, or before someone there
   joins with the right one, no longer count toward it, and a player kept out is told the
-  password was refused instead of hearing nothing.
+  password was refused instead of hearing nothing: that it is wrong, or was tried wrong too
+  often from their network just now, and to wait a minute if it is right.
 - **The list of stars a server keeps can no longer be filled up for good.** Once full, a new
   star takes the place of the one seen longest ago that nobody collected. The server owner's
   new `reset stars` (`a2ae reset stars` for one version) empties the list of stars and places

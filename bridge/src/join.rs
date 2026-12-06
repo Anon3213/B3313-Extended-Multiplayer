@@ -53,7 +53,9 @@ pub enum Notice {
 mod headline {
     pub const PANEL_FAULT: &str = "Program fault";
     pub const DID_NOT_JOIN: &str = "Did not join";
-    pub const WRONG_PASSWORD: &str = "Wrong password";
+    /// Not "wrong": a server that has seen too many wrong passwords from the player's network
+    /// refuses the right one too, for a minute.
+    pub const WRONG_PASSWORD: &str = "Password refused";
     pub const COULD_NOT_JOIN: &str = "Could not join";
     pub const NOT_A_KEY: &str = "Not a server's key";
     pub const SERVER_NOT_FOUND: &str = "Server not found";

@@ -247,15 +247,21 @@ pub fn wrong_server(error: &io::Error) -> Option<WrongServer> {
     error.get_ref()?.downcast_ref().copied()
 }
 
-/// Why a join was refused by the server: the session's password was wrong. Its own type, as
-/// other refusals share its kind, `PermissionDenied`: on Linux, the emulator's memory that the
-/// system will not let the bridge read.
+/// Why a join was refused by the server: the session's password was wrong, or the server keeps
+/// out for a minute a network that showed it a few wrong ones. Its own type, as other refusals
+/// share its kind, `PermissionDenied`: on Linux, the emulator's memory that the system will not
+/// let the bridge read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrongPassword;
 
 impl fmt::Display for WrongPassword {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the session password is wrong")
+        // A server refuses an address whose network showed it a few wrong passwords just now
+        // in the same words, whatever password comes from it: someone else may share it.
+        f.write_str(
+            "the session password is wrong, or was tried wrong too often from your network just \
+             now; if it is right, wait a minute and try again",
+        )
     }
 }
 
