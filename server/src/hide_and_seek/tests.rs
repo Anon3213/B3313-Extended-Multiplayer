@@ -1,8 +1,9 @@
 //! Hide-and-seek through a session's own interface, at the games' test table
 //! (`crate::mode::table`): packets in, ticks, and what goes out and is said.
 
-use super::{AWAY_ALLOWED, Start, TAG_HEIGHT, TAG_REACH, seekers_outfit};
+use super::Start;
 use crate::mode::table::{HOME, Table, at as at_place, contains, home, id, outfit};
+use crate::mode::{AWAY_ALLOWED, TAG_HEIGHT, TAG_REACH, seekers_outfit};
 use crate::{Event, HitRejection};
 use b3313_protocol::{
     HideAndSeek as Told, Mode, Outfit, PLAYER_STATE_SIZE, Phase, PlayerState, Rule, Rules,
@@ -318,9 +319,10 @@ fn a_hiders_first_death_is_forgiven_and_the_second_makes_them_seek() {
     let said = table.heard(0);
     assert!(contains(&said, "Peach died, the last hider."), "{said:?}");
     assert!(
-        contains(&said, "Everyone was found: the seekers win!"),
+        contains(&said, "The last hider died: the seekers win!"),
         "{said:?}"
     );
+    assert!(!contains(&said, "Everyone was found"), "{said:?}");
 }
 
 #[test]
@@ -410,6 +412,106 @@ fn a_player_back_keeps_their_side_and_a_newcomer_seeks() {
     table.say(10, "/endgame");
     // A player of the session keeps it in its own: Mario is red again.
     assert_eq!(table.worn(mario.get()), Some(outfit("red")));
+}
+
+/// The number the session gave whoever is listed under none of `names`, if one.
+fn number_of_another(table: &Table, names: &[&str]) -> Option<b3313_protocol::PlayerId> {
+    let roster = table.session.roster();
+    let other = roster
+        .iter()
+        .find(|entry| !names.contains(&entry.name.as_str()));
+    other.map(|entry| entry.player)
+}
+
+/// Players back keep their side as well when they come back with no seat kept for them: one
+/// with no name of their own by the token they show, and one with their own name by that name,
+/// from where they played, with no token.
+#[test]
+fn a_player_back_by_their_token_alone_or_their_name_alone_keeps_their_side() {
+    let mut table = Table::new(&["Mario", "", "Peach"]);
+    table.say(0, "/hide Mario 10s");
+    let token = table.tokens.get(&1).copied();
+    table.leave(1, true);
+    table.pass(Duration::from_secs(3));
+    table.join_as(11, "", (None, token));
+    table.put(11, Some(apart(11)));
+    table.settle();
+    table.leave(2, true);
+    table.pass(Duration::from_secs(3));
+    table.join_as(12, "Peach", (None, None));
+    table.put(12, Some(apart(12)));
+    table.settle();
+    let said = table.heard(0);
+    assert!(
+        !contains(&said, "joins the game") && !contains(&said, "out of the game"),
+        "{said:?}"
+    );
+    let sides = game(&table, 0).unwrap_or_else(|| unreachable!("a game is played"));
+    let (Some(back), Some(peach)) = (
+        number_of_another(&table, &["Mario", "Peach"]),
+        table.number_of("Peach"),
+    ) else {
+        unreachable!("both are listed");
+    };
+    assert!(
+        sides.hiders.contains(back) && sides.hiders.contains(peach),
+        "{sides:?}"
+    );
+}
+
+/// A hider whose side the game does not know yet, as one let in who has not said who they
+/// are, is kept from a seeker as a hider is.
+#[test]
+fn a_player_of_no_side_yet_is_kept_from_a_seeker_as_a_hider_is() {
+    let mut table = Table::new(&["Mario", "Luigi"]);
+    start_and_seek(&mut table, "/hide Mario 10s", Duration::from_secs(10));
+    table.hello(5);
+    table.put(5, Some(at(LEVEL, 2, [0.0, 0.0, 0.0])));
+    table.states.clear();
+    for _ in 0..30 {
+        table.step(crate::TICK_INTERVAL);
+    }
+    let newcomer = (table.states.keys())
+        .find(|&&(port, player)| port == 0 && player != id(1))
+        .map(|&(_, player)| player);
+    let newcomer = newcomer.unwrap_or_else(|| unreachable!("Mario was sent the newcomer"));
+    let sent = table.states_of(0, newcomer.get());
+    let nowhere = [0; PLAYER_STATE_SIZE];
+    let vitals = b3313_protocol::Vitals::HEALTH_AT;
+    assert!(
+        (sent.iter()).all(|state| state.get(..vitals) == nowhere.get(..vitals)),
+        "{sent:?}"
+    );
+}
+
+/// A game whose last hider leaves for good after others were found is the seekers' win; one
+/// where time is up with no hider lasting is too.
+#[test]
+fn the_seekers_win_when_the_last_hider_leaves_after_a_find_or_nobody_lasts() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    start_and_seek(&mut table, "/hide Mario 10s", Duration::from_secs(10));
+    table.put(0, Some(at(LEVEL, 1, [0.0, 0.0, 0.0])));
+    table.put(1, Some(at(LEVEL, 1, [TAG_REACH + 60.0, 0.0, 0.0])));
+    table.settle();
+    table.hit(0, 1);
+    table.leave(2, false);
+    table.settle();
+    let said = table.heard(0);
+    assert!(
+        contains(&said, "Nobody is left hiding: the seekers win!"),
+        "{said:?}"
+    );
+    assert!(!contains(&said, "Everyone was found"), "{said:?}");
+
+    let mut table = Table::new(&["Mario", "Luigi"]);
+    start_and_seek(&mut table, "/hide Mario 10s 1m", Duration::from_secs(10));
+    table.put(1, None);
+    table.pass(Duration::from_mins(1));
+    let said = table.heard(0);
+    assert!(
+        contains(&said, "Nobody lasted: the seekers win."),
+        "{said:?}"
+    );
 }
 
 #[test]

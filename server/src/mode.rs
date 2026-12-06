@@ -12,13 +12,25 @@
 //! `Game`, a command that starts it (`crate::commands`), and a variant of the protocol's `Mode`.
 //!
 //! Who plays a game is kept by `Entrants`, which follows each player through joining again
-//! under another number, and tells their deaths from their states' `Vitals`.
+//! under another number, and tells their deaths from their states' `Vitals`. What several
+//! games share besides is in `shared`.
 
 use crate::rules::Told;
 use b3313_protocol::secure::Token;
-use b3313_protocol::{Mode, Outfit, Packet, PlayerId, Rules, Star, Vitals, Whereabouts};
+use b3313_protocol::{
+    MAX_MESSAGE_LENGTH, MAX_PHASE_SECONDS, Mode, Outfit, Packet, PlayerId, Rules, Star, Vitals,
+    Whereabouts,
+};
 use std::fmt;
 use std::time::{Duration, Instant};
+
+mod shared;
+pub(crate) use shared::{
+    AWAY_ALLOWED, NOT_LISTED, dress_marked, may_choose_marked, minutes, number_of, seconds,
+    seekers_outfit, touching, two_in_a_level,
+};
+#[cfg(test)]
+pub(crate) use shared::{TAG_HEIGHT, TAG_REACH};
 
 /// A player in the session as a game is told of them each tick: only those listed, with a name.
 #[derive(Clone, Debug)]
@@ -88,10 +100,62 @@ pub(crate) enum Judged {
     Refused,
 }
 
+/// A player back in the session under a new number.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Back {
+    pub player: PlayerId,
+    /// A token their bridge was given before: the one it showed, or the one the seat kept that
+    /// they took back by name.
+    pub shown: Token,
+    /// The token their bridge was given now.
+    pub given: Token,
+    /// Whether the session knew them by a seat it kept or by their number still here. Else
+    /// the token is all it went by, and only someone out of the session is theirs: a token
+    /// kept of someone still here may be one their bridge was given joins ago.
+    pub seated: bool,
+}
+
+/// Who of a game's entrants is in the session, as the session tells it of players lost and
+/// come back.
+pub(crate) trait Attendance {
+    /// `back` came back: whether they were an entrant.
+    fn came_back(&mut self, back: Back) -> bool;
+
+    /// `player`, about to be lost to the session, may come back to it until `until`, as their
+    /// bridge said it would be back or went silent: they stay an entrant until then, whether
+    /// or not the session keeps them a seat.
+    fn awaits(&mut self, player: PlayerId, until: Instant);
+
+    /// `player` is out of the session, for now or for good: whether they were an entrant.
+    fn lost(&mut self, player: PlayerId) -> bool;
+}
+
+/// A game that ends by its own rules, and says how.
+pub(crate) trait Ends {
+    type Ending;
+
+    /// Why the game is over at `now`, if it is.
+    fn ending(&self, now: Instant) -> Option<Self::Ending>;
+
+    /// Says how the game ended.
+    fn finish(&self, ending: &Self::Ending, said: &mut Said);
+
+    /// Whether the game goes on at `now`; if not, it says how it ended.
+    fn going(&self, now: Instant, said: &mut Said) -> Going {
+        match self.ending(now) {
+            Some(ending) => {
+                self.finish(&ending, said);
+                Going::Over
+            }
+            None => Going::On,
+        }
+    }
+}
+
 /// A game a session plays.
 pub(crate) trait Game: fmt::Debug {
     /// One tick: `roll` is everyone listed in the session now, and `may_come_back` says of a
-    /// token whether its player, lost, may still come back to the session.
+    /// token whether its player, lost, may still come back to the session by a seat it keeps.
     fn tick(
         &mut self,
         roll: &[Present],
@@ -100,11 +164,8 @@ pub(crate) trait Game: fmt::Debug {
         said: &mut Said,
     ) -> Going;
 
-    /// The player whose bridge was given `shown` is back as `player`, given `given` now.
-    fn came_back(&mut self, player: PlayerId, shown: Token, given: Token);
-
-    /// `player` is out of the session, for now or for good: `tick` asks which.
-    fn lost(&mut self, player: PlayerId);
+    /// Who plays it, whom the session tells of players lost and come back.
+    fn entrants(&mut self) -> &mut dyn Attendance;
 
     /// Ends the game before its time, as `by` asked, and says how it stood.
     fn stop(&mut self, by: &str, now: Instant, said: &mut Said);
@@ -290,15 +351,21 @@ impl SessionMode {
         }
     }
 
-    pub(crate) fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) {
+    pub(crate) fn came_back(&mut self, back: Back) {
         if let Some(game) = self.game.as_mut() {
-            game.came_back(player, shown, given);
+            game.entrants().came_back(back);
+        }
+    }
+
+    pub(crate) fn awaits(&mut self, player: PlayerId, until: Instant) {
+        if let Some(game) = self.game.as_mut() {
+            game.entrants().awaits(player, until);
         }
     }
 
     pub(crate) fn lost(&mut self, player: PlayerId) {
         if let Some(game) = self.game.as_mut() {
-            game.lost(player);
+            game.entrants().lost(player);
         }
     }
 
@@ -406,6 +473,10 @@ pub(crate) struct Entrant<T> {
     tokens: Vec<Token>,
     /// Their number now, or none while they are out of the session and may come back.
     pub player: Option<PlayerId>,
+    /// Until when, out of the session, they are waited for with no seat kept for them: the
+    /// session keeps none for a player with no name of their own and no role, who comes back
+    /// by their token all the same. None while in it, and for one who left for good.
+    kept_until: Option<Instant>,
     /// Their name as last listed.
     pub name: String,
     /// Their vitals as last seen, which their next tell their deaths by.
@@ -425,11 +496,17 @@ impl<T> Entrant<T> {
 #[derive(Debug)]
 pub(crate) struct Entrants<T> {
     list: Vec<Entrant<T>>,
+    /// Raised whenever who the entrants are, or the number one has, changes: a game that
+    /// sends players by number sends anew.
+    renumbered: u64,
 }
 
 impl<T> Default for Entrants<T> {
     fn default() -> Self {
-        Self { list: Vec::new() }
+        Self {
+            list: Vec::new(),
+            renumbered: 0,
+        }
     }
 }
 
@@ -439,10 +516,16 @@ impl<T> Entrants<T> {
         self.list.push(Entrant {
             tokens: vec![present.token],
             player: Some(present.player),
+            kept_until: None,
             name: present.name.clone(),
             vitals: present.vitals,
             part,
         });
+        self.renumbered += 1;
+    }
+
+    pub(crate) const fn renumbered(&self) -> u64 {
+        self.renumbered
     }
 
     pub(crate) fn of(&self, player: PlayerId) -> Option<&Entrant<T>> {
@@ -477,30 +560,6 @@ impl<T> Entrants<T> {
             .collect()
     }
 
-    /// The entrant whose bridge was given `shown` is back as `player`, given `given`: whether
-    /// there was one.
-    pub(crate) fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) -> bool {
-        let mut entrants = self.list.iter_mut();
-        let Some(entrant) = entrants.find(|entrant| entrant.tokens.contains(&shown)) else {
-            return false;
-        };
-        entrant.player = Some(player);
-        if entrant.tokens.len() >= TOKENS_KEPT {
-            entrant.tokens.remove(0);
-        }
-        entrant.tokens.push(given);
-        true
-    }
-
-    /// `player` is out of the session, for now or for good: whether they were an entrant.
-    pub(crate) fn lost(&mut self, player: PlayerId) -> bool {
-        let Some(entrant) = self.of_mut(player) else {
-            return false;
-        };
-        entrant.player = None;
-        true
-    }
-
     /// Follows the players on `roll`: their names, and their deaths, which are returned with
     /// how many each died since the last tick.
     pub(crate) fn follow(&mut self, roll: &[Present]) -> Vec<(PlayerId, u8)> {
@@ -528,9 +587,17 @@ impl<T> Entrants<T> {
         died
     }
 
-    /// Takes out, and returns, those out of the session who may not come back to it.
-    pub(crate) fn drop_gone(&mut self, may_come_back: &dyn Fn(Token) -> bool) -> Vec<Entrant<T>> {
-        self.drop_gone_by(|entrant| entrant.holds_any(may_come_back))
+    /// Takes out, and returns, those out of the session who may not come back to it at `now`:
+    /// neither waited for (`Attendance::awaits`) nor holding a seat, by `may_come_back`.
+    pub(crate) fn drop_gone(
+        &mut self,
+        may_come_back: &dyn Fn(Token) -> bool,
+        now: Instant,
+    ) -> Vec<Entrant<T>> {
+        self.drop_gone_by(|entrant| {
+            let waited_for = entrant.kept_until.is_some_and(|until| now < until);
+            waited_for || entrant.holds_any(may_come_back)
+        })
     }
 
     /// Takes out, and returns, those out of the session of whom `may_come_back` says not.
@@ -539,10 +606,13 @@ impl<T> Entrants<T> {
         may_come_back: impl Fn(&Entrant<T>) -> bool,
     ) -> Vec<Entrant<T>> {
         let is_gone = |entrant: &Entrant<T>| entrant.player.is_none() && !may_come_back(entrant);
-        let (gone, kept) = std::mem::take(&mut self.list)
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.list)
             .into_iter()
             .partition(|entrant| is_gone(entrant));
         self.list = kept;
+        if !gone.is_empty() {
+            self.renumbered += 1;
+        }
         gone
     }
 
@@ -550,6 +620,60 @@ impl<T> Entrants<T> {
     pub(crate) fn newcomers<'r>(&self, roll: &'r [Present]) -> Vec<&'r Present> {
         let known = |present: &&Present| self.of(present.player).is_some();
         roll.iter().filter(|present| !known(present)).collect()
+    }
+}
+
+impl<T> Attendance for Entrants<T> {
+    fn came_back(&mut self, back: Back) -> bool {
+        let mut entrants = self.list.iter_mut();
+        let Some(entrant) = entrants.find(|entrant| entrant.tokens.contains(&back.shown)) else {
+            return false;
+        };
+        if !back.seated && entrant.player.is_some() {
+            return false;
+        }
+        entrant.player = Some(back.player);
+        entrant.kept_until = None;
+        if entrant.tokens.len() >= TOKENS_KEPT {
+            entrant.tokens.remove(0);
+        }
+        entrant.tokens.push(back.given);
+        self.renumbered += 1;
+        true
+    }
+
+    fn awaits(&mut self, player: PlayerId, until: Instant) {
+        if let Some(entrant) = self.of_mut(player) {
+            entrant.kept_until = Some(until);
+        }
+    }
+
+    fn lost(&mut self, player: PlayerId) -> bool {
+        let Some(entrant) = self.of_mut(player) else {
+            return false;
+        };
+        entrant.player = None;
+        self.renumbered += 1;
+        true
+    }
+}
+
+/// The time left until `until` at `now` as a bridge is sent it: whole seconds, any part of one
+/// counted as one, and no more than a bridge is told.
+pub(crate) fn seconds_left(until: Instant, now: Instant) -> u16 {
+    let left = seconds_up(until.saturating_duration_since(now));
+    u16::try_from(left)
+        .unwrap_or(MAX_PHASE_SECONDS)
+        .min(MAX_PHASE_SECONDS)
+}
+
+/// `line` if the chat holds it whole, else the lines `or` makes: as a line naming players,
+/// which may be many and long, in place of the lines `packed` makes of their names.
+pub(crate) fn fitting(line: String, or: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    if line.len() <= MAX_MESSAGE_LENGTH {
+        vec![line]
+    } else {
+        or()
     }
 }
 
@@ -623,6 +747,8 @@ pub(crate) fn listed(names: &[String]) -> String {
     }
 }
 
+#[cfg(test)]
+mod long_names;
 #[cfg(test)]
 pub(crate) mod table;
 

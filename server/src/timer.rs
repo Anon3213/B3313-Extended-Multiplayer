@@ -11,7 +11,7 @@
 //! played within the session leaves the timer alone: each keeps its own clock in the chat, and
 //! the host resets the timer as a game begins if they want the two together.
 
-use crate::mode::{self, Entrants, Present};
+use crate::mode::{self, Attendance as _, Back, Entrants, Present};
 use crate::rules::Told;
 use crate::stars::MOST_STARS;
 use b3313_protocol::secure::Token;
@@ -191,10 +191,11 @@ impl SessionTimer {
         true
     }
 
-    /// The player whose bridge was given `shown` is back as `player`, given `given`: their
-    /// stars are theirs again.
-    pub(crate) fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) {
-        if self.collectors.came_back(player, shown, given) {
+    /// `back` came back: their stars are theirs again. With no seat the session kept for them,
+    /// as for one who never chose a name, only if they are out of the session, so the token is
+    /// nobody's here.
+    pub(crate) fn came_back(&mut self, back: Back) {
+        if self.collectors.came_back(back) {
             self.version += 1;
         }
     }
@@ -203,17 +204,6 @@ impl SessionTimer {
     pub(crate) fn lost(&mut self, player: PlayerId) {
         if self.collectors.lost(player) {
             self.version += 1;
-        }
-    }
-
-    /// The player whose bridge was given `shown` joined again as `player`, given `given`, with
-    /// no seat the session kept for them, as one who never chose a name: their stars are
-    /// theirs again if they are out of the session, so the token is nobody's here.
-    pub(crate) fn came_back_unseated(&mut self, player: PlayerId, shown: Token, given: Token) {
-        let is_out = (self.collectors.iter())
-            .any(|entrant| entrant.player.is_none() && entrant.holds_any(|token| token == shown));
-        if is_out {
-            self.came_back(player, shown, given);
         }
     }
 
@@ -307,7 +297,7 @@ impl SessionTimer {
 #[cfg(test)]
 mod tests {
     use super::{Order, SessionTimer};
-    use crate::mode::Present;
+    use crate::mode::{Back, Present};
     use crate::rules::Told;
     use crate::stars::MOST_STARS;
     use b3313_protocol::secure::Token;
@@ -338,6 +328,17 @@ mod tests {
             area: 1,
             parameters,
             position: Position::new([0.0, 0.0, 0.0]).unwrap_or_else(|| unreachable!("a place")),
+        }
+    }
+
+    /// The player whose bridge was given `shown` back as player `number`, by a seat the
+    /// session kept for them or not.
+    fn back(number: u8, shown: Token, seated: bool) -> Back {
+        Back {
+            player: id(number),
+            shown,
+            given: token(),
+            seated,
         }
     }
 
@@ -431,7 +432,7 @@ mod tests {
         // Mario joins again as player 5: his stars are his there, and none are left at 0.
         timer.lost(id(0));
         assert_eq!(timer.told(start).stars.first(), Some(&0));
-        timer.came_back(id(5), marios, token());
+        timer.came_back(back(5, marios, true));
         let told = timer.told(start);
         assert_eq!(
             (told.stars.first(), told.stars.get(5)),
@@ -560,15 +561,15 @@ mod tests {
         timer.turn(start, kept_for, &seated);
         timer.turn(start + kept_for, kept_for, &seated);
         // Mario, with no seat, is back in time, as player 3.
-        timer.came_back_unseated(id(3), marios, token());
+        timer.came_back(back(3, marios, false));
         assert_eq!(timer.told(start).stars.get(3), Some(&1));
         timer.lost(id(3));
         timer.turn(start + kept_for, kept_for, &seated);
         timer.turn(start + 3 * kept_for, kept_for, &seated);
-        timer.came_back_unseated(id(4), marios, token());
+        timer.came_back(back(4, marios, false));
         assert_eq!(timer.told(start).stars.get(4), Some(&0), "too late");
         // Luigi's seat is still kept.
-        timer.came_back(id(5), luigis, token());
+        timer.came_back(back(5, luigis, true));
         assert_eq!(timer.told(start).stars.get(5), Some(&1));
     }
 

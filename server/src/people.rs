@@ -407,13 +407,14 @@ impl People {
 
     /// Gives up the seat kept under the name `wanted`, whatever the case of its letters, if
     /// its player was last at the IP address `player` plays from, and returns the role it
-    /// kept: `player`, who asked for that name with no token, is to have the name, and no
-    /// more. A bridge started anew, as after its emulator or panel was, knows no token, and
-    /// its player would otherwise be kept from their own name by their own seat.
+    /// kept and the token its player was last given: `player`, who asked for that name with no
+    /// token, is to have the name, and no more, but for what a game or the timer kept of them
+    /// by that token. A bridge started anew, as after its emulator or panel was, knows no
+    /// token, and its player would otherwise be kept from their own name by their own seat.
     ///
     /// Weaker than the token, as others may play from the same address, which is why only
     /// the name is given back this way.
-    pub fn give_up_seat_named(&mut self, wanted: &Name, player: PlayerId) -> Option<Role> {
+    pub fn give_up_seat_named(&mut self, wanted: &Name, player: PlayerId) -> Option<(Role, Token)> {
         let ip = self.member(player)?.ip;
         if reads_as_number(wanted.as_str()) {
             return None;
@@ -424,7 +425,8 @@ impl People {
             is_named && seat.ip == ip
         };
         let index = self.seats.iter().position(is_it)?;
-        Some(self.seats.remove(index).role)
+        let seat = self.seats.remove(index);
+        Some((seat.role, seat.tokens.0))
     }
 
     /// Gives `player`, whose bridge came back with `token`, what `seat` kept for them: their

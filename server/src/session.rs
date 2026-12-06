@@ -6,7 +6,7 @@ use crate::commands;
 use crate::hide_and_seek::{HideAndSeek, Start};
 use crate::hunt::{self, Hunt};
 use crate::limits::LogLimit;
-use crate::mode::{Collected, Judged, Present as InGame, Said, SessionMode};
+use crate::mode::{Back, Collected, Game, Judged, Present as InGame, Said, SessionMode};
 use crate::movement::{Movement, Verdict};
 use crate::objects::{self, Objects, Present, Report};
 use crate::people::{ChatCommand, Claimed, People, Spoken};
@@ -370,19 +370,38 @@ impl Session {
         by: Option<PlayerId>,
         now: Instant,
     ) -> Result<(), String> {
+        self.start_game(by, "hide-and-seek", |session, random, said| {
+            let seeker = (start.seeker.as_ref())
+                .map(|target| session.people.find(target))
+                .transpose()?;
+            let game = HideAndSeek::new(start, &session.roll(), seeker, (random, now), said)?;
+            Ok(Box::new(game))
+        })
+    }
+
+    /// Starts the game `make` makes, given the session and a random number, as the host or,
+    /// with no player `by`, the server's owner asked, unless a game is played already; `what`
+    /// names it in the report, as "a hunt". Everyone is told what it says, and every bridge
+    /// sent the game.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, while a game is played, or as `make` fails.
+    fn start_game(
+        &mut self,
+        by: Option<PlayerId>,
+        what: &str,
+        make: impl FnOnce(&Self, u64, &mut Said) -> Result<Box<dyn Game>, String>,
+    ) -> Result<(), String> {
         self.mode.may_start()?;
-        let seeker = (start.seeker.as_ref())
-            .map(|target| self.people.find(target))
-            .transpose()?;
         // The system's randomness, which the standard library seeds its hash maps' keys from:
-        // enough to choose who seeks, with no crate for it.
+        // enough to choose who plays which part, with no crate for it.
         let random = RandomState::new().hash_one(self.tick);
         let mut said = Said::default();
-        let game = HideAndSeek::new(start, &self.roll(), seeker, (random, now), &mut said)?;
-        self.mode.start(Box::new(game))?;
+        let game = make(self, random, &mut said)?;
+        self.mode.start(game)?;
         let who = self.who(by);
         self.events
-            .push(Event::Game(format!("{who} started hide-and-seek.")));
+            .push(Event::Game(format!("{who} started {what}.")));
         self.say(said);
         self.follow_mode();
         Ok(())
@@ -400,23 +419,16 @@ impl Session {
         by: Option<PlayerId>,
         now: Instant,
     ) -> Result<(), String> {
-        self.mode.may_start()?;
-        let random = RandomState::new().hash_one(self.tick);
-        let mut said = Said::default();
-        let pool = self.stars.pool(start.pool);
-        let game = Race::new(start, &pool, &self.roll(), (random, now), &mut said)?;
-        self.mode.start(Box::new(game))?;
-        let who = self.who(by);
         let race = if start.series {
             "a race to one star after another"
         } else {
             "a race to one star"
         };
-        self.events
-            .push(Event::Game(format!("{who} started {race}.")));
-        self.say(said);
-        self.follow_mode();
-        Ok(())
+        self.start_game(by, race, |session, random, said| {
+            let pool = session.stars.pool(start.pool);
+            let game = Race::new(start, &pool, &session.roll(), (random, now), said)?;
+            Ok(Box::new(game))
+        })
     }
 
     /// Starts a hunt as `start` asks, by the host or, with no player `by`, the server's owner;
@@ -431,20 +443,13 @@ impl Session {
         by: Option<PlayerId>,
         now: Instant,
     ) -> Result<(), String> {
-        self.mode.may_start()?;
-        let named = (start.runners.iter())
-            .map(|target| self.people.find(target))
-            .collect::<Result<Vec<_>, _>>()?;
-        let random = RandomState::new().hash_one(self.tick);
-        let mut said = Said::default();
-        let game = Hunt::new(start, &self.roll(), &named, (random, now), &mut said)?;
-        self.mode.start(Box::new(game))?;
-        let who = self.who(by);
-        self.events
-            .push(Event::Game(format!("{who} started a hunt.")));
-        self.say(said);
-        self.follow_mode();
-        Ok(())
+        self.start_game(by, "a hunt", |session, random, said| {
+            let named = (start.runners.iter())
+                .map(|target| session.people.find(target))
+                .collect::<Result<Vec<_>, _>>()?;
+            let game = Hunt::new(start, &session.roll(), &named, (random, now), said)?;
+            Ok(Box::new(game))
+        })
     }
 
     /// Starts a game of "Where am I?" as `start` asks, by the host or, with no player `by`, the
@@ -453,38 +458,51 @@ impl Session {
     ///
     /// # Errors
     /// Fails, with a line for whoever asked, while a game is played, while whoever it would
-    /// start from is in no level, or if no place is known that nobody stands in.
+    /// start from is in no level or where no warp has reached, or if no place is known that
+    /// nobody stands in.
     pub fn start_where_am_i(
         &mut self,
         start: &where_am_i::Start,
         by: Option<PlayerId>,
         now: Instant,
     ) -> Result<(), String> {
-        self.mode.may_start()?;
-        let roll = self.roll();
-        let in_level = |present: &InGame| {
-            (present.whereabouts)
-                .map(|at| (at.level, at.area))
-                .filter(|&(level, _)| level > 1)
-        };
-        let home = match by {
-            Some(by) => (roll.iter().find(|present| present.player == by))
-                .and_then(in_level)
-                .ok_or("\"Where am I?\" starts where the host stands: in a level first.")?,
-            None => (roll.iter().find_map(in_level))
-                .ok_or("\"Where am I?\" starts where a player stands: nobody is in a level.")?,
-        };
-        let places = self.stars.places().collect();
-        let random = RandomState::new().hash_one(self.tick);
-        let mut said = Said::default();
-        let game = WhereAmI::new(start, &roll, (home, places), (random, now), &mut said)?;
-        self.mode.start(Box::new(game))?;
-        let who = self.who(by);
-        self.events
-            .push(Event::Game(format!("{who} started \"Where am I?\".")));
-        self.say(said);
-        self.follow_mode();
-        Ok(())
+        self.start_game(by, "\"Where am I?\"", |session, random, said| {
+            let roll = session.roll();
+            let places: Vec<(i16, u8)> = session.stars.places().collect();
+            let in_level = |present: &InGame| {
+                (present.whereabouts)
+                    .map(|at| (at.level, at.area))
+                    .filter(|&(level, _)| level > 1)
+            };
+            // Everyone is taken back there by a warp, as a `/warp` takes a player: only to a
+            // place a warp reached, as the bridge refuses some areas and has no node for others.
+            let home = if let Some(by) = by {
+                let home = (roll.iter().find(|present| present.player == by))
+                    .and_then(in_level)
+                    .ok_or("\"Where am I?\" starts where the host stands: in a level first.")?;
+                if !places.contains(&home) {
+                    return Err("\"Where am I?\" starts where you stand, which no warp has \
+                                reached yet: /warp there first."
+                        .to_owned());
+                }
+                home
+            } else {
+                let mut in_levels = roll.iter().filter_map(in_level).peekable();
+                if in_levels.peek().is_none() {
+                    return Err(
+                        "\"Where am I?\" starts where a player stands: nobody is in a \
+                                level."
+                            .to_owned(),
+                    );
+                }
+                in_levels.find(|home| places.contains(home)).ok_or(
+                    "\"Where am I?\" starts where a player stands: none is where a warp has \
+                     reached.",
+                )?
+            };
+            let game = WhereAmI::new(start, &roll, (home, places), (random, now), said)?;
+            Ok(Box::new(game))
+        })
     }
 
     /// Starts a game of tag as `start` asks, by the host or, with no player `by`, the server's
@@ -499,20 +517,13 @@ impl Session {
         by: Option<PlayerId>,
         now: Instant,
     ) -> Result<(), String> {
-        self.mode.may_start()?;
-        let it = (start.it.as_ref())
-            .map(|target| self.people.find(target))
-            .transpose()?;
-        let random = RandomState::new().hash_one(self.tick);
-        let mut said = Said::default();
-        let game = Tag::new(start, &self.roll(), it, (random, now), &mut said)?;
-        self.mode.start(Box::new(game))?;
-        let who = self.who(by);
-        self.events
-            .push(Event::Game(format!("{who} started a game of tag.")));
-        self.say(said);
-        self.follow_mode();
-        Ok(())
+        self.start_game(by, "a game of tag", |session, random, said| {
+            let it = (start.it.as_ref())
+                .map(|target| session.people.find(target))
+                .transpose()?;
+            let game = Tag::new(start, &session.roll(), it, (random, now), said)?;
+            Ok(Box::new(game))
+        })
     }
 
     /// Takes a star the bridge of the player at `index` reported, unless it repeats one
@@ -1171,6 +1182,9 @@ impl Session {
         if let Some(player) = Self::id(index) {
             let until = now + REJOIN_WINDOW + self.config.player_timeout;
             self.people.hold_seat(player, until);
+            // As long, whether a seat was kept or not: a game's part is the player's by their
+            // token, which a player with no name of their own comes back with all the same.
+            self.mode.awaits(player, until);
         }
     }
 
@@ -1197,15 +1211,35 @@ impl Session {
             self.tell_rules_turned_off(player);
             return;
         }
-        // No seat is kept for a player with no name of their own and no role, and the timer
-        // keeps their stars for them all the same.
-        if let (Some(shown), Some(given)) = (introduced.returning, self.people.token_of(player)) {
-            self.timer.came_back_unseated(player, shown, given);
+        // No seat is kept for a player with no name of their own and no role, and a game and
+        // the timer keep their part for them all the same.
+        let given = self.people.token_of(player);
+        if let (Some(shown), Some(given)) = (introduced.returning, given) {
+            let back = Back {
+                player,
+                shown,
+                given,
+                seated: false,
+            };
+            self.mode.came_back(back);
+            self.timer.came_back(back);
         }
         // A bridge started anew knows no token. Asking for its player's name from where they
-        // were lost, it has that back, and a role only as anyone else would have it.
+        // were lost, it has that back, and a role only as anyone else would have it; a game
+        // and the timer know them by the token the seat kept.
         let back_from =
             (introduced.name).and_then(|name| self.people.give_up_seat_named(name, player));
+        if let (Some((_, shown)), Some(given)) = (back_from, given) {
+            let back = Back {
+                player,
+                shown,
+                given,
+                seated: true,
+            };
+            self.mode.came_back(back);
+            self.timer.came_back(back);
+        }
+        let back_from = back_from.map(|(role, _)| role);
         let holder = self.people.host().filter(|&holder| holder != player);
         let is_host = knows && holder.is_none() && !self.people.host_seat_held();
         let said = (is_host, knows);
@@ -1262,8 +1296,14 @@ impl Session {
         // Before the connection they had goes: the game knows them as this one from now on,
         // and not as one who left.
         if let Some(given) = self.people.token_of(player) {
-            self.mode.came_back(player, token, given);
-            self.timer.came_back(player, token, given);
+            let back = Back {
+                player,
+                shown: token,
+                given,
+                seated: true,
+            };
+            self.mode.came_back(back);
+            self.timer.came_back(back);
         }
         if let Some(from) = claimed.from {
             let how = "lost their connection";

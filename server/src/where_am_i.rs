@@ -28,12 +28,11 @@
 //! walked adds a place that may have no way in for a warp, where a round shows nobody the place.
 
 use crate::mode::{
-    Entrants, Game, Going, Present, Said, choose, clock, listed, packed, seconds_up,
+    Attendance, Entrants, Game, Going, Present, Said, choose, clock, fitting, listed, minutes,
+    number_of, packed, seconds, seconds_left,
 };
 use b3313_protocol::secure::Token;
-use b3313_protocol::{
-    MAX_PHASE_SECONDS, Mode, PlayerId, RoundPhase, Rule, Rules, WhereAmI as Told, Whereabouts,
-};
+use b3313_protocol::{Mode, PlayerId, RoundPhase, Rule, Rules, WhereAmI as Told, Whereabouts};
 use std::time::{Duration, Instant};
 
 /// How many rounds unless the host says, and the most a host may ask.
@@ -73,18 +72,20 @@ impl Start {
         let (mut rounds, mut look, mut seek) = (None, None, None);
         let mut words = words.split_whitespace().peekable();
         while let Some(word) = words.next() {
-            let lower = word.to_ascii_lowercase();
-            let unit = |unit: char| lower.strip_suffix(unit).and_then(number_of);
-            let (slot, what, value) = if let Some(number) = number_of(&lower) {
+            if let Some(number) = number_of(word) {
                 let next = words.next().map(str::to_ascii_lowercase);
                 if !matches!(next.as_deref(), Some("round" | "rounds")) {
                     return Err(USAGE.to_owned());
                 }
-                (&mut rounds, "number of rounds", number)
-            } else if let Some(seconds) = unit('s') {
+                if rounds.replace(number).is_some() {
+                    return Err("/whereami takes one number of rounds.".to_owned());
+                }
+                continue;
+            }
+            let (slot, what, value) = if let Some(seconds) = seconds(word) {
                 (&mut look, "time to look", seconds)
-            } else if let Some(minutes) = unit('m') {
-                (&mut seek, "time to seek", minutes.saturating_mul(60))
+            } else if let Some(minutes) = minutes(word) {
+                (&mut seek, "time to seek", minutes)
             } else {
                 return Err(USAGE.to_owned());
             };
@@ -98,7 +99,7 @@ impl Start {
                 .filter(|r| (1..=MOST_ROUNDS).contains(r))
         });
         let rounds = rounds.ok_or_else(|| format!("A game has 1 to {MOST_ROUNDS} rounds."))?;
-        let look = look.map_or(DEFAULT_LOOK, Duration::from_secs);
+        let look = look.unwrap_or(DEFAULT_LOOK);
         if !(LOOK_TIMES.0..=LOOK_TIMES.1).contains(&look) {
             return Err(format!(
                 "The time to look is {} to {} seconds, as 15s.",
@@ -106,7 +107,7 @@ impl Start {
                 LOOK_TIMES.1.as_secs()
             ));
         }
-        let seek = seek.map_or(DEFAULT_SEEK, Duration::from_secs);
+        let seek = seek.unwrap_or(DEFAULT_SEEK);
         if !(SEEK_TIMES.0..=SEEK_TIMES.1).contains(&seek) {
             return Err(format!(
                 "The time to seek is {} to {} minutes, as 4m.",
@@ -119,12 +120,6 @@ impl Start {
 }
 
 const USAGE: &str = "Usage: /whereami [3 rounds] [15s] [4m].";
-
-/// The number `word` is, if it is digits alone; one too large to hold is the most there is.
-fn number_of(word: &str) -> Option<u64> {
-    let is_number = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
-    is_number.then(|| word.parse().unwrap_or(u64::MAX))
-}
 
 /// How long a bridge's word that a warp took its player somewhere waits for the server to have
 /// the player's own state there: it is sent as the game arrives, and the state from there may
@@ -333,10 +328,11 @@ impl WhereAmI {
         &mut self,
         roll: &[Present],
         may_come_back: &dyn Fn(Token) -> bool,
+        now: Instant,
         said: &mut Said,
     ) {
         self.entrants.follow(roll);
-        for gone in self.entrants.drop_gone(may_come_back) {
+        for gone in self.entrants.drop_gone(may_come_back, now) {
             said.all(format!("{} is out of the game: they left.", gone.name));
         }
         for present in self.entrants.newcomers(roll) {
@@ -434,10 +430,20 @@ impl WhereAmI {
             .filter(|entrant| entrant.part.points == most)
             .map(|entrant| entrant.name.clone())
             .collect();
-        said.all(match winners.as_slice() {
-            [one] => format!("{one} wins with {most} points!"),
-            many => format!("{} share the win with {most} points each!", listed(many)),
-        });
+        if let [one] = winners.as_slice() {
+            said.all(format!("{one} wins with {most} points!"));
+            return;
+        }
+        let line = format!(
+            "{} share the win with {most} points each!",
+            listed(&winners)
+        );
+        said.everyone.extend(fitting(line, || {
+            packed(
+                &format!("Sharing the win with {most} points each:"),
+                &winners,
+            )
+        }));
     }
 }
 
@@ -449,7 +455,7 @@ impl Game for WhereAmI {
         now: Instant,
         said: &mut Said,
     ) -> Going {
-        self.follow_roll(roll, may_come_back, said);
+        self.follow_roll(roll, may_come_back, now, said);
         if self.entrants.iter().all(|entrant| entrant.player.is_none()) {
             self.finish("Nobody is left: the game is over.", said);
             return Going::Over;
@@ -499,12 +505,8 @@ impl Game for WhereAmI {
         Going::On
     }
 
-    fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) {
-        self.entrants.came_back(player, shown, given);
-    }
-
-    fn lost(&mut self, player: PlayerId) {
-        self.entrants.lost(player);
+    fn entrants(&mut self) -> &mut dyn Attendance {
+        &mut self.entrants
     }
 
     fn stop(&mut self, by: &str, _now: Instant, said: &mut Said) {
@@ -512,8 +514,6 @@ impl Game for WhereAmI {
     }
 
     fn told(&self, now: Instant) -> Mode {
-        let left = self.phase_ends.saturating_duration_since(now);
-        let seconds = u16::try_from(seconds_up(left)).unwrap_or(MAX_PHASE_SECONDS);
         // The trip home stays asked through the seeking, under the same number: a bridge that
         // took it does not take it again, and one whose game was paused or between areas
         // while the others went back takes it late, as the player scores only once back.
@@ -524,12 +524,13 @@ impl Game for WhereAmI {
         };
         Mode::WhereAmI(Told {
             phase: self.phase,
-            seconds_left: seconds.min(MAX_PHASE_SECONDS),
+            seconds_left: seconds_left(self.phase_ends, now),
             trip: self.trip,
             place,
         })
     }
 
+    // Who plays is never sent, so a player's number changing is no reason to send.
     fn version(&self) -> u64 {
         self.version
     }

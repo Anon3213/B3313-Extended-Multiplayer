@@ -32,13 +32,14 @@ other of new games, so each must be this version or newer.
   `many` is as before.
 - **A hunt.** The host types `/hunt` (the console's `hunt`): a few players run and collect
   stars together while everyone else, in orange, hunts them. Hunters wait out a ten-second head
-  start; each death of a runner's, and each hunter's punch or kick that lands, costs a life,
-  and a runner with none left is caught and hunts. The runners win with the stars asked for
-  (3 unless said), the hunters when every runner is caught or time is up (20 minutes unless
-  said). `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each
+  start; each death of a runner's, and each hunter's punch or kick that lands, costs a life
+  (a death within ten seconds of a hit is that hit's, and costs no second one), and a runner
+  with none left is caught and hunts. The runners win with the stars asked for (3 unless
+  said), the hunters when every runner is caught or time is up (20 minutes unless said); of
+  stars the server never saw before they were collected, one counts in each area. `/hunt Luigi, Peach 2 runners 5 stars 0 lives 30m` names runners and changes each
   setting. Warps are off, but a hunter may `/goto` a runner, held still five seconds after.
 - **"Where am I?"** The host types `/whereami` (the console's `whereami`) while standing in a
-  level: each round takes everyone to a place some player's warp has reached, for 15 seconds'
+  place some player's warp has reached: each round takes everyone to a place some player's warp has reached, for 15 seconds'
   look, then back to where the host stood, and the first three to find their way there score
   3, 2 and 1 points. The chat hints at the level at half time. `/whereami 5 rounds 20s 6m`
   changes the rounds (3 unless said), the time to look and the time to seek (4 minutes unless
@@ -62,6 +63,9 @@ other of new games, so each must be this version or newer.
   time out of a level beyond 30 seconds counts as time it. A player who leaves is still
   counted, and one who comes back under the same name takes up their time again.
   `/tag Luigi 5m` names who is it first and the length. Warps are off.
+- In every game, a player who loses their connection and comes back keeps their side and
+  score, also with no name of their own, or with their program started anew under the name
+  they had.
 - **Hits between players can be turned off.** The setting `allow_hits = no` (**Hits between
   players** on the panel's Settings page) turns them off from the start, and the host's
   `/forbid hits` and `/allow hits` (the console's `forbid hits`, `allow hits`) change it during

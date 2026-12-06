@@ -2,7 +2,7 @@
 //! packets in, ticks, and what goes out and is said.
 
 use super::{HEAD_START, SPARED_FOR, Start};
-use crate::hide_and_seek::seekers_outfit;
+use crate::mode::seekers_outfit;
 use crate::mode::table::{HOME, Table, at, contains, home, id, outfit, star};
 use crate::people::Target;
 use crate::{Event, HitRejection};
@@ -318,6 +318,104 @@ fn the_runners_win_with_the_stars_asked_for_each_counted_once() {
         "{said:?}"
     );
     assert_eq!(hunt(&table, 0), None);
+}
+
+/// A hit that kills a runner costs one life: the death that follows as the game takes him
+/// out is the hit's. A death of his own after that costs one.
+#[test]
+fn a_death_soon_after_a_hit_costs_no_second_life() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    start_and_hunt(&mut table, "/hunt Luigi 3 lives", 3);
+    table.hit(0, 1);
+    assert!(contains(
+        &table.heard(2),
+        "Mario hit Luigi, who lost a life: 2 left."
+    ));
+    table.pass(Duration::from_secs(5));
+    table.die(1);
+    table.settle();
+    let said = table.heard(2);
+    assert!(!contains(&said, "lost a life"), "{said:?}");
+    table.pass(Duration::from_secs(5));
+    table.die(1);
+    table.settle();
+    let said = table.heard(2);
+    assert!(
+        contains(&said, "Luigi died and lost a life: 1 left."),
+        "{said:?}"
+    );
+}
+
+/// A runner named may be at a menu: the hunt begins as long as someone in a level hunts.
+#[test]
+fn a_runner_named_at_a_menu_leaves_the_others_in_a_level_to_hunt() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    table.put(2, None);
+    table.settle();
+    table.say(0, "/hunt Luigi, Peach");
+    let told = hunt(&table, 0);
+    assert!(
+        told.is_some_and(|hunt| hunt.runners == [id(1), id(2)].into_iter().collect()
+            && hunt.hunters == [id(0)].into_iter().collect()),
+        "{told:?}"
+    );
+}
+
+/// Of stars the server never saw before they were collected, one counts in each area during
+/// a hunt: a bridge could claim any number there.
+#[test]
+fn one_star_the_server_never_saw_counts_in_each_area() {
+    let mut table = Table::new(&["Mario", "Luigi", "Peach"]);
+    start_and_hunt(&mut table, "/hunt Luigi, Peach 3 stars", 3);
+    let place = (HOME.0, 2);
+    table.collect(1, at(place, [0.0; 3]), star(place, 7, [0.0; 3]));
+    assert!(contains(&table.heard(0), "Luigi collected a star: 1 of 3."));
+    table.collect(2, at(place, [0.0; 3]), star(place, 8, [0.0; 3]));
+    assert!(contains(
+        &table.heard(2),
+        "one counts in each area: not this one."
+    ));
+    assert!(!contains(&table.heard(0), "collected a star"));
+    let other = (HOME.0, 3);
+    table.collect(2, at(other, [0.0; 3]), star(other, 8, [0.0; 3]));
+    assert!(contains(&table.heard(0), "Peach collected a star: 2 of 3."));
+}
+
+/// Runners back keep their side and lives when no seat was kept for them: one with no name of
+/// their own by the token they show, and one with their own name by that name, from where
+/// they played, with no token.
+#[test]
+fn a_runner_back_by_their_token_alone_or_their_name_alone_still_runs() {
+    let mut table = Table::new(&["Mario", "", "Peach"]);
+    start_and_hunt(&mut table, "/hunt 1, Peach", 3);
+    let token = table.tokens.get(&1).copied();
+    table.leave(1, true);
+    table.pass(Duration::from_secs(3));
+    table.join_as(11, "", (None, token));
+    table.put(11, Some(near(11)));
+    table.settle();
+    table.leave(2, true);
+    table.pass(Duration::from_secs(3));
+    table.join_as(12, "Peach", (None, None));
+    table.put(12, Some(near(12)));
+    table.settle();
+    let said = table.heard(0);
+    assert!(
+        !contains(&said, "joins the hunt") && !contains(&said, "out of the game"),
+        "{said:?}"
+    );
+    let roster = table.session.roster();
+    let back = (roster.iter())
+        .find(|entry| !["Mario", "Peach"].contains(&entry.name.as_str()))
+        .map(|entry| entry.player);
+    let (Some(back), Some(peach)) = (back, table.number_of("Peach")) else {
+        unreachable!("both are listed");
+    };
+    let told = hunt(&table, 0);
+    assert!(
+        told.is_some_and(|hunt| hunt.runners.contains(back) && hunt.runners.contains(peach)),
+        "{told:?}"
+    );
 }
 
 /// A player who joins while a hunt is on hunts; once time is up, the hunters win.

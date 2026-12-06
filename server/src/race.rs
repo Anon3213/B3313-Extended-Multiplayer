@@ -5,7 +5,9 @@
 //!
 //! With `many`, as other mods' series of short hunts have it, a star won does not end the
 //! race: whoever took it scores, and another star is drawn, never one won already in the race.
-//! When the time is up the most stars wins, shared on a tie.
+//! When the time is up the most stars wins, shared on a tie. A racer's stars follow them
+//! through joining again, as every game's entrants do (`crate::mode::Entrants`), and one who
+//! leaves for good keeps theirs to the end.
 //!
 //! The star is never named outright, only hinted at, the same for everyone in the chat: its
 //! level as the race begins, its area at a third of the time, and at two thirds and five
@@ -26,11 +28,12 @@
 //! While it runs warps are held off for everyone, as `/warp` or `/goto` would decide it.
 
 use crate::mode::{
-    Collected, Game, Going, Judged, Present, Said, choose, clock, listed, packed, seconds_up,
+    Attendance, Collected, Entrants, Game, Going, Judged, Present, Said, choose, clock, fitting,
+    listed, minutes, packed, seconds_left,
 };
 use crate::stars::{KnownStar, Pool};
 use b3313_protocol::secure::Token;
-use b3313_protocol::{MAX_PHASE_SECONDS, Mode, PlayerId, Race as Told, Rule, Rules, Whereabouts};
+use b3313_protocol::{MAX_MESSAGE_LENGTH, Mode, PlayerId, Race as Told, Rule, Rules, Whereabouts};
 use std::time::{Duration, Instant};
 
 /// How long a race lasts unless the host says, and the least and most a host may give: B3313's
@@ -57,8 +60,6 @@ const HINTS_AT: [u32; 3] = [2, 4, 5];
 /// this would find it for them.
 const SERIES_AREA_AFTER: Duration = Duration::from_mins(2);
 const SERIES_NEAR_EVERY: Duration = Duration::from_mins(2);
-/// The most tokens kept of those told of the race: each joining adds one.
-const TOKENS_KEPT: usize = 64;
 
 /// Whether a Mario at `at` is within reach of a star at `star`, by `STAR_REACH` and
 /// `STAR_HEIGHT`, the two being in the same area. A place that is not a number is in reach of
@@ -99,20 +100,17 @@ impl Start {
                 series = true;
                 continue;
             }
-            let digits = lower
-                .strip_suffix('m')
-                .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
-            let Some(digits) = digits else {
-                return Err(format!(
-                    "/race takes a length, as 10m, new for a star nobody has collected, and \
-                     many for one star after another: not {word}."
-                ));
+            let Some(minutes) = minutes(word) else {
+                const TAKES: &str = "/race takes a length (as 10m), new or many";
+                // A word as long as the chat allows would not fit after the rest.
+                let line = format!("{TAKES}: not {word}.");
+                return Err(if line.len() > MAX_MESSAGE_LENGTH {
+                    format!("{TAKES}.")
+                } else {
+                    line
+                });
             };
-            let minutes = digits.parse::<u64>().unwrap_or(u64::MAX);
-            if length
-                .replace(Duration::from_secs(minutes.saturating_mul(60)))
-                .is_some()
-            {
+            if length.replace(minutes).is_some() {
                 return Err("/race takes one length.".to_owned());
             }
         }
@@ -151,10 +149,12 @@ pub(crate) struct Race {
     hints: Vec<String>,
     /// How many hints of it after the first were given.
     hints_given: u32,
-    /// The tokens of those told of the race: whoever is listed with another joined since.
-    told: Vec<Token>,
-    /// For a series: the stars it may yet be for, and how many each racer took, by name, in
-    /// the order they first scored.
+    /// Those told of the race, who race, with how many stars each took in a series: whoever
+    /// is listed and is none of them joined since.
+    entrants: Entrants<u32>,
+    /// The names of those who left for good having taken stars in a series, and how many.
+    departed: Vec<(String, u32)>,
+    /// For a series: the stars it may yet be for.
     series: Option<Series>,
 }
 
@@ -163,8 +163,6 @@ pub(crate) struct Race {
 struct Series {
     /// The stars not raced to yet.
     left: Vec<KnownStar>,
-    /// How many stars each racer took, by the name the chat said.
-    wins: Vec<(String, u32)>,
     /// A random number for the next draw, moved on by each.
     random: u64,
     /// The areas the racers stood in at the last tick, which the next star is drawn outside
@@ -235,7 +233,6 @@ impl Race {
                 .filter(|other| *other != &star)
                 .copied()
                 .collect(),
-            wins: Vec::new(),
             random,
             held,
         });
@@ -248,6 +245,10 @@ impl Race {
         });
         let first = Self::level_hint(&star);
         said.all(first.clone());
+        let mut entrants = Entrants::default();
+        for present in roll {
+            entrants.enter(present, 0);
+        }
         Ok(Self {
             star,
             began: now,
@@ -255,7 +256,8 @@ impl Race {
             drawn_at: now,
             hints: vec![first],
             hints_given: 0,
-            told: roll.iter().map(|present| present.token).collect(),
+            entrants,
+            departed: Vec::new(),
             series,
         })
     }
@@ -323,17 +325,24 @@ impl Race {
         }
     }
 
-    /// Tells whoever is listed and was not told of the race that it is on, how long is left,
-    /// and every hint so far: they race too.
-    fn tell_joiners(&mut self, roll: &[Present], now: Instant, said: &mut Said) {
-        for present in roll {
-            if self.told.contains(&present.token) {
-                continue;
+    /// Follows the players on `roll`: their names, who is gone for good, whose stars are kept
+    /// by name, and who joined, who is told that the race is on, how long is left, and every
+    /// hint so far: they race too.
+    fn follow_roll(
+        &mut self,
+        roll: &[Present],
+        may_come_back: &dyn Fn(Token) -> bool,
+        now: Instant,
+        said: &mut Said,
+    ) {
+        self.entrants.follow(roll);
+        for gone in self.entrants.drop_gone(may_come_back, now) {
+            if gone.part > 0 {
+                self.departed.push((gone.name, gone.part));
             }
-            if self.told.len() >= TOKENS_KEPT {
-                self.told.remove(0);
-            }
-            self.told.push(present.token);
+        }
+        for present in self.entrants.newcomers(roll) {
+            self.entrants.enter(present, 0);
             let left = clock(self.ends_at().saturating_duration_since(now));
             said.one(
                 present.player,
@@ -351,10 +360,12 @@ impl Race {
 
     /// Says how a series stood: how many stars each racer took, most first, and who won.
     fn standings(&self, said: &mut Said) {
-        let Some(series) = &self.series else {
+        if self.series.is_none() {
             return;
-        };
-        let mut wins = series.wins.clone();
+        }
+        let racing = (self.entrants.iter()).map(|entrant| (entrant.name.clone(), entrant.part));
+        let left = (self.departed.iter()).map(|(name, count)| (format!("{name} (left)"), *count));
+        let mut wins: Vec<(String, u32)> = racing.chain(left).filter(|&(_, n)| n > 0).collect();
         wins.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
         let Some(&(_, most)) = wins.first() else {
             said.all("Nobody collected a star.");
@@ -369,25 +380,42 @@ impl Race {
             .map(|(name, _)| name.clone())
             .collect();
         let stars = if most == 1 { "star" } else { "stars" };
-        said.all(match winners.as_slice() {
-            [one] => format!("{one} wins the race with {most} {stars}!"),
-            many => format!("{} share the win with {most} {stars} each!", listed(many)),
-        });
+        if let [one] = winners.as_slice() {
+            said.all(format!("{one} wins the race with {most} {stars}!"));
+            return;
+        }
+        let line = format!(
+            "{} share the win with {most} {stars} each!",
+            listed(&winners)
+        );
+        said.everyone.extend(fitting(line, || {
+            packed(
+                &format!("Sharing the win with {most} {stars} each:"),
+                &winners,
+            )
+        }));
     }
 
-    /// A star of a series was won by `name`: they score, and the next is drawn, or the race
-    /// ends if none is left.
-    fn next_of_series(&mut self, name: &str, now: Instant, said: &mut Said) -> Judged {
+    /// A star of a series was won by `player`, called `name`: they score, and the next is
+    /// drawn, or the race ends if none is left.
+    fn next_of_series(
+        &mut self,
+        (player, name): (PlayerId, &str),
+        now: Instant,
+        said: &mut Said,
+    ) -> Judged {
         let revealed = self.reveal();
         let Some(series) = &mut self.series else {
             return Judged::Won;
         };
-        let count = if let Some((_, count)) = series.wins.iter_mut().find(|(by, _)| by == name) {
-            *count += 1;
-            *count
-        } else {
-            series.wins.push((name.to_owned(), 1));
-            1
+        let count = match self.entrants.of_mut(player) {
+            Some(entrant) => {
+                entrant.part += 1;
+                entrant.part
+            }
+            // Everyone listed at the last tick is an entrant, and one listed since has had no
+            // time to reach a star: said, but not kept.
+            None => 1,
         };
         let took = clock(now.saturating_duration_since(self.drawn_at));
         let stars = if count == 1 { "star" } else { "stars" };
@@ -417,11 +445,11 @@ impl Game for Race {
     fn tick(
         &mut self,
         roll: &[Present],
-        _may_come_back: &dyn Fn(Token) -> bool,
+        may_come_back: &dyn Fn(Token) -> bool,
         now: Instant,
         said: &mut Said,
     ) -> Going {
-        self.tell_joiners(roll, now, said);
+        self.follow_roll(roll, may_come_back, now, said);
         if let Some(series) = &mut self.series {
             series.held = places_held(roll);
         }
@@ -448,18 +476,9 @@ impl Game for Race {
         Going::Over
     }
 
-    fn came_back(&mut self, _player: PlayerId, shown: Token, given: Token) {
-        if self.told.contains(&shown) && !self.told.contains(&given) {
-            if self.told.len() >= TOKENS_KEPT {
-                self.told.remove(0);
-            }
-            self.told.push(given);
-        }
+    fn entrants(&mut self) -> &mut dyn Attendance {
+        &mut self.entrants
     }
-
-    // Nothing is kept of a player who leaves: whoever comes back races on, and a series keeps
-    // their stars by their name.
-    fn lost(&mut self, _player: PlayerId) {}
 
     fn stop(&mut self, by: &str, _now: Instant, said: &mut Said) {
         said.all(format!("{by} ended the race."));
@@ -468,10 +487,8 @@ impl Game for Race {
     }
 
     fn told(&self, now: Instant) -> Mode {
-        let left = seconds_up(self.ends_at().saturating_duration_since(now));
-        let seconds = u16::try_from(left).unwrap_or(MAX_PHASE_SECONDS);
         Mode::Race(Told {
-            seconds_left: seconds.min(MAX_PHASE_SECONDS),
+            seconds_left: seconds_left(self.ends_at(), now),
         })
     }
 
@@ -500,7 +517,7 @@ impl Game for Race {
             return Judged::Refused;
         }
         if self.series.is_some() {
-            return self.next_of_series(&collected.name, now, said);
+            return self.next_of_series((collected.player, &collected.name), now, said);
         }
         let took = clock(now.saturating_duration_since(self.began));
         said.all(format!(

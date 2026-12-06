@@ -7,7 +7,7 @@
 //! connection takes nothing from the others' standing. Whoever is it at the end has that time
 //! counted with the rest.
 //!
-//! A touch is judged as hide-and-seek judges a find (`crate::hide_and_seek::touching`), from
+//! A touch is judged as hide-and-seek judges a find (`crate::mode::touching`), from
 //! the two players' own latest states the server holds, never from a claim; a hit is taken as
 //! the server takes every hit. Whoever is it is held still by their own bridge through a head
 //! start (`bridge/src/game_mode.rs`), when nothing tags; and whoever was tagged may not tag the
@@ -24,24 +24,23 @@
 //!
 //! Leaving is no way out of losing. A player who leaves for good keeps their standing to the
 //! end, out of a level all the while, so their time away goes on counting, and the result names
-//! them as having left. One who joins again under the same name takes it up again, as a game or
-//! panel started anew has no token and takes its name back by its address; the name is safe to
-//! go by, as nobody else has it while its seat is kept, and a stranger who takes it after only
-//! takes on its time. Joining again under another name leaves the old standing counting.
+//! them as having left. One who joins again under the same name takes it up again, as after
+//! their seat was given up; the name is safe to go by, as nobody else has it while its seat is
+//! kept, and a stranger who takes it after only takes on its time. Joining again under another
+//! name leaves the old standing counting.
 //!
 //! While it runs whoever is it wears `seekers_outfit` and nobody else may, and warps are held
 //! off for everyone. Nothing is hidden, so a changed bridge has nothing to read; one changed not
 //! to hold its player still gains the head start's seconds.
 
-use crate::hide_and_seek::{AWAY_ALLOWED, dress_marked, seekers_outfit, touching};
 use crate::mode::{
-    Entrants, Game, Going, Present, Said, choose, clock, listed, packed, seconds_up,
+    AWAY_ALLOWED, Attendance, Ends, Entrants, Game, Going, NOT_LISTED, Present, Said, choose,
+    clock, dress_marked, fitting, listed, minutes, packed, seconds_left, seconds_up,
+    seekers_outfit, touching, two_in_a_level,
 };
 use crate::people::Target;
 use b3313_protocol::secure::Token;
-use b3313_protocol::{
-    MAX_PHASE_SECONDS, Mode, Outfit, PlayerId, Rule, Rules, Tag as Told, TagPhase, Whereabouts,
-};
+use b3313_protocol::{Mode, Outfit, PlayerId, Rule, Rules, Tag as Told, TagPhase, Whereabouts};
 use std::time::{Duration, Instant};
 
 /// How long the bridge of whoever is it first holds them still, as a hunter's is held: enough
@@ -76,19 +75,11 @@ impl Start {
         let mut length = None;
         let mut named = Vec::new();
         for word in words.split_whitespace() {
-            let lower = word.to_ascii_lowercase();
-            let minutes = lower.strip_suffix('m').filter(|digits| {
-                !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-            });
-            let Some(minutes) = minutes else {
+            let Some(minutes) = minutes(word) else {
                 named.push(word);
                 continue;
             };
-            let minutes = minutes.parse::<u64>().unwrap_or(u64::MAX);
-            if length
-                .replace(Duration::from_secs(minutes.saturating_mul(60)))
-                .is_some()
-            {
+            if length.replace(minutes).is_some() {
                 return Err("/tag takes one length.".to_owned());
             }
         }
@@ -135,7 +126,7 @@ struct Departed {
 }
 
 /// Why a game ended.
-enum Ending {
+pub(crate) enum Ending {
     TimeUp,
     TooFew,
     Stopped(String),
@@ -190,19 +181,10 @@ impl Tag {
         (random, now): (u64, Instant),
         said: &mut Said,
     ) -> Result<Self, String> {
-        let playing: Vec<&Present> = roll.iter().filter(|p| p.whereabouts.is_some()).collect();
-        if playing.len() < 2 {
-            return Err(format!(
-                "Tag needs two players in a level, and {} in one now.",
-                match playing.len() {
-                    0 => "nobody is".to_owned(),
-                    _ => "1 player is".to_owned(),
-                }
-            ));
-        }
+        let playing = two_in_a_level("Tag", roll)?;
         let it = match it {
             Some(named) if roll.iter().any(|present| present.player == named) => named,
-            Some(_) => return Err("That player is not listed yet.".to_owned()),
+            Some(_) => return Err(NOT_LISTED.to_owned()),
             None => (choose(random, playing.len(), 1).first())
                 .and_then(|&index| playing.get(index))
                 .map(|present| present.player)
@@ -282,14 +264,11 @@ impl Tag {
         &mut self,
         roll: &[Present],
         may_come_back: &dyn Fn(Token) -> bool,
+        now: Instant,
         said: &mut Said,
     ) {
         self.entrants.follow(roll);
-        let gone = self.entrants.drop_gone(may_come_back);
-        if !gone.is_empty() {
-            self.version += 1;
-        }
-        for gone in gone {
+        for gone in self.entrants.drop_gone(may_come_back, now) {
             said.all(format!(
                 "{} is out of the game: they left; their time still counts.",
                 gone.name
@@ -318,7 +297,6 @@ impl Tag {
                 }
             };
             self.entrants.enter(present, standing);
-            self.version += 1;
             said.one(
                 present.player,
                 format!("Tag is on: {} is it, in orange. Keep away!", self.it_name()),
@@ -448,8 +426,11 @@ impl Tag {
             ),
         );
     }
+}
 
-    /// Why the game is over at `now`, if it is.
+impl Ends for Tag {
+    type Ending = Ending;
+
     fn ending(&self, now: Instant) -> Option<Ending> {
         if self.entrants.iter().count() < 2 {
             return Some(Ending::TooFew);
@@ -484,11 +465,14 @@ impl Tag {
             } else {
                 ("were", "lose")
             };
-            said.all(format!(
-                "{} {verb} it longest, {}, and {outcome}.",
-                listed(&losers),
-                clock(longest)
-            ));
+            let longest = clock(longest);
+            let line = format!(
+                "{} {verb} it longest, {longest}, and {outcome}.",
+                listed(&losers)
+            );
+            said.everyone.extend(fitting(line, || {
+                packed(&format!("It longest, {longest}, and losing:"), &losers)
+            }));
         }
         let times: Vec<String> = (standing.iter())
             .map(|(score, name)| format!("{name} {}", clock(*score)))
@@ -497,17 +481,6 @@ impl Tag {
             said.everyone.extend(packed("Time it:", &times));
         }
         said.all("Everyone wears their own colors again.");
-    }
-
-    /// Whether the game goes on at `now`; if not, it says how it ended.
-    fn going(&self, now: Instant, said: &mut Said) -> Going {
-        match self.ending(now) {
-            Some(ending) => {
-                self.finish(&ending, said);
-                Going::Over
-            }
-            None => Going::On,
-        }
     }
 }
 
@@ -521,7 +494,7 @@ impl Game for Tag {
     ) -> Going {
         let since = now.saturating_duration_since(self.last_tick);
         self.last_tick = now;
-        self.follow_roll(roll, may_come_back, said);
+        self.follow_roll(roll, may_come_back, now, said);
         if self.entrants.iter().count() < 2 {
             return self.going(now, said);
         }
@@ -548,16 +521,8 @@ impl Game for Tag {
         self.going(now, said)
     }
 
-    fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) {
-        if self.entrants.came_back(player, shown, given) {
-            self.version += 1;
-        }
-    }
-
-    fn lost(&mut self, player: PlayerId) {
-        if self.entrants.lost(player) {
-            self.version += 1;
-        }
+    fn entrants(&mut self) -> &mut dyn Attendance {
+        &mut self.entrants
     }
 
     fn stop(&mut self, by: &str, _now: Instant, said: &mut Said) {
@@ -565,21 +530,19 @@ impl Game for Tag {
     }
 
     fn told(&self, now: Instant) -> Mode {
-        let left = match self.phase {
+        let until = match self.phase {
             TagPhase::HeadStart => self.loose_at,
             TagPhase::Tagging => self.ends_at,
-        }
-        .saturating_duration_since(now);
-        let seconds = u16::try_from(seconds_up(left)).unwrap_or(MAX_PHASE_SECONDS);
+        };
         Mode::Tag(Told {
             phase: self.phase,
-            seconds_left: seconds.min(MAX_PHASE_SECONDS),
+            seconds_left: seconds_left(until, now),
             it: self.it(),
         })
     }
 
     fn version(&self) -> u64 {
-        self.version
+        self.version + self.entrants.renumbered()
     }
 
     fn holds_off(&self) -> Rules {

@@ -6,13 +6,15 @@
 //! For a head start each hunter's own bridge holds their controller still. A runner loses a
 //! life each time they die, by the deaths their own states count (`b3313_protocol::Vitals`),
 //! and each time a hunter's hit lands on them, which the server took as it takes every hit; for
-//! a moment after losing one nothing costs another, so a hit that kills costs one life, not
-//! two. A runner who loses a life with none left is caught, and hunts from then on.
+//! a moment after losing one nothing costs another, and a death soon after a hit cost a life is
+//! taken for that hit's, so a hit that kills costs one life, not two. A runner who loses a life
+//! with none left is caught, and hunts from then on.
 //!
 //! A star counts once, by its level, area and parameters, whoever of the runners collected it,
 //! had before or not: as the race judges a star (`crate::race`), the server must have the
 //! runner's Mario in the star's area and within reach of where it is, where it knew the star
-//! before by where it was then, and else by where the runner's bridge says it was.
+//! before by where it was then, and else by where the runner's bridge says it was. Of stars it
+//! never knew, such as one a box gives, one counts in each area in a hunt.
 //!
 //! While it runs every hunter wears `seekers_outfit` and nobody else may, warps are held off,
 //! and no hit lands between two hunters or two runners, nor any during the head start. A
@@ -24,26 +26,30 @@
 //! bridge changed not to hold its hunter still gains the head start's seconds; one changed to
 //! `/goto` without the wait gains those. One changed to claim stars needs its Mario beside each
 //! where the server knows it, and beside a place of its own choosing for a star the server has
-//! never been told of, such as one a box gives: so it could claim a star that is not there, which
-//! a race could not be won with, as a race is for a star known.
+//! never been told of: so it could claim one star that is not there in each area it reaches,
+//! which a race could not be won with, as a race is for a star known.
 
-use crate::hide_and_seek::{dress_marked, may_choose_marked};
 use crate::mode::{
-    Collected, Entrants, Game, Going, Judged, Present, Said, choose, clock, listed, packed,
-    seconds_up,
+    Attendance, Collected, Ends, Entrants, Game, Going, Judged, NOT_LISTED, Present, Said, choose,
+    clock, dress_marked, fitting, listed, may_choose_marked, minutes, number_of, packed,
+    seconds_left, two_in_a_level,
 };
 use crate::people::Target;
 use crate::race::is_within_reach;
 use b3313_protocol::secure::Token;
-use b3313_protocol::{
-    Hunt as Told, HuntPhase, MAX_PHASE_SECONDS, Mode, Outfit, PlayerId, Rule, Rules,
-};
+use b3313_protocol::{Hunt as Told, HuntPhase, Mode, Outfit, PlayerId, Rule, Rules};
 use std::time::{Duration, Instant};
 
 /// How long the hunters' bridges hold them still as the hunt begins.
 pub const HEAD_START: Duration = Duration::from_secs(10);
 /// How long after losing a life nothing costs a runner another.
 const SPARED_FOR: Duration = Duration::from_secs(3);
+/// How long after a hunter's hit cost a runner a life their death is taken for that hit's, and
+/// costs nothing more. A runner's game counts a death once Mario's lives drop, which is at the
+/// end of the death animation, as the game warps him out (`bridge/src/vitals.rs`): seconds
+/// after the hit that killed him, longer than `SPARED_FOR`. Ten seconds covers that with room;
+/// a death of another cause so soon after a hit is forgiven with it.
+const DEATH_AFTER_HIT: Duration = Duration::from_secs(10);
 /// How long a hunt lasts unless the host says, and the least and most a host may give.
 const DEFAULT_LENGTH: Duration = Duration::from_mins(20);
 const LENGTHS: (Duration, Duration) = (Duration::from_mins(5), Duration::from_mins(60));
@@ -100,8 +106,7 @@ impl Start {
                     return Err(format!("/hunt takes one number of {what}."));
                 }
                 words.next();
-            } else if let Some(minutes) = lower.strip_suffix('m').and_then(number_of) {
-                let minutes = Duration::from_secs(minutes.saturating_mul(60));
+            } else if let Some(minutes) = minutes(&lower) {
                 if length.replace(minutes).is_some() {
                     return Err("/hunt takes one length.".to_owned());
                 }
@@ -153,12 +158,6 @@ impl Start {
     }
 }
 
-/// The number `word` is, if it is digits alone; one too large to hold is the most there is.
-fn number_of(word: &str) -> Option<u64> {
-    let is_number = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
-    is_number.then(|| word.parse().unwrap_or(u64::MAX))
-}
-
 /// How many run unless the host says, among `playing` with a Mario in a level.
 const fn default_runners(playing: usize) -> usize {
     if playing <= ONE_RUNNER_UP_TO {
@@ -182,6 +181,8 @@ struct Standing {
     lives: u8,
     /// Until when nothing costs them a life, having just lost one.
     spared_until: Option<Instant>,
+    /// When a hunter's hit last cost them a life, until their death after it is taken.
+    hit_at: Option<Instant>,
     /// How many stars they collected that counted.
     stars: u32,
 }
@@ -192,6 +193,7 @@ impl Standing {
             side,
             lives,
             spared_until: None,
+            hit_at: None,
             stars: 0,
         }
     }
@@ -206,7 +208,7 @@ struct Caught {
 }
 
 /// Why a hunt ended.
-enum Ending {
+pub(crate) enum Ending {
     StarsCollected,
     AllCaught,
     NoRunners,
@@ -227,6 +229,9 @@ pub(crate) struct Hunt {
     /// parameters.
     goal: u8,
     collected: Vec<(i16, u8, u32)>,
+    /// The areas where a star the session never knew of counted: one counts in each, as where
+    /// such a star was is the runner's bridge's word alone.
+    unknown_counted: Vec<(i16, u8)>,
     caught: Vec<Caught>,
     /// Whether the last runner to stop running left the game, and was not caught.
     runner_left_last: bool,
@@ -266,21 +271,11 @@ impl Hunt {
         (random, now): (u64, Instant),
         said: &mut Said,
     ) -> Result<Self, String> {
-        let playing: Vec<&Present> = roll.iter().filter(|p| p.whereabouts.is_some()).collect();
-        if playing.len() < 2 {
-            return Err(format!(
-                "A hunt needs two players in a level, and {} in one now.",
-                match playing.len() {
-                    0 => "nobody is".to_owned(),
-                    1 => "1 player is".to_owned(),
-                    count => format!("{count} players are"),
-                }
-            ));
-        }
+        let playing = two_in_a_level("A hunt", roll)?;
         let mut chosen: Vec<PlayerId> = Vec::new();
         for &player in named {
             if !roll.iter().any(|present| present.player == player) {
-                return Err("That player is not listed yet.".to_owned());
+                return Err(NOT_LISTED.to_owned());
             }
             if !chosen.contains(&player) {
                 chosen.push(player);
@@ -289,17 +284,20 @@ impl Hunt {
         let asked = start.count.map(usize::from);
         let wanted = asked.unwrap_or_else(|| default_runners(playing.len()));
         let wanted = wanted.max(chosen.len());
-        if wanted >= playing.len() {
-            return Err(format!(
-                "Of {} players in a level, at most {} can run: someone must hunt.",
-                playing.len(),
-                playing.len() - 1
-            ));
-        }
+        // Those in a level not named: the rest of the runners are chosen among them, and one
+        // at the least must be left to hunt. A runner named may be at a menu.
         let others: Vec<&&Present> = (playing.iter())
             .filter(|present| !chosen.contains(&present.player))
             .collect();
-        for index in choose(random, others.len(), wanted.saturating_sub(chosen.len())) {
+        let more = wanted.saturating_sub(chosen.len());
+        if more >= others.len() {
+            return Err(format!(
+                "Of {} players in a level, at most {} can run: someone must hunt.",
+                playing.len(),
+                (chosen.len() + others.len()).saturating_sub(1)
+            ));
+        }
+        for index in choose(random, others.len(), more) {
             chosen.extend(others.get(index).map(|present| present.player));
         }
         let mut entrants = Entrants::default();
@@ -320,6 +318,7 @@ impl Hunt {
             ends_at: loose_at + start.length,
             goal: start.stars,
             collected: Vec::new(),
+            unknown_counted: Vec::new(),
             caught: Vec::new(),
             runner_left_last: false,
             version: 0,
@@ -335,10 +334,15 @@ impl Hunt {
             .map(|entrant| entrant.name.clone())
             .collect();
         let run = if names.len() == 1 { "runs" } else { "run" };
-        said.all(format!(
+        let line = format!(
             "Hunt! {} {run}; everyone else hunts, in orange.",
             listed(&names)
-        ));
+        );
+        said.everyone.extend(fitting(line, || {
+            let mut lines = packed("Hunt! Running:", &names);
+            lines.push("Everyone else hunts, in orange.".to_owned());
+            lines
+        }));
         let goal = match start.stars {
             1 => "1 star".to_owned(),
             count => format!("{count} stars"),
@@ -390,19 +394,14 @@ impl Hunt {
         for (player, _) in self.entrants.follow(roll) {
             self.lose_life(player, None, now, said);
         }
-        let gone = self.entrants.drop_gone(may_come_back);
-        for gone in &gone {
+        for gone in self.entrants.drop_gone(may_come_back, now) {
             said.all(format!("{} is out of the game: they left.", gone.name));
             if gone.part.side == Side::Runner {
                 self.runner_left_last = true;
             }
         }
-        if !gone.is_empty() {
-            self.version += 1;
-        }
         for present in self.entrants.newcomers(roll) {
             self.entrants.enter(present, Standing::new(Side::Hunter, 0));
-            self.version += 1;
             said.all(format!("{} joins the hunt as a hunter.", present.name));
             let left = runners(self.count(Side::Runner));
             said.one(
@@ -413,16 +412,29 @@ impl Hunt {
     }
 
     /// The runner `player` loses a life, to a hit of the hunter called `by` or to a death,
-    /// unless they lost one a moment ago; with none left, they are caught.
+    /// unless they lost one a moment ago, or it is the death a hit that cost one brought; with
+    /// none left, they are caught.
     fn lose_life(&mut self, player: PlayerId, by: Option<&str>, now: Instant, said: &mut Said) {
         let Some(entrant) = self.entrants.of_mut(player) else {
             return;
         };
-        let spared = entrant.part.spared_until.is_some_and(|until| now < until);
-        if entrant.part.side != Side::Runner || spared {
+        if entrant.part.side != Side::Runner {
+            return;
+        }
+        if by.is_none() {
+            // Only the first death after a hit is taken for it.
+            let hit_at = entrant.part.hit_at.take();
+            if hit_at.is_some_and(|at| now < at + DEATH_AFTER_HIT) {
+                return;
+            }
+        }
+        if entrant.part.spared_until.is_some_and(|until| now < until) {
             return;
         }
         entrant.part.spared_until = Some(now + SPARED_FOR);
+        if by.is_some() {
+            entrant.part.hit_at = Some(now);
+        }
         let name = entrant.name.clone();
         if let Some(left) = entrant.part.lives.checked_sub(1) {
             entrant.part.lives = left;
@@ -454,8 +466,11 @@ impl Hunt {
             after: now.saturating_duration_since(self.began),
         });
     }
+}
 
-    /// Why the hunt is over at `now`, if it is.
+impl Ends for Hunt {
+    type Ending = Ending;
+
     fn ending(&self, now: Instant) -> Option<Ending> {
         if self.collected.len() >= usize::from(self.goal) {
             return Some(Ending::StarsCollected);
@@ -513,17 +528,6 @@ impl Hunt {
         }
         said.all("Everyone wears their own colors again.");
     }
-
-    /// Whether the hunt goes on at `now`; if not, it says how it ended.
-    fn going(&self, now: Instant, said: &mut Said) -> Going {
-        match self.ending(now) {
-            Some(ending) => {
-                self.finish(&ending, said);
-                Going::Over
-            }
-            None => Going::On,
-        }
-    }
 }
 
 /// `text` with its first letter a capital.
@@ -552,16 +556,8 @@ impl Game for Hunt {
         self.going(now, said)
     }
 
-    fn came_back(&mut self, player: PlayerId, shown: Token, given: Token) {
-        if self.entrants.came_back(player, shown, given) {
-            self.version += 1;
-        }
-    }
-
-    fn lost(&mut self, player: PlayerId) {
-        if self.entrants.lost(player) {
-            self.version += 1;
-        }
+    fn entrants(&mut self) -> &mut dyn Attendance {
+        &mut self.entrants
     }
 
     fn stop(&mut self, by: &str, _now: Instant, said: &mut Said) {
@@ -569,22 +565,20 @@ impl Game for Hunt {
     }
 
     fn told(&self, now: Instant) -> Mode {
-        let left = match self.phase {
+        let until = match self.phase {
             HuntPhase::HeadStart => self.loose_at,
             HuntPhase::Hunting => self.ends_at,
-        }
-        .saturating_duration_since(now);
-        let seconds = u16::try_from(seconds_up(left)).unwrap_or(MAX_PHASE_SECONDS);
+        };
         Mode::Hunt(Told {
             phase: self.phase,
-            seconds_left: seconds.min(MAX_PHASE_SECONDS),
+            seconds_left: seconds_left(until, now),
             runners: self.entrants.players(|part| part.side == Side::Runner),
             hunters: self.entrants.players(|part| part.side == Side::Hunter),
         })
     }
 
     fn version(&self) -> u64 {
-        self.version
+        self.version + self.entrants.renumbered()
     }
 
     fn holds_off(&self) -> Rules {
@@ -630,7 +624,7 @@ impl Game for Hunt {
     }
 
     /// A star a runner collected counts once toward the runners' goal, where the server has
-    /// them beside it.
+    /// them beside it; of those the session never knew of, one in each area.
     fn star_collected(
         &mut self,
         collected: &Collected<'_>,
@@ -642,11 +636,20 @@ impl Game for Hunt {
         if self.side(collected.player) != Some(Side::Runner) || self.collected.contains(&key) {
             return Judged::Nothing;
         }
-        let in_reach = collected
-            .recorded
-            .is_none_or(|at| is_within_reach(at, &collected.at));
-        if !in_reach {
-            return Judged::Refused;
+        match collected.recorded {
+            Some(at) if !is_within_reach(at, &collected.at) => return Judged::Refused,
+            Some(_) => {}
+            None => {
+                let area = (star.level, star.area);
+                if self.unknown_counted.contains(&area) {
+                    said.one(
+                        collected.player,
+                        "Of stars the server never saw, one counts in each area: not this one.",
+                    );
+                    return Judged::Refused;
+                }
+                self.unknown_counted.push(area);
+            }
         }
         self.collected.push(key);
         if let Some(entrant) = self.entrants.of_mut(collected.player) {
