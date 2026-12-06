@@ -35,7 +35,9 @@ def test_the_patches_were_made_from_the_game_code_as_it_is() -> None:
     # ship a game without its changes, beside programs that expect them.
     assert SOURCES_DIGEST.read_text() == f"{game_code_digest(ROOT)}\n", (
         f"{GAME_CODE} changed since the patches were made: build the ROMs again "
-        "(build_game.py), then run make_patch.py and commit bridge/assets"
+        "(build_game.py), then run make_patch.py and commit bridge/assets. If the change "
+        "leaves the built ROMs as they were, as a comment does, make_patch.py --sources "
+        "is enough"
     )
 
 

@@ -16,7 +16,8 @@
 void mp_world_begin(void);
 void mp_world_end(void);
 
-// Called where the game called the step each is named for.
+// Called where the game called the step each is named for. Multiplayer/segment.asm defines
+// them, and nothing in C calls them: they are named here for what each takes.
 void mp_post_object_load_pass(void);
 void mp_level_init_intercept(void);
 void mp_area_geo_load_intercept(u8 areaId, u32 *areaGeoLayout);

@@ -10,7 +10,9 @@ on:
 # Only the job that makes the draft may write to the repository: the builds run hundreds of
 # other people's crates' build scripts and macros, which could change what a later step of the
 # same job runs (through $GITHUB_PATH or $GITHUB_ENV), so no job that builds holds a token that
-# writes. The builds hand their files on as artifacts of the run instead.
+# writes. The builds hand their files on as artifacts of the run instead, kept for a day: the
+# draft is made minutes later, and anyone signed in can fetch a public repository's artifacts,
+# which a build not yet looked over, or thrown away, should not be open to for long.
 permissions:
   contents: read
 
@@ -40,6 +42,7 @@ jobs:
           name: notes
           path: notes.md
           if-no-files-found: error
+          retention-days: 1
 
   # Everything the Check workflow runs, on the tagged commit itself: a tag pushed on a commit
   # whose checks fail, or before they had run, makes no draft that looks ready to publish.
@@ -68,6 +71,7 @@ jobs:
             dist/*.zip
             dist/*.sha256
           if-no-files-found: error
+          retention-days: 1
 
   # The players' download for Linux, as release.py builds it there: the panel, the bridge and
   # the server, with the panel's desktop entry, icon and install.sh. Built on the oldest Ubuntu
@@ -96,6 +100,7 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
           if-no-files-found: error
+          retention-days: 1
 
   # Linked statically with musl, so each runs on any distribution whatever its C library, and
   # linked by Rust's own linker, so no C toolchain for musl is needed. Each is built on a runner
@@ -141,6 +146,7 @@ jobs:
             b3313-server-*.tar.gz
             b3313-server-*.tar.gz.sha256
           if-no-files-found: error
+          retention-days: 1
 
   # The draft, made only once every build has succeeded, with all of their files at once. No
   # code of the repository and no build tool runs here: it holds the one token that writes.

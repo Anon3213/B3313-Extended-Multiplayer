@@ -312,7 +312,8 @@ struct MpProgress {
 // Coins collected, which players share (Multiplayer/objects.c): in `coinsOut` the local Mario's, in
 // `coinsIn` other players' in this level. `name` is the coin's, or 0 if it has none. In `coinsOut`,
 // `value` is the low byte of the coin's oDamageOrCoinValue, which B3313's own coins make 0 or less:
-// one not from 1 to MP_MAX_COIN_VALUE counts for nobody else. In `coinsIn`, a coin worth nothing is
+// one of 0 or less counts for nobody else, and the game tells of none worth more than
+// MP_MAX_COIN_VALUE, which no coin is. In `coinsIn`, a coin worth nothing is
 // one collected before this game came to the area, and one worth more than MP_MAX_COIN_VALUE one
 // collected now that counts for nobody else: both go, uncounted, and the first is owed if it is not
 // here yet. Readers validate every field.
