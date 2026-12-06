@@ -230,7 +230,13 @@ other of new games, so each must be this version or newer.
 - Server settings that could not be saved are kept in the Log and the recent messages, as
   other problems are.
 - Closing the panel names the bot games it closes, and closes them before the window goes,
-  without the window standing still meanwhile.
+  without the window standing still meanwhile. Another click on the close button meanwhile
+  waits for them too, for up to 30 seconds, where it closed the window at once and left the
+  window standing still while they closed.
+- **Ctrl+Z does what the Undo of the message at the corner does**, as after clearing the log
+  or a ban, unless you are typing in a field, where it undoes the typing.
+- On Linux, the panel follows the desktop's high contrast being turned on or off within a few
+  seconds, without waiting for another change of the desktop's appearance.
 - The panel writes its preferences once changes to them pause, not at every step of a column
   dragged or the interface resized.
 

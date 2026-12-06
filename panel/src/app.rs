@@ -523,6 +523,17 @@ impl Panel {
         );
         changed |= self.poll_play(cx);
         self.save_preferences_when_quiet(cx);
+        // The desktop's high contrast changes with no change of the window's appearance to
+        // say so, as Windows' does: it is asked now and then instead, which gives the last
+        // answer at once and asks again off this thread at most every two seconds.
+        #[cfg(target_os = "linux")]
+        {
+            let contrast = system::high_contrast_on();
+            if contrast != self.high_contrast {
+                self.high_contrast = contrast;
+                self.apply_theme(window, cx);
+            }
+        }
         if crate::crash::take_new_report() {
             self.find_crash_reports(true);
             changed = true;
