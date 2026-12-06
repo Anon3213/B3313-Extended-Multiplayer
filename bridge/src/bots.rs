@@ -607,7 +607,10 @@ pub fn read_request(request: &Value) -> Result<Request, String> {
 /// Adds what `stream` has for reading now to `inbox`; whether the connection has closed.
 fn read_into(stream: &mut TcpStream, inbox: &mut Vec<u8>) -> bool {
     let mut buffer = [0; 4096];
-    loop {
+    // Nothing more is read while this much waits: requests are taken a few at each call, and a
+    // bot that sends them faster would otherwise fill the inbox without end. What it sends
+    // meanwhile waits in its own connection.
+    while inbox.len() <= LINE_MOST * 2 {
         match stream.read(&mut buffer) {
             Ok(0) => return true,
             Ok(read) => inbox.extend(buffer.get(..read).unwrap_or_default()),
@@ -615,10 +618,8 @@ fn read_into(stream: &mut TcpStream, inbox: &mut Vec<u8>) -> bool {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return true,
         }
-        if inbox.len() > LINE_MOST * 2 {
-            return false;
-        }
     }
+    false
 }
 
 /// A connected bot.
