@@ -755,10 +755,14 @@ pub(crate) fn back_up(found: &[PathBuf], backups: &Path) -> io::Result<usize> {
     Ok(found.len())
 }
 
-/// Starts the emulator and returns its process ID.
+/// Starts the emulator and returns its process ID. Its process is kept (`Started`), so that
+/// `close` ends that process and no other that has its number since.
 #[cfg(windows)]
 fn spawn(mut command: Command) -> io::Result<u32> {
-    Ok(command.spawn()?.id())
+    let child = command.spawn()?;
+    let pid = child.id();
+    Started::keep(pid, child);
+    Ok(pid)
 }
 
 /// Starts the emulator and returns its process ID: that of the `RetroArch` it comes to run,
@@ -797,7 +801,12 @@ fn spawn(mut command: Command) -> io::Result<u32> {
     let started = child.id();
     // Waited for, so that it does not stay in the process list as a zombie once it ends.
     std::thread::spawn(move || child.wait());
-    Ok(crate::process::emulator_started_by(started))
+    let pid = crate::process::emulator_started_by(started);
+    // The process it runs as, kept by when it started, as it may not be this one's child.
+    if let Some(since) = started_at(pid) {
+        Started::keep(pid, since);
+    }
+    Ok(pid)
 }
 
 /// Lets any program of the same user read and write this process's memory, as Windows lets
@@ -843,48 +852,107 @@ fn window_change() -> Option<Change> {
     None
 }
 
-/// Closes the emulator with the process ID `pid`, as a bot's game is closed when its bot
-/// games are stopped. Nothing is done if no emulator runs under that ID any more: the player
-/// may have closed it, and another program have the ID now.
+/// Closes the emulator this program started as process `pid`, as a bot's game is closed when
+/// its bot games are stopped. Nothing is done to a process this program did not start, or one
+/// that has ended: the player may have closed it, and another program, their own game even,
+/// have its number now.
 ///
 /// # Errors
-/// Fails if the running programs cannot be listed, or the emulator cannot be closed.
+/// Fails if the emulator cannot be closed.
 pub fn close(pid: u32) -> io::Result<()> {
-    if !crate::process::find_processes(crate::process::EMULATOR)?.contains(&pid) {
-        return Ok(());
-    }
-    // Ended at once: nobody plays a bot's game, and what it saved is the session's.
-    let mut command = force_end(pid);
-    let status = command
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("{command:?} ended with {status}")))
+    match Started::take(pid) {
+        // Ended at once: nobody plays a bot's game, and what it saved is the session's.
+        Some(started) => started.end(),
+        None => Ok(()),
     }
 }
 
-/// The command that ends process `pid` at once.
+/// An emulator this program started, by its process ID, with what tells it from any process
+/// given that number after it ends: on Windows its process, held open, which keeps the number
+/// its own; on Linux when it started, as it may be no child of this one (`spawn`).
+#[derive(Debug)]
+struct Started {
+    pid: u32,
+    proof: Proof,
+}
+
 #[cfg(windows)]
-fn force_end(pid: u32) -> Command {
-    use std::os::windows::process::CommandExt as _;
-    /// Runs a console program without opening a window for it.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new("taskkill");
-    command
-        .args(["/PID", &pid.to_string(), "/F"])
-        .creation_flags(CREATE_NO_WINDOW);
-    command
+type Proof = std::process::Child;
+#[cfg(target_os = "linux")]
+type Proof = u64;
+
+/// The emulators started and not closed yet.
+static STARTED: std::sync::Mutex<Vec<Started>> = std::sync::Mutex::new(Vec::new());
+
+/// The list of emulators started, which nothing can leave half changed.
+fn started_list() -> std::sync::MutexGuard<'static, Vec<Started>> {
+    STARTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The command that ends process `pid` at once.
+impl Started {
+    /// Keeps the emulator started as `pid`, forgetting those that have ended since.
+    fn keep(pid: u32, proof: Proof) {
+        let mut list = started_list();
+        list.retain_mut(Self::is_running);
+        list.push(Self { pid, proof });
+    }
+
+    /// The emulator started as `pid`, taken from the list, if it is there.
+    fn take(pid: u32) -> Option<Self> {
+        let mut list = started_list();
+        let at = list.iter().position(|started| started.pid == pid)?;
+        Some(list.swap_remove(at))
+    }
+
+    #[cfg(windows)]
+    fn is_running(&mut self) -> bool {
+        matches!(self.proof.try_wait(), Ok(None))
+    }
+
+    /// Ends it, through the process held open, which no other can be.
+    #[cfg(windows)]
+    fn end(mut self) -> io::Result<()> {
+        if !self.is_running() {
+            return Ok(());
+        }
+        self.proof.kill()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_running(&mut self) -> bool {
+        started_at(self.pid) == Some(self.proof)
+    }
+
+    /// Ends it, if the process of its number is still the one that started when it did.
+    #[cfg(target_os = "linux")]
+    fn end(mut self) -> io::Result<()> {
+        if !self.is_running() {
+            return Ok(());
+        }
+        let pid = libc::pid_t::try_from(self.pid)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: takes no pointers: the arguments are plain numbers.
+        let ended = unsafe { libc::kill(pid, libc::SIGKILL) };
+        let error = io::Error::last_os_error();
+        // One that ended since the look above is closed already.
+        if ended == 0 || error.raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+}
+
+/// When process `pid` started, in the system's ticks since it booted, from its
+/// `/proc/<pid>/stat`: the field that follows the name in parentheses, and nineteen more.
+/// None if there is no such process.
 #[cfg(target_os = "linux")]
-fn force_end(pid: u32) -> Command {
-    let mut command = Command::new("kill");
-    command.args(["-s", "KILL", &pid.to_string()]);
-    command
+fn started_at(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_ascii_whitespace().nth(19)?.parse().ok()
 }
 
 /// Where the panel keeps a file named `file` that a game it starts reads: among the panel's own
@@ -1033,8 +1101,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bots_game_saves_in_a_folder_of_the_bot_games_and_not_the_players() -> std::io::Result<()>
-    {
+    fn a_bots_game_saves_in_a_folder_of_the_bot_games_and_not_the_players() -> std::io::Result<()> {
         let work = scratch("bot-saves");
         let rom = work.join("bot-games").join("game-bot1.z64");
         let change = super::bot_save(&rom, false)?;
@@ -1042,7 +1109,7 @@ mod tests {
         let made = saves.is_dir();
         std::fs::remove_dir_all(&work)?;
         assert!(made, "the folder is made for the emulator to save in");
-        let written = overrides(&[change.clone()]);
+        let written = overrides(std::slice::from_ref(&change));
         assert!(
             written.contains(&format!("savefile_directory = \"{}\"", saves.display())),
             "{written}"
@@ -1318,6 +1385,51 @@ mod tests {
             0
         );
         std::fs::remove_dir_all(work)
+    }
+
+    /// A program that waits half a minute, as an emulator would run on.
+    fn waiting() -> std::process::Command {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new(r"C:\Windows\System32\PING.EXE");
+            command.args(["-n", "30", "127.0.0.1"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("30");
+            command
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null());
+        command
+    }
+
+    #[test]
+    fn closing_ends_only_an_emulator_this_program_started() -> std::io::Result<()> {
+        use crate::ram::ProcessMemory as _;
+        // A program that only has the number, as one given it after the emulator ended would:
+        // it is left running.
+        let mut other = waiting().spawn()?;
+        super::close(other.id())?;
+        let left_running = other.try_wait()?.is_none();
+        other.kill()?;
+        other.wait()?;
+        assert!(left_running, "a program this one did not start was ended");
+
+        // One started as the emulator is, which is ended.
+        let pid = super::spawn(waiting())?;
+        let process = crate::process::Process::open(pid)?;
+        super::close(pid)?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !process.has_exited() {
+            assert!(std::time::Instant::now() < until, "it was not ended");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // Closed, it is forgotten: its number is nothing to close again.
+        super::close(pid)
     }
 
     #[test]
