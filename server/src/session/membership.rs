@@ -257,6 +257,12 @@ impl Session {
         self.people.give_up_seats_at(ip);
     }
 
+    /// Whether a seat is kept for a player lost from `ip`, who may come back to it.
+    #[must_use]
+    pub fn has_seat_at(&self, ip: IpAddr) -> bool {
+        self.people.has_seat_at(ip)
+    }
+
     /// Removes a player, as someone who may asked, returning the address they played from.
     pub fn kick(&mut self, player: PlayerId, reason: RemoveReason) -> Option<SocketAddr> {
         let index = usize::from(player.get());

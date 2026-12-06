@@ -235,17 +235,20 @@ impl Session {
         slot.as_ref().map(|player| player.joined)
     }
 
-    /// The removals asked for in the chat since the last call, for `serve` to carry out.
-    /// Not one of a player who has left since: whoever has their number now was not meant,
-    /// and who asked is told that nobody was removed.
-    pub fn take_orders(&mut self) -> Vec<Command> {
+    /// What `take_orders_asked` gives, without who asked: for tests of one session alone,
+    /// which has no other sessions for a ban to be checked against.
+    #[cfg(test)]
+    pub(crate) fn take_orders(&mut self) -> Vec<Command> {
         let asked = self.take_orders_asked().into_iter();
         asked.map(|(order, _)| order).collect()
     }
 
-    /// As `take_orders`, each with who asked for it, if it was a removal: to be told if it is
-    /// refused after all.
-    pub fn take_orders_asked(&mut self) -> Vec<(Command, Option<PlayerId>)> {
+    /// The orders asked for in the chat since the last call, each with who asked for it if it
+    /// was a removal, to be told if it is refused after all; for `Sessions::take_orders`, which
+    /// checks a ban against the other sessions before `serve` carries it out. Not a removal of
+    /// a player who has left since: whoever has their number now was not meant, and who asked
+    /// is told that nobody was removed.
+    pub(crate) fn take_orders_asked(&mut self) -> Vec<(Command, Option<PlayerId>)> {
         let mut carried_out = Vec::new();
         for (order, meant) in std::mem::take(&mut self.orders) {
             let (Command::Kick(player) | Command::Ban(player)) = order else {

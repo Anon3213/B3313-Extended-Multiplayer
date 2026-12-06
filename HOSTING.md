@@ -185,8 +185,9 @@ one for their game. Each is made when its first player joins.
   players.
 - The password, the host password, the bans and the server's key are the whole server's. A
   ban keeps an address out of every session. So a host or moderator can't `/ban` a player
-  whose address a player of another version plays from too; they are told so, and can
-  `/kick` them, and you can still ban the address.
+  whose address a player of another version plays from too, or lost their connection from a
+  moment ago and may come back from; they are told so, and can `/kick` them, and you can still
+  ban the address.
 - A game whose version the server doesn't know (a version added in a newer release) joins one
   more session, shared by all such games, which plays one of them at a time.
 
@@ -256,7 +257,8 @@ To empty the shared progress:
 
 Emptying ends the session for whoever is in it, and they can join again straight away. It has
 to: a game left in the session would hand the old progress back. It empties the list of stars
-too.
+too. If the save file cannot be emptied, as while another program holds it, nothing is
+emptied and the session plays on; the log says why, and you can try again.
 
 - Where players play their own saves (`forget` and `keep`), it takes nothing from them:
   players who were there keep what they collected, but it is no longer given to others.
