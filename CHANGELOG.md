@@ -106,6 +106,10 @@ other of new games, so each must be this version or newer.
 - **Fixed: `/end game` ended the session.** A chat command that takes nothing, such as `/end`,
   `/list` or `/endgame`, now refuses words after it, as the console does, and `/end` with words
   after it points to `/endgame`.
+- **Fixed: a changed program could get past the server's limit on jumps** by stepping through
+  many made-up places, or by skipping its packets' numbers ahead, before landing far off.
+- **Fixed: the server owner's `say` to a version nobody plays did nothing and said nothing.**
+  It now says nobody is playing that version, as the owner's other commands do.
 
 ## 0.5.2
 

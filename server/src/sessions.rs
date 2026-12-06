@@ -696,6 +696,10 @@ impl Sessions {
         };
         if let Some(session) = self.session_mut(game) {
             session.say_as_server(text);
+        } else {
+            let why = format!("Nobody is playing {}.", game::describe(game));
+            self.reports
+                .push(Report::of_server(Event::CommandFailed(why)));
         }
     }
 
@@ -1559,6 +1563,13 @@ mod tests {
         assert_eq!(said(&sessions.take_reports()), [None]);
         sessions.say_as_server(Some(2), &text);
         assert_eq!(said(&sessions.take_reports()), [Some(2)]);
+        // A game nobody plays is said so, as nothing would hear the line.
+        sessions.say_as_server(Some(3), &text);
+        let reports = sessions.take_reports();
+        assert!(
+            matches!(reports.as_slice(), [Report { game: None, event: Event::CommandFailed(why) }] if why.contains("Nobody is playing")),
+            "{reports:?}"
+        );
         // The players are sent the line: both the one said to all, one of them the other.
         let sent = sessions.tick(now);
         let lines_to = |port: u16| -> usize {
