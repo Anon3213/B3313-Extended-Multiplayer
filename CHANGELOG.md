@@ -95,6 +95,9 @@ other of new games, so each must be this version or newer.
 - **A host's or moderator's `/ban` no longer reaches other versions' sessions:** it is refused,
   and they are told, when a player of another version plays from that address. `/kick` works
   as before, and the server owner can still ban the address.
+- **Fixed: `/end game` ended the session.** A chat command that takes nothing, such as `/end`,
+  `/list` or `/endgame`, now refuses words after it, as the console does, and `/end` with words
+  after it points to `/endgame`.
 
 ## 0.5.2
 
