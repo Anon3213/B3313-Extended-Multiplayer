@@ -2,6 +2,7 @@
 //! recent ones, kept so that one missed while looking away can still be read.
 
 use super::Panel;
+use crate::crash::Noted;
 use crate::dashboard::{Kind, LogEntry};
 use crate::format;
 use crate::icons::{IconName, icon};
@@ -81,13 +82,14 @@ pub(super) struct History {
 }
 
 impl History {
-    /// Keeps a message just shown, returning its number.
-    pub(super) fn remember(&mut self, tone: ToastTone, text: &str) -> u64 {
+    /// Keeps a message just shown, returning its number. A crash report keeps it as `noted`,
+    /// and never as shown: a message may name a player or the folders a file is in.
+    pub(super) fn remember(&mut self, tone: ToastTone, text: &str, noted: &Noted) -> u64 {
         let area = match tone {
             ToastTone::Success => "message",
             ToastTone::Error => "error",
         };
-        crate::crash::note(area, text);
+        crate::crash::record(area, noted);
         self.messages.push_front(Message {
             tone,
             text: text.to_owned(),
@@ -101,8 +103,15 @@ impl History {
 }
 
 impl Panel {
+    /// Shows a message, which a crash report keeps by its length alone.
     pub(super) fn show_toast(&mut self, tone: ToastTone, text: String) {
-        self.show_message(tone, text, None);
+        let noted = Noted::message(&text);
+        self.show_message(tone, text, &noted, None);
+    }
+
+    /// Shows a message, which a crash report keeps as `noted`.
+    pub(super) fn show_noted(&mut self, tone: ToastTone, text: String, noted: &Noted) {
+        self.show_message(tone, text, noted, None);
     }
 
     /// Reports what someone else did, as a moderator in the game: in the list behind the
@@ -115,7 +124,8 @@ impl Panel {
             .as_ref()
             .is_some_and(|shown| shown.undo.is_some() && shown.leaving.is_none());
         if holds_undo {
-            self.history.remember(ToastTone::Success, &text);
+            self.history
+                .remember(ToastTone::Success, &text, &Noted::message(&text));
         } else {
             self.show_toast(ToastTone::Success, text);
         }
@@ -133,7 +143,8 @@ impl Panel {
             .as_ref()
             .is_some_and(|shown| shown.undo.is_some() && shown.leaving.is_none());
         if holds_undo && !is_own {
-            self.history.remember(ToastTone::Success, &text);
+            self.history
+                .remember(ToastTone::Success, &text, &Noted::message(&text));
         } else {
             self.show_undoable(text, undo);
         }
@@ -141,11 +152,12 @@ impl Panel {
 
     /// Reports an action with an Undo button, shown longer so there is time to use it.
     pub(super) fn show_undoable(&mut self, text: String, undo: Undo) {
-        self.show_message(ToastTone::Success, text, Some(undo));
+        let noted = Noted::message(&text);
+        self.show_message(ToastTone::Success, text, &noted, Some(undo));
     }
 
-    fn show_message(&mut self, tone: ToastTone, text: String, undo: Option<Undo>) {
-        let serial = self.history.remember(tone, &text);
+    fn show_message(&mut self, tone: ToastTone, text: String, noted: &Noted, undo: Option<Undo>) {
+        let serial = self.history.remember(tone, &text, noted);
         self.toast = Some(Toast {
             tone,
             text,

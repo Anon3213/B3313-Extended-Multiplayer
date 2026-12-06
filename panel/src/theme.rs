@@ -194,7 +194,8 @@ pub struct Theme {
     pub input: Hsla,
     pub text: Hsla,
     pub text_muted: Hsla,
-    /// Placeholders and the least important labels.
+    /// Placeholders and secondary text, such as times, counts and a stopped server's state:
+    /// lighter than `text_muted`, yet still readable (4.5:1) wherever such text is drawn.
     pub text_faint: Hsla,
     pub accent: Hsla,
     pub accent_hover: Hsla,
@@ -319,7 +320,7 @@ impl Theme {
             input: color(0x11_1317),
             text: color(0xe6_e8eb),
             text_muted: color(0x9a_a3ae),
-            text_faint: color(0x6b_7480),
+            text_faint: color(0x81_8995),
             accent: color(0x46_69f5),
             accent_hover: color(0x5f_7ff7),
             on_accent: color(0xff_ffff),
@@ -329,9 +330,9 @@ impl Theme {
             success_soft: translucent(0x3d_c483, 0x24),
             warning: color(0xf0_b43c),
             warning_soft: translucent(0xf0_b43c, 0x24),
-            danger: color(0xf0_5a5f),
-            danger_soft: translucent(0xf0_5a5f, 0x24),
-            danger_hover: translucent(0xf0_5a5f, 0x40),
+            danger: color(0xf3_7f83),
+            danger_soft: translucent(0xf3_7f83, 0x24),
+            danger_hover: translucent(0xf3_7f83, 0x30),
         }
     }
 
@@ -346,19 +347,19 @@ impl Theme {
             input: color(0xff_ffff),
             text: color(0x16_191d),
             text_muted: color(0x5c_6570),
-            text_faint: color(0x8a_929c),
+            text_faint: color(0x60_6871),
             accent: color(0x3b_5bdb),
             accent_hover: color(0x34_51c7),
             on_accent: color(0xff_ffff),
             accent_soft: translucent(0x3b_5bdb, LIGHT_ACCENT_SOFT),
             selection: translucent(0x3b_5bdb, LIGHT_SELECTION),
-            success: color(0x1f_8f57),
-            success_soft: translucent(0x1f_8f57, 0x1c),
-            warning: color(0xa8_6a00),
+            success: color(0x1a_7748),
+            success_soft: translucent(0x1a_7748, 0x1c),
+            warning: color(0x92_5c00),
             warning_soft: translucent(0xd9_9a1c, 0x26),
-            danger: color(0xd6_333a),
-            danger_soft: translucent(0xd6_333a, 0x1a),
-            danger_hover: translucent(0xd6_333a, 0x30),
+            danger: color(0xb9_252c),
+            danger_soft: translucent(0xb9_252c, 0x1a),
+            danger_hover: translucent(0xb9_252c, 0x30),
         }
     }
 
@@ -376,7 +377,7 @@ impl Theme {
             input: color(0x1c_1a18),
             text: color(0xd6_d0c4),
             text_muted: color(0xa3_9c90),
-            text_faint: color(0x7d_776d),
+            text_faint: color(0x95_8f85),
             accent: color(0x8a_a4bf),
             accent_hover: color(0x9a_b1c9),
             on_accent: color(0x1f_1d1b),
@@ -386,9 +387,9 @@ impl Theme {
             success_soft: translucent(0x7d_ba8f, 0x24),
             warning: color(0xd8_b46a),
             warning_soft: translucent(0xd8_b46a, 0x24),
-            danger: color(0xd9_8080),
-            danger_soft: translucent(0xd9_8080, 0x24),
-            danger_hover: translucent(0xd9_8080, 0x40),
+            danger: color(0xe2_9f9f),
+            danger_soft: translucent(0xe2_9f9f, 0x24),
+            danger_hover: translucent(0xe2_9f9f, 0x30),
         }
     }
 
@@ -404,20 +405,20 @@ impl Theme {
             border: color(0xd8_d1c3),
             input: color(0xfb_f8f2),
             text: color(0x3b_362f),
-            text_muted: color(0x6e_665a),
-            text_faint: color(0x93_8b7e),
+            text_muted: color(0x5d_564c),
+            text_faint: color(0x6c_655a),
             accent: color(0x4f_6f8f),
             accent_hover: color(0x45_627f),
             on_accent: color(0xfb_f8f2),
             accent_soft: translucent(0x4f_6f8f, LIGHT_ACCENT_SOFT),
             selection: translucent(0x4f_6f8f, LIGHT_SELECTION),
-            success: color(0x3f_7f55),
-            success_soft: translucent(0x3f_7f55, 0x1c),
-            warning: color(0x92_681e),
+            success: color(0x36_6c48),
+            success_soft: translucent(0x36_6c48, 0x1c),
+            warning: color(0x7f_5a1a),
             warning_soft: translucent(0xc9_9a3c, 0x26),
-            danger: color(0xb0_4a4a),
-            danger_soft: translucent(0xb0_4a4a, 0x1a),
-            danger_hover: translucent(0xb0_4a4a, 0x30),
+            danger: color(0x99_4040),
+            danger_soft: translucent(0x99_4040, 0x1a),
+            danger_hover: translucent(0x99_4040, 0x30),
         }
     }
 
@@ -527,18 +528,57 @@ mod tests {
                 // The accent marks the current page and focused fields on the background.
                 let found = contrast(theme.accent, theme.surface);
                 assert!(found >= mark, "{which}: accent {found:.1}");
-                if strict {
-                    for (what, color) in [
-                        ("success", theme.success),
-                        ("warning", theme.warning),
-                        ("danger", theme.danger),
+                // States in words and badges, on every surface they are drawn on, and on their
+                // own fills: a danger button's, under the mouse too.
+                for (what, color, soft) in [
+                    ("success", theme.success, theme.success_soft),
+                    ("warning", theme.warning, theme.warning_soft),
+                    ("danger", theme.danger, theme.danger_soft),
+                    ("danger", theme.danger, theme.danger_hover),
+                ] {
+                    for (under, background) in [
+                        ("surface", theme.surface),
+                        ("sunken", theme.surface_sunken),
+                        ("hover", theme.hover),
+                        ("its fill", over(soft, theme.surface)),
                     ] {
-                        let found = contrast(color, theme.surface);
-                        assert!(found >= 4.5, "{which}: {what} {found:.1}");
+                        let found = contrast(color, background);
+                        assert!(found >= 4.5, "{which}: {what} on {under} {found:.2}");
                     }
                 }
+                // Faint text says things worth reading, as times and a stopped server, so it is
+                // held to what body text is, and stays lighter than muted text.
+                for (under, background) in [
+                    ("background", theme.background),
+                    ("sidebar", theme.sidebar),
+                    ("surface", theme.surface),
+                    ("sunken", theme.surface_sunken),
+                ] {
+                    let found = contrast(theme.text_faint, background);
+                    assert!(found >= 4.5, "{which}: faint on {under} {found:.2}");
+                }
+                let found = contrast(theme.text_faint, theme.hover);
+                assert!(found >= 3.0, "{which}: faint on hover {found:.2}");
+                assert!(
+                    contrast(theme.text_faint, theme.surface)
+                        < contrast(theme.text_muted, theme.surface),
+                    "{which}: faint is no lighter than muted"
+                );
             }
         }
+    }
+
+    /// `color`, which may be translucent, as drawn over the opaque `background`.
+    fn over(color: Hsla, background: Hsla) -> Hsla {
+        let (top, bottom): (Rgba, Rgba) = (color.into(), background.into());
+        let mix = |a: f32, b: f32| a * top.a + b * (1.0 - top.a);
+        Rgba {
+            r: mix(top.r, bottom.r),
+            g: mix(top.g, bottom.g),
+            b: mix(top.b, bottom.b),
+            a: 1.0,
+        }
+        .into()
     }
 
     #[test]

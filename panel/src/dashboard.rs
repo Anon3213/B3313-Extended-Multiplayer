@@ -1,5 +1,6 @@
 //! What the panel knows of a running session, built from the events its server reports.
 
+use crate::crash::Noted;
 use crate::sort::{Column, Sort, SortOrder};
 use b3313_protocol::metrics::{LinkReport, REPORT_INTERVAL};
 use b3313_protocol::{PlayerId, Role};
@@ -28,8 +29,12 @@ pub use b3313_server::Kind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogEntry {
-    /// Since the panel opened.
+    /// Since the panel opened, which orders entries whatever the clock does.
     pub at: Duration,
+    /// The local time of day it was logged at, as the system's clock said then: counted from
+    /// when the panel opened, it would drift from the clock after the PC sleeps or the clocks
+    /// change for daylight saving, and from the chat's times beside it.
+    pub of_day: Duration,
     pub kind: Kind,
     pub text: String,
     /// `text` in lower case, made once, as the log's search and sort compare it on every frame.
@@ -169,9 +174,6 @@ impl PlayerRow {
 #[derive(Debug)]
 pub struct Dashboard {
     opened: Instant,
-    /// The local time of day when the panel opened; entries' times of day count from it.
-    /// A clock change while the panel is open, as for daylight saving, is not followed.
-    opened_time_of_day: Duration,
     players: BTreeMap<Seat, PlayerRow>,
     /// The sessions that have a world, by their game, each with whoever's game it came from:
     /// a session keeps its world after that player has left, and their number is then
@@ -297,18 +299,6 @@ fn compare_measures(a: Option<f64>, b: Option<f64>) -> Ordering {
     }
 }
 
-/// An event as a crash report's activity keeps it: as the log words it, but without a player's
-/// name or what was said in the chat, which a report meant for sharing leaves out.
-fn for_crash_report(event: &Event) -> String {
-    match event {
-        Event::Named(player, _) => format!("Player {} took a name", player.get()),
-        Event::Chat { text, .. } => crate::crash::chat_note(text.as_str()),
-        // Why a command failed often names the player it was about.
-        Event::CommandFailed(why) => format!("A command failed ({} characters)", why.len()),
-        other => other.to_string(),
-    }
-}
-
 /// The players an event is about.
 fn players_in(event: &Event) -> Vec<PlayerId> {
     match event {
@@ -365,7 +355,6 @@ impl Dashboard {
     pub fn new(now: Instant) -> Self {
         Self {
             opened: now,
-            opened_time_of_day: Duration::ZERO,
             players: BTreeMap::new(),
             worlds: BTreeMap::new(),
             ticks: None,
@@ -376,17 +365,21 @@ impl Dashboard {
         }
     }
 
-    /// Counts entries' times of day from `opened`, the local time of day at `new`'s `now`.
+    /// Changes nothing: each entry now keeps the time of day it was logged at. Kept only while
+    /// the panel still calls it.
     #[must_use]
-    pub fn with_time_of_day(mut self, opened: Duration) -> Self {
-        self.opened_time_of_day = opened;
+    pub const fn with_time_of_day(self, _opened: Duration) -> Self {
         self
     }
 
     /// When an entry happened, as time since midnight.
     #[must_use]
-    pub fn time_of_day(&self, entry: &LogEntry) -> Duration {
-        crate::system::wrap_to_day(self.opened_time_of_day + entry.at)
+    #[expect(
+        clippy::unused_self,
+        reason = "the Log asks the dashboard, as it did when times counted from its opening"
+    )]
+    pub const fn time_of_day(&self, entry: &LogEntry) -> Duration {
+        entry.of_day
     }
 
     /// Takes in an event of the one session a test is about.
@@ -499,15 +492,16 @@ impl Dashboard {
         let kind = Kind::of(event);
         // What led to a crash, but not the routine reports, which would push it out.
         if kind != Kind::Report {
-            crate::crash::note(kind.key(), &for_crash_report(event));
+            crate::crash::record(kind.key(), &Noted::event(event));
         }
         let players = players_in(event).iter().map(seat).collect();
         self.record(kind, report.to_string(), players, now);
     }
 
-    /// Adds the panel's own entry to the log.
+    /// Adds the panel's own entry to the log. A crash report keeps only how long it was, as
+    /// what the panel says may name a file's folders or a player.
     pub fn note(&mut self, kind: Kind, text: String, now: Instant) {
-        crate::crash::note(kind.key(), &text);
+        crate::crash::record(kind.key(), &Noted::message(&text));
         self.record(kind, text, Vec::new(), now);
     }
 
@@ -520,6 +514,7 @@ impl Dashboard {
         self.log_changed();
         self.log.push_back(LogEntry {
             at,
+            of_day: crate::system::local_time_of_day(),
             kind,
             folded: text.to_lowercase(),
             text,
@@ -746,11 +741,11 @@ impl Dashboard {
 mod tests {
     use super::{
         Dashboard, HISTORY_POINTS, Kind, LOG_CAPACITY, LogColumn, PlayerColumn, PlayerRow, Seat,
-        charts_hint, for_crash_report,
+        charts_hint,
     };
     use crate::sort::Sort;
     use b3313_protocol::metrics::{LinkReport, Losses, Timings, Traffic};
-    use b3313_protocol::{HitKind, Message, Name, PlayerId, Role};
+    use b3313_protocol::{HitKind, PlayerId, Role};
     use b3313_server::movement::Verdict;
     use b3313_server::{Event, Report, TickReport};
     use std::net::{Ipv4Addr, SocketAddr};
@@ -843,31 +838,6 @@ mod tests {
             "{}",
             charts_hint()
         );
-    }
-
-    #[test]
-    fn a_crash_report_keeps_events_without_names_or_what_was_said() {
-        let (Some(name), Some(text)) = (Name::new("Weegee"), Message::new("meet at the castle"))
-        else {
-            unreachable!("the test's name and message are clean");
-        };
-        let named = for_crash_report(&Event::Named(id(3), name));
-        assert!(named.contains("Player 3"), "{named}");
-        assert!(!named.contains("Weegee"), "{named}");
-        let said = for_crash_report(&Event::Chat {
-            from: Some(id(3)),
-            name: "Weegee".to_owned(),
-            text,
-        });
-        // How long it was stays: a crash in drawing a line can turn on that.
-        assert!(said.contains("18 characters"), "{said}");
-        assert!(
-            !said.contains("Weegee") && !said.contains("castle"),
-            "{said}"
-        );
-        // Everything else is kept as the log words it.
-        let left = Event::Left(id(3));
-        assert_eq!(for_crash_report(&left), left.to_string());
     }
 
     fn ids(dashboard: &Dashboard) -> Vec<u8> {
@@ -1091,23 +1061,31 @@ mod tests {
         assert_eq!(dashboard.log_generation(), before);
     }
 
+    /// Time since the panel opened is not the clock's: it stops while the PC sleeps, and the
+    /// clock moves for daylight saving. An entry shows the clock's time when it was logged.
     #[test]
-    fn times_of_day_count_from_when_the_panel_opened() {
+    fn times_of_day_are_the_clock_s_when_logged() {
         let opened = Instant::now();
         let evening = Duration::from_mins(23 * 60 + 59);
         let mut dashboard = Dashboard::new(opened).with_time_of_day(evening);
-        dashboard.note(
-            Kind::Session,
-            "past midnight".to_owned(),
-            opened + Duration::from_secs(120),
-        );
-        let entry = dashboard.log().back().cloned();
-        let time = entry.map(|entry| dashboard.time_of_day(&entry));
-        assert_eq!(
-            time,
-            Some(Duration::from_secs(60)),
-            "it wraps to the next day"
-        );
+        let before = crate::system::local_time_of_day();
+        // Ten hours on by the panel's own count, as after a long sleep.
+        let later = opened + Duration::from_hours(10);
+        dashboard.note(Kind::Session, "after waking".to_owned(), later);
+        let after = crate::system::local_time_of_day();
+        let time = dashboard
+            .log()
+            .back()
+            .map(|entry| dashboard.time_of_day(entry));
+        // Between the clock's readings, unless midnight came between them.
+        let within = time.is_some_and(|time| {
+            if before <= after {
+                (before..=after).contains(&time)
+            } else {
+                time >= before || time <= after
+            }
+        });
+        assert!(within, "{time:?} is not between {before:?} and {after:?}");
     }
 
     fn link_losing(missing: u64) -> LinkReport {

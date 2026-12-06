@@ -1,7 +1,7 @@
 //! A one-line text field. GPUI has none of its own; this follows its `input` example, with the
 //! editing itself in `EditBuffer`.
 
-use crate::edit_buffer::EditBuffer;
+use crate::edit_buffer::{EditBuffer, Run};
 use crate::theme::{Theme, scaled};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
@@ -21,6 +21,14 @@ actions!(
         Right,
         SelectLeft,
         SelectRight,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        BackspaceWord,
+        DeleteWord,
+        Undo,
+        Redo,
         SelectAll,
         Home,
         End,
@@ -46,6 +54,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, Some(CONTEXT)),
         KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
+        KeyBinding::new("ctrl-left", WordLeft, Some(CONTEXT)),
+        KeyBinding::new("ctrl-right", WordRight, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, Some(CONTEXT)),
+        KeyBinding::new("ctrl-backspace", BackspaceWord, Some(CONTEXT)),
+        KeyBinding::new("ctrl-delete", DeleteWord, Some(CONTEXT)),
+        KeyBinding::new("secondary-z", Undo, Some(CONTEXT)),
+        KeyBinding::new("secondary-y", Redo, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("home", Home, Some(CONTEXT)),
         KeyBinding::new("end", End, Some(CONTEXT)),
         KeyBinding::new("shift-home", SelectHome, Some(CONTEXT)),
@@ -120,6 +137,7 @@ impl TextInput {
     #[must_use]
     pub fn masked(mut self) -> Self {
         self.masked = true;
+        self.buffer.set_one_word(true);
         self
     }
 
@@ -137,6 +155,7 @@ impl TextInput {
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         if self.masked != masked {
             self.masked = masked;
+            self.buffer.set_one_word(masked);
             cx.notify();
         }
     }
@@ -161,7 +180,17 @@ impl TextInput {
         }
     }
 
-    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut EditBuffer)) {
+    /// Makes `change` a step to undo, or part of the one before as `run` says.
+    fn edit(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: Option<Run>,
+        change: impl FnOnce(&mut EditBuffer),
+    ) {
+        self.change(cx, |buffer| buffer.record(run, change));
+    }
+
+    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut EditBuffer)) {
         if self.disabled {
             return;
         }
@@ -179,11 +208,47 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        self.edit(cx, EditBuffer::backspace);
+        self.edit(cx, Some(Run::Deleting), EditBuffer::backspace);
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
-        self.edit(cx, EditBuffer::delete);
+        self.edit(cx, Some(Run::Deleting), EditBuffer::delete);
+    }
+
+    fn backspace_word(&mut self, _: &BackspaceWord, _: &mut Window, cx: &mut Context<Self>) {
+        self.edit(cx, None, EditBuffer::backspace_word);
+    }
+
+    fn delete_word(&mut self, _: &DeleteWord, _: &mut Window, cx: &mut Context<Self>) {
+        self.edit(cx, None, EditBuffer::delete_word);
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.change(cx, |buffer| {
+            buffer.undo();
+        });
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.change(cx, |buffer| {
+            buffer.redo();
+        });
+    }
+
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(cx, EditBuffer::word_left);
+    }
+
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(cx, EditBuffer::word_right);
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(cx, EditBuffer::select_word_left);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(cx, EditBuffer::select_word_right);
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -224,7 +289,7 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.edit(cx, |buffer| buffer.replace(None, &text));
+            self.edit(cx, None, |buffer| buffer.replace(None, &text));
         }
     }
 
@@ -239,7 +304,7 @@ impl TextInput {
         let selected = self.buffer.selected_text();
         if !self.masked && !selected.is_empty() && !self.disabled {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
-            self.edit(cx, |buffer| buffer.replace(None, ""));
+            self.edit(cx, None, |buffer| buffer.replace(None, ""));
         }
     }
 
@@ -250,9 +315,14 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
-        self.is_selecting = true;
         let offset = self.offset_for_position(event.position);
-        if event.modifiers.shift {
+        // A drag after a double or triple click would undo what the click selected.
+        self.is_selecting = event.click_count < 2;
+        if event.click_count >= 3 {
+            self.navigate(cx, EditBuffer::select_all);
+        } else if event.click_count == 2 {
+            self.navigate(cx, |buffer| buffer.select_word_at(offset));
+        } else if event.modifiers.shift {
             self.navigate(cx, |buffer| buffer.select_to(offset));
         } else {
             self.navigate(cx, |buffer| buffer.move_to(offset));
@@ -367,7 +437,9 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
-        self.edit(cx, |buffer| buffer.replace(range, new_text));
+        self.edit(cx, Some(Run::Typing), |buffer| {
+            buffer.replace(range, new_text);
+        });
     }
 
     fn replace_and_mark_text_in_range(
@@ -385,7 +457,7 @@ impl EntityInputHandler for TextInput {
             measure.set_text(new_text);
             measure.range_from_utf16(&selected)
         });
-        self.edit(cx, |buffer| {
+        self.edit(cx, Some(Run::Typing), |buffer| {
             buffer.replace_and_mark(range, new_text, selected);
         });
     }
@@ -453,6 +525,14 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::backspace_word))
+            .on_action(cx.listener(Self::delete_word))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))

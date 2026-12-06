@@ -140,6 +140,24 @@ other of new games, so each must be this version or newer.
   half made, as between two areas, now finds nothing there, and no longer interrupts the
   player's session. A bot's `heal` and a warp no longer undo a change the game made to the
   rest of the memory they write at the same moment.
+- **The panel's text fields edit by words and can undo.** Ctrl with the arrows, Backspace or
+  Delete moves or deletes a word at a time, a double click selects a word and a triple click
+  everything, and Ctrl+Z undoes (Ctrl+Y or Ctrl+Shift+Z does again) up to a hundred edits.
+- **Colors easier to read:** the faint text of every color scheme, and the green, yellow and
+  red of the light schemes and of a few dark ones, are darker or lighter against their
+  backgrounds.
+- **A report the panel saves keeps back more.** Players' names no longer reach it from what
+  the panel showed or noted, nor server names from the servers you saved; and the recompiled
+  game's folder is given, as every file setting is, by its file name alone. Old minidumps
+  left without their report are cleared with the old reports.
+- **Times in the panel's log are when each line was logged**, by the clock as it was then,
+  not counted on from when the panel opened, so a change of the clock or a long sleep no
+  longer shifts them.
+- **A newer panel's preferences survive an older one.** Settings the panel does not know are
+  written back as they were when it saves, so going back a version and forward again loses
+  nothing.
+- On Linux, the panel no longer waits on GNOME's settings each time the desktop's appearance
+  or its own preferences change.
 
 ## 0.5.2
 

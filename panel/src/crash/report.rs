@@ -1,6 +1,7 @@
 //! A crash report's text, apart from gathering what goes in it, so that its form can be tested.
 
 use crate::system::{LocalTime, Memory};
+use b3313_server::Event;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -17,15 +18,22 @@ const LEFT_OUT_KEYS: [&str; 6] = [
 ];
 /// Settings that hold a path, of which a report gives only the file name: folders can name
 /// the user, as on another drive than their user folder.
-const PATH_KEYS: [&str; 7] = [
+const PATH_KEYS: [&str; 8] = [
     "ban_file",
     "key_file",
     "log_file",
     "rom",
     "sm64_rom",
     "b3313_patch",
+    "recomp",
     "recent_file",
 ];
+/// What a report keeps back, said at its end. Paths are cut to file names in the settings
+/// alone: elsewhere, as in what a failure says, only the user's folder is hidden.
+const SHARING: &str = "IP addresses, server names and your user folder are hidden in this \
+                       report, settings that name a file give only its name, and passwords, \
+                       players' names, what was said in the chat and the words of the panel's \
+                       messages are left out, so it can be shared.";
 /// Why a minidump, unlike a report, must not be shared with just anyone.
 pub const DUMP_WARNING: &str = "A minidump is not redacted: it holds the panel's memory as it \
                                 was, which may include IP addresses, server names and \
@@ -138,12 +146,7 @@ impl Report<'_> {
             None => text.push_str("(unavailable: the panel was adding to it as it crashed)\n"),
         }
         self.settings(&mut text);
-        let _ = writeln!(
-            text,
-            "\nIP addresses, server names and your user folder are hidden in this report, paths \
-             give only file names, and passwords, players' names and what was said in the chat \
-             are left out, so it can be shared."
-        );
+        let _ = writeln!(text, "\n{SHARING}");
         if self.dump.is_some_and(|dump| dump.is_ok()) {
             let _ = writeln!(text, "{DUMP_WARNING}");
         }
@@ -394,6 +397,92 @@ pub fn chat_note(text: &str) -> String {
     format!("A line of chat, {} characters", text.chars().count())
 }
 
+/// Something the panel did, as a report's activity keeps it. It is made only of the panel's
+/// own fixed words, or of what a report may keep of other text: never of text a
+/// server, a player or the system gave, which can hold players' names, what they said, or the
+/// folders a file is in, and a report is meant to be shared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Noted(String);
+
+impl Noted {
+    /// The panel's own words.
+    #[must_use]
+    pub fn fixed(text: &'static str) -> Self {
+        Self(text.to_owned())
+    }
+
+    /// These, followed by more of the panel's own words.
+    #[must_use]
+    pub fn then(mut self, text: &'static str) -> Self {
+        self.0.push_str(text);
+        self
+    }
+
+    /// A message the panel showed, or other text that may say anything, by its length alone.
+    #[must_use]
+    pub fn message(text: &str) -> Self {
+        Self(format!("A message, {} characters", text.chars().count()))
+    }
+
+    /// An event a server reported, as the log words it, but without anything a player said or
+    /// is called, nor why a file could not be used, which names where it is. Every event is
+    /// named here, so that a new one is looked at before a report keeps it.
+    #[must_use]
+    pub fn event(event: &Event) -> Self {
+        let kept = |what: &str, text: &str| format!("{what} ({} characters)", text.chars().count());
+        Self(match event {
+            Event::Named(player, _) => format!("Player {} took a name", player.get()),
+            Event::Chat { text, .. } => chat_note(text.as_str()),
+            // Why a command failed often names the player it was about.
+            Event::CommandFailed(why) => kept("A command failed", why),
+            // A game's lines and the timer's name players, as the chat does.
+            Event::Game(line) => kept("The game being played said something", line),
+            Event::Timer(line) => kept("The timer said something", line),
+            Event::Players(listed) => format!("The players were listed: {}", listed.len()),
+            // It names the host.
+            Event::Status(status) => format!(
+                "The session's status was given: {} of {} players",
+                status.players, status.max_players
+            ),
+            Event::ProgressNotKept(why) => kept("The session's progress could not be kept", why),
+            Event::StarsNotKept(why) => kept("The stars found could not be kept", why),
+            Event::Joined(..)
+            | Event::Left(_)
+            | Event::TimedOut(_)
+            | Event::WorldSet(_)
+            | Event::Link(..)
+            | Event::Ticks(_)
+            | Event::Hit { .. }
+            | Event::HitRejected { .. }
+            | Event::Kicked(_)
+            | Event::Banned(..)
+            | Event::AddressBanned(_)
+            | Event::Unbanned(_)
+            | Event::Bans(_)
+            | Event::Movement(..)
+            | Event::Flagged(..)
+            | Event::ProgressAdded(..)
+            | Event::ProgressRefused(..)
+            | Event::CoinsRefused(_)
+            | Event::RoleChanged(..)
+            | Event::HostPasswordWrong(_)
+            | Event::HostRefused(..)
+            | Event::WrongGame { .. }
+            | Event::Ended
+            | Event::ProgressKept(_)
+            | Event::ProgressReset
+            | Event::SaveNotPlayed { .. }
+            | Event::RulesChanged { .. }
+            | Event::StarRefused(_) => event.to_string(),
+        })
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Settings `text`, as a settings file writes them, made fit to share: each secret's and name's
 /// value left out, each path cut to its file name, and each server joined hidden.
 #[must_use]
@@ -533,14 +622,19 @@ fn bytes(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DUMP_WARNING, NO_TRACE, Report, STOPPED_BY, State, What, activity_line, another,
+        DUMP_WARNING, NO_TRACE, Noted, Report, STOPPED_BY, State, What, activity_line, another,
         describe_exception, describe_signal, file_stem, for_sharing, session_stem, stem_time,
         trim_backtrace, unread,
     };
+    use crate::crash;
+    use crate::dashboard::{Dashboard, Kind};
     use crate::preferences::{Passwords, Preferences};
     use crate::system::{LocalTime, Memory};
+    use b3313_protocol::{Message, Name, PlayerId, Role, Rules};
+    use b3313_server::{Event, Listed, Status};
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const WHEN: LocalTime = LocalTime {
         year: 2026,
@@ -805,15 +899,7 @@ mod tests {
             },
             ..b3313_server::Config::default()
         };
-        let mut preferences = Preferences {
-            rom: Some(PathBuf::from(r"D:\Private\multiplayer.z64")),
-            sm64_rom: Some(PathBuf::from(r"D:\Private\Super Mario 64 (USA).z64")),
-            b3313_patch: Some(PathBuf::from(r"D:\Private\b3313 a2ae.bps")),
-            recent_files: vec![PathBuf::from(r"D:\Private\server.conf")],
-            player_name: "Weegee".to_owned(),
-            invite_name: Some("weegee-home.example.org".to_owned()),
-            ..Preferences::default()
-        };
+        let mut preferences = private_preferences();
         let passwords = Passwords {
             session: "hunter2",
             host: "paper crown",
@@ -840,12 +926,193 @@ mod tests {
             "{shared}"
         );
         assert!(shared.contains("b3313_patch = b3313 a2ae.bps"), "{shared}");
+        assert!(shared.contains("recomp = B3313 Recompiled.exe"), "{shared}");
         let shared = for_sharing(&settings.format());
         assert!(shared.contains("log_file = server.log"), "{shared}");
         assert!(
             shared.contains("invite_address = ••••••••:41313"),
             "{shared}"
         );
+    }
+
+    /// Preferences with every field given, so that one added fails here until it is: whatever
+    /// holds a path, a name or a secret is given a private one, and the rest their usual values.
+    fn private_preferences() -> Preferences {
+        let usual = Preferences::default();
+        Preferences {
+            rom: Some(PathBuf::from(r"D:\Private\multiplayer.z64")),
+            sm64_rom: Some(PathBuf::from(r"D:\Private\Super Mario 64 (USA).z64")),
+            b3313_patch: Some(PathBuf::from(r"D:\Private\b3313 a2ae.bps")),
+            recomp: Some(PathBuf::from(r"D:\Private\recomp\B3313 Recompiled.exe")),
+            recent_files: vec![PathBuf::from(r"D:\Private\server.conf")],
+            player_name: "Weegee".to_owned(),
+            invite_name: Some("weegee-home.example.org".to_owned()),
+            listen_address: Some("0.0.0.0:41313".to_owned()),
+            seen_crash: Some("crash-2026-11-09-140322".to_owned()),
+            servers: Vec::new(),
+            zoom: usual.zoom,
+            theme: usual.theme,
+            mode: usual.mode,
+            clock_24h: usual.clock_24h,
+            window: usual.window,
+            tooltip_seconds: usual.tooltip_seconds,
+            sidebar_width: usual.sidebar_width,
+            sidebar_collapsed: usual.sidebar_collapsed,
+            overview: usual.overview,
+            pages: usual.pages,
+            alerts: usual.alerts,
+            alert_sound: usual.alert_sound,
+            alert_kinds: usual.alert_kinds,
+            message_seconds: usual.message_seconds,
+            confirm_stop: usual.confirm_stop,
+            remember_views: usual.remember_views,
+            player_sort: usual.player_sort,
+            log_sort: usual.log_sort,
+            ban_order: usual.ban_order,
+            log_kinds: usual.log_kinds,
+            player_widths: usual.player_widths,
+            log_widths: usual.log_widths,
+            rate_unit: usual.rate_unit,
+            compact: usual.compact,
+            start_page: usual.start_page,
+            player_outfit: usual.player_outfit,
+            chat_key: usual.chat_key,
+            chat_seconds: usual.chat_seconds,
+            chat_lines: usual.chat_lines,
+            chat_on_hover: usual.chat_on_hover,
+            chat_size: usual.chat_size,
+            minimap: usual.minimap,
+            map_key: usual.map_key,
+            health: usual.health,
+            timer: usual.timer,
+            bot_port: usual.bot_port,
+            reopen_settings: usual.reopen_settings,
+            start_server: usual.start_server,
+            streamer_mode: usual.streamer_mode,
+            open_port: usual.open_port,
+            // A newer panel's settings, which nobody here knows the meaning of.
+            unknown: usual.unknown,
+        }
+    }
+
+    /// Events, as the server words them, that name a player, say what was said, or name the
+    /// folders of a file the server could not use.
+    fn naming_events() -> Vec<Event> {
+        let player = |number| PlayerId::new(number).unwrap_or_else(|| unreachable!());
+        let (Some(name), Some(said)) = (Name::new("Rosalina"), Message::new("meet at the castle"))
+        else {
+            unreachable!("the test's name and message are clean");
+        };
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 50000));
+        let listed = Listed {
+            player: player(3),
+            address,
+            name: "Rosalina".to_owned(),
+            role: Role::Host,
+            connected: Duration::from_secs(90),
+            link: None,
+        };
+        let status = Status {
+            players: 1,
+            max_players: 16,
+            running_for: Duration::from_secs(60),
+            host: Some((player(3), "Rosalina".to_owned())),
+            game: None,
+            has_world: false,
+            ticks: None,
+            traffic: (0.0, 0.0),
+            has_password: true,
+            banned: 0,
+            rules: Rules::ALLOWED,
+        };
+        vec![
+            Event::Named(player(3), name),
+            Event::Chat {
+                from: Some(player(3)),
+                name: "Rosalina".to_owned(),
+                text: said,
+            },
+            Event::CommandFailed("Nobody is called Rosalina".to_owned()),
+            Event::Game("Rosalina found Toad.".to_owned()),
+            Event::Timer("Rosalina started the timer.".to_owned()),
+            Event::Players(vec![listed]),
+            Event::Status(Box::new(status)),
+            Event::ProgressNotKept(r"cannot write D:\Rosalina\progress-a2ae.save".to_owned()),
+            Event::StarsNotKept(r"cannot read D:\Rosalina\stars-a2ae.txt".to_owned()),
+        ]
+    }
+
+    #[test]
+    fn a_report_keeps_events_without_names_what_was_said_or_folders() {
+        for event in naming_events() {
+            let noted = Noted::event(&event);
+            assert!(!noted.as_str().contains("Rosalina"), "{event:?}: {noted:?}");
+            assert!(!noted.as_str().contains("castle"), "{event:?}: {noted:?}");
+        }
+        // How long a line of chat was stays: a crash in drawing one can turn on that.
+        let said = Message::new("meet at the castle").unwrap_or_else(|| unreachable!());
+        let chat = Noted::event(&Event::Chat {
+            from: None,
+            name: "[Server]".to_owned(),
+            text: said,
+        });
+        assert!(chat.as_str().contains("18 characters"), "{chat:?}");
+        // What names nobody is kept as the log words it.
+        let left = Event::Left(PlayerId::new(3).unwrap_or_else(|| unreachable!()));
+        assert_eq!(Noted::event(&left).as_str(), left.to_string());
+        // The panel's own words are kept as they are; other text by its length.
+        let fixed = Noted::fixed("Crashing on purpose: ").then("panic");
+        assert_eq!(fixed.as_str(), "Crashing on purpose: panic");
+        assert_eq!(
+            Noted::message("Kicked Rosalina").as_str(),
+            "A message, 15 characters"
+        );
+    }
+
+    /// What the log was told and the panel showed reaches a report through the one way it
+    /// has, the activity, and a report as written names nobody, as it says.
+    #[test]
+    fn what_the_panel_was_told_and_showed_reaches_a_report_without_names() {
+        let now = Instant::now();
+        let mut dashboard = Dashboard::new(now);
+        let events = naming_events();
+        for event in &events {
+            dashboard.apply(event, now);
+        }
+        // `list`'s answer, which the panel shows as a message, and messages of its own.
+        if let Some(listed) = events
+            .iter()
+            .find(|event| matches!(event, Event::Players(_)))
+        {
+            crash::record("message", &Noted::event(listed));
+        }
+        dashboard.note(
+            Kind::Problem,
+            r"could not read D:\Rosalina\server.conf".to_owned(),
+            now,
+        );
+        crash::note("play", "Rosalina punched you");
+        let preferences = "theme = red\nserver = rosalina-home.duckdns.org:41313\n";
+        let gathered = crash::gather(&What::Asked, None, None, Some(preferences));
+        let text = crash::hidden(&gathered, Some(preferences));
+        assert!(text.contains("The players were listed: 1"), "{text}");
+        assert!(text.contains("Player 3 took a name"), "{text}");
+        for private in ["osalina", "castle"] {
+            assert!(!text.contains(private), "{private:?} kept in:\n{text}");
+        }
+    }
+
+    /// A crash on another thread while the panel's thread holds its state leaves the servers
+    /// the preferences keep to hide them by.
+    #[test]
+    fn servers_are_hidden_while_the_panel_s_state_is_held() {
+        let preferences = "server = rosalina-home.duckdns.org:41313\n";
+        let _held = crash::lock(&crash::STATE);
+        let text = crash::hidden(
+            "could not reach rosalina-home.duckdns.org:41313",
+            Some(preferences),
+        );
+        assert!(!text.contains("rosalina-home"), "{text}");
     }
 
     #[test]

@@ -88,7 +88,10 @@ extern "system" fn on_unhandled_exception(pointers: *const EXCEPTION_POINTERS) -
     // leaves without room.
     // SAFETY: Windows passes the filter valid exception pointers, kept until it returns.
     let exception = unsafe { read_exception(pointers) };
-    if exception.as_ref().map(|exception| exception.0) != Some(STATUS_STACK_OVERFLOW) {
+    if may_trace(
+        exception.as_ref().map(|exception| exception.0),
+        super::capturing(),
+    ) {
         let trace = (super::thread_name(), Backtrace::force_capture().to_string());
         if let Some(mut slot) = super::try_lock(&TRACE) {
             *slot = Some(trace);
@@ -98,6 +101,15 @@ extern "system" fn on_unhandled_exception(pointers: *const EXCEPTION_POINTERS) -
     writer.unpark();
     wait_for(REPORTED, || thread::sleep(Duration::from_millis(10)));
     EXCEPTION_CONTINUE_SEARCH
+}
+
+/// Whether the failing thread may take its own stack trace, given its exception's `code`: not
+/// after a stack overflow, which leaves no room for one, nor while it was `capturing` one
+/// already, as when the fault came in the symbol reader as a panic was reported. The standard
+/// library's lock on traces is then the thread's own, and taking it again would wait forever,
+/// so that the process would never end.
+fn may_trace(code: Option<u32>, capturing: bool) -> bool {
+    code != Some(STATUS_STACK_OVERFLOW) && !capturing
 }
 
 /// Waits, as `pause` does, until reporting reaches `step`; false if it took too long.
@@ -223,4 +235,22 @@ pub fn raise_access_violation() {
     // SAFETY: RaiseException only raises the exception described; reading address 0x10 is only
     // what it says happened. No handler takes it, so it reaches the filter and ends the process.
     unsafe { RaiseException(STATUS_ACCESS_VIOLATION, 0, Some(&[0, 0x10])) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STATUS_ACCESS_VIOLATION, STATUS_STACK_OVERFLOW, may_trace};
+
+    #[test]
+    fn a_thread_already_taking_a_trace_takes_none_after_a_crash() {
+        assert!(may_trace(Some(STATUS_ACCESS_VIOLATION), false));
+        assert!(may_trace(None, false));
+        assert!(!may_trace(Some(STATUS_ACCESS_VIOLATION), true));
+        assert!(!may_trace(Some(STATUS_STACK_OVERFLOW), false));
+        // A panic's report marks the thread while it takes its trace, and only then.
+        assert!(!crate::crash::capturing());
+        let during = crate::crash::while_capturing(crate::crash::capturing);
+        assert!(during);
+        assert!(!crate::crash::capturing());
+    }
 }

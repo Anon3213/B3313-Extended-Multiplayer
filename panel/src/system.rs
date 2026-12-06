@@ -47,12 +47,6 @@ pub fn local_time_of_day() -> Duration {
     }
 }
 
-/// Wraps a time of day past midnight back into one day.
-#[must_use]
-pub fn wrap_to_day(time: Duration) -> Duration {
-    Duration::from_secs(time.as_secs() % DAY) + Duration::from_nanos(u64::from(time.subsec_nanos()))
-}
-
 #[cfg(windows)]
 fn windows_time_of_day() -> Duration {
     use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -157,11 +151,15 @@ pub fn animations_on() -> bool {
     }
 }
 
-/// Asks the system now what `animations_on` would later, where asking takes a while, so the
-/// first animation does not wait on it.
+/// Asks the system now what `animations_on`, `high_contrast_on` and `prefers_24_hour` would
+/// later, where asking takes a while, so the panel's thread does not wait on it as it opens.
 pub fn look_ahead() {
     #[cfg(target_os = "linux")]
-    std::thread::spawn(linux::animations_on);
+    std::thread::spawn(|| {
+        linux::high_contrast_on();
+        linux::prefers_24_hour();
+        linux::animations_on();
+    });
 }
 
 #[cfg(windows)]
@@ -418,7 +416,9 @@ mod linux {
     use super::{LocalTime, Memory};
     use std::mem::MaybeUninit;
     use std::process::{Command, Stdio};
-    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    use std::time::{Duration, Instant};
 
     /// A GNOME setting, as `gsettings` prints it (a string in single quotes), if GNOME's
     /// settings are there and have it.
@@ -462,8 +462,39 @@ mod linux {
         None
     }
 
-    /// Whether GNOME's high contrast is on, or the GTK theme is a contrast theme.
+    /// How long after asking `gsettings` for high contrast it is asked again, however often
+    /// the panel asks.
+    const ASK_AGAIN_AFTER: Duration = Duration::from_secs(2);
+
+    /// Whether GNOME's high contrast is on, or the GTK theme is a contrast theme. Asking
+    /// starts a program, which the panel's thread must not wait on each time the desktop's
+    /// appearance changes: the first answer is waited for, as the panel's colors start from
+    /// it, and `look_ahead` asks for it as the panel opens; later, each asking gives the last
+    /// answer and asks again on a thread of its own, for the next.
     pub fn high_contrast_on() -> bool {
+        static LATEST: OnceLock<AtomicBool> = OnceLock::new();
+        static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+        let Some(latest) = LATEST.get() else {
+            let first = LATEST.get_or_init(|| AtomicBool::new(read_high_contrast()));
+            return first.load(Ordering::Relaxed);
+        };
+        let due = {
+            let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+            let due = asked.is_none_or(|at| at.elapsed() >= ASK_AGAIN_AFTER);
+            if due {
+                *asked = Some(Instant::now());
+            }
+            due
+        };
+        if due {
+            let _ = std::thread::Builder::new()
+                .name("high contrast".to_owned())
+                .spawn(move || latest.store(read_high_contrast(), Ordering::Relaxed));
+        }
+        latest.load(Ordering::Relaxed)
+    }
+
+    fn read_high_contrast() -> bool {
         let theme = std::env::var("GTK_THEME").unwrap_or_default();
         theme.to_ascii_lowercase().contains("highcontrast")
             || gnome_setting("org.gnome.desktop.a11y.interface", "high-contrast").as_deref()
@@ -485,8 +516,15 @@ mod linux {
 
     /// Whether the user writes times with a 24-hour clock: GNOME's clock setting, or else the
     /// time format of the region the user set (`LC_TIME`), where `%I`, `%l` and `%r` are the
-    /// 12-hour clock's.
+    /// 12-hour clock's. Read once, as asking starts a program and the panel asks on its own
+    /// thread, as when its preferences change; `look_ahead` reads it as the panel opens, and a
+    /// change applies when the panel next starts.
     pub fn prefers_24_hour() -> Option<bool> {
+        static PREFERS: OnceLock<Option<bool>> = OnceLock::new();
+        *PREFERS.get_or_init(read_prefers_24_hour)
+    }
+
+    fn read_prefers_24_hour() -> Option<bool> {
         match gnome_setting("org.gnome.desktop.interface", "clock-format").as_deref() {
             Some("'24h'") => return Some(true),
             Some("'12h'") => return Some(false),
@@ -591,7 +629,7 @@ mod linux {
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalTime, describe_windows, local_time_of_day, utc_from_unix, wrap_to_day};
+    use super::{LocalTime, describe_windows, local_time_of_day, utc_from_unix};
     use std::time::Duration;
 
     #[test]
@@ -626,10 +664,6 @@ mod tests {
     #[test]
     fn the_time_of_day_is_within_a_day() {
         assert!(local_time_of_day() < Duration::from_hours(24));
-        assert_eq!(
-            wrap_to_day(Duration::from_secs(25 * 3600 + 5)),
-            Duration::from_secs(3600 + 5)
-        );
     }
 
     #[cfg(target_os = "linux")]
