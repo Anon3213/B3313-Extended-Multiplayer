@@ -312,7 +312,20 @@ fn is_marked<M: ProcessMemory>(memory: &M, base: usize) -> bool {
 /// What one look for a moved game read of the timer of each copy the game marked, for the next
 /// look to tell by whether it runs.
 #[derive(Debug, Default)]
-pub struct TimersSeen(Vec<(usize, u32)>);
+pub struct TimersSeen {
+    copies: Vec<(usize, u32)>,
+    /// Whether the last look saw a marked copy the look before it did not, which may be the
+    /// game loaded again, found once the next look sees it run.
+    new_copy: bool,
+}
+
+impl TimersSeen {
+    /// Whether the last look saw a marked copy elsewhere that the look before it did not.
+    #[must_use]
+    pub const fn saw_a_new_copy(&self) -> bool {
+        self.new_copy
+    }
+}
 
 /// Looks for the game's RAM somewhere other than at `left`, where it no longer runs: the
 /// emulator may load the game again while it runs, and keep it elsewhere in its memory. The
@@ -321,7 +334,8 @@ pub struct TimersSeen(Vec<(usize, u32)>);
 /// A copy runs if its timer moved on since the look before, as `seen` holds it: a look never
 /// waits for a timer to move, as it holds the session up, and an emulator that keeps a marked
 /// copy that never runs, as a save state, would have each look wait. So a copy is found at
-/// the second look that sees it.
+/// the second look that sees it, which `TimersSeen::saw_a_new_copy` tells a caller to make
+/// soon.
 ///
 /// Only the memory the emulator has in use is searched, never all of it (`Search`): a game
 /// just started again is in use, and a whole search would leave the emulator holding memory
@@ -346,12 +360,16 @@ pub fn find_moved<M: ProcessMemory>(
             timer.ok().map(|timer| (base, timer))
         })
         .collect();
-    let running = timers.iter().find(|&&(base, timer)| {
-        let before = seen.0.iter().find(|&&(was, _)| was == base);
-        before.is_some_and(|&(_, before)| before != timer)
-    });
+    let before = |base| seen.copies.iter().find(|&&(was, _)| was == base);
+    let running = timers
+        .iter()
+        .find(|&&(base, timer)| before(base).is_some_and(|&(_, before)| before != timer));
     let found = running.map(|&(base, _)| base);
-    seen.0 = timers;
+    let new_copy = timers.iter().any(|&(base, _)| before(base).is_none());
+    *seen = TimersSeen {
+        copies: timers,
+        new_copy,
+    };
     Ok(found)
 }
 
@@ -838,10 +856,14 @@ mod tests {
 
         let mut seen = TimersSeen::default();
         let started = std::time::Instant::now();
+        let mut new_each_look = Vec::new();
         for _ in 0..3 {
             assert_eq!(super::find_moved(&process, &rom, first, &mut seen)?, None);
+            new_each_look.push(seen.saw_a_new_copy());
         }
         assert!(started.elapsed() < super::LIVE_CHECK_DELAY);
+        // Told as new at the first look alone, which a caller follows soon with another.
+        assert_eq!(new_each_look, [true, false, false]);
         Ok(())
     }
 

@@ -7,10 +7,10 @@ use crate::mailbox::Mailbox;
 use crate::mailbox::testing::{game, make_ready, raw};
 use crate::people::People;
 use crate::ram::N64Ram;
-use crate::session::finding::Lookout;
+use crate::session::finding::{LOOK_ELSEWHERE_AFTER, Lookout};
 use crate::session::rejoin::{Link, rejoin};
 use crate::session::testing::{CHAT_ROWS, options};
-use crate::session::{End, Event, Options, Session};
+use crate::session::{End, Event, Options, STOPPED_AFTER, Session};
 use crate::shown::apply_snapshot;
 use crate::text;
 use b3313_protocol::secure::ServerKey;
@@ -569,6 +569,46 @@ fn coins_collected_while_the_server_is_away_are_all_kept() -> io::Result<()> {
         super::play_alone(&mailbox, &mut link, me, 120, Instant::now())?;
 
         assert_eq!(link.connection.coins_waiting(), 20);
+        Ok(())
+    })
+}
+
+/// A game reset while the server is away is taken for one started again once it is ready,
+/// as the session's step takes it: not for one that may have moved, to be looked for
+/// elsewhere in the emulator's memory while it runs where it is.
+#[test]
+fn a_game_reset_while_the_server_is_away_is_not_looked_for_elsewhere() -> io::Result<()> {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let server = socket.local_addr()?;
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
+        let _stopping = StopOnDrop(&stop);
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let options = options(server);
+        let mut people = People::new(&options);
+        let mut connection = Connection::join(server, "", 0)?;
+        let me = connection.player();
+        let mut session = Session::new(Instant::now());
+        let mut link = Link {
+            connection: &mut connection,
+            session: &mut session,
+            people: &mut people,
+        };
+
+        let start = Instant::now();
+        N64Ram::new(&process, 0).write(layout::MAILBOX_ADDR, &[0; 4])?;
+        super::play_alone(&mailbox, &mut link, me, 120, start)?;
+        make_ready(&process)?;
+        super::play_alone(&mailbox, &mut link, me, 120, start)?;
+
+        // Longer than a game unmarked is waited on before it is looked for elsewhere, and not
+        // as long as its frames may stand still, which they do here.
+        let later = start + LOOK_ELSEWHERE_AFTER * 2;
+        assert!(later < start + STOPPED_AFTER);
+        assert!(!link.session.may_have_moved(later));
         Ok(())
     })
 }

@@ -230,11 +230,14 @@ pub(super) fn play_alone<M: ProcessMemory>(
 ) -> io::Result<()> {
     let ready = mailbox.is_ready();
     if !ready.as_ref().is_ok_and(|&ready| ready) {
-        // Started again, or gone from where it was: once it is back, the session's next step
-        // takes it for a game started again.
+        // Started again, or gone from where it was: taken for a game started again once it
+        // is back.
         link.session.unready_since.get_or_insert(now);
         return ready.map(|_| ());
     }
+    // As the session's step takes it: until then the game would be taken for one that may
+    // have moved, and looked for elsewhere in the emulator's memory.
+    link.session.take_ready_again(mailbox, link.people)?;
     link.session.refuse_other_game(mailbox)?;
     // Noted as the session's step notes them, so that a game that runs on is not looked for
     // elsewhere (`Session::may_have_moved`).

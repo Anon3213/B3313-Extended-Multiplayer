@@ -226,7 +226,9 @@ other of new games, so each must be this version or newer.
 - **A host password the server could never take is refused before joining**, in words that say
   what it may hold: up to 64 letters, digits, punctuation and spaces.
 - A game paused, or behind the emulator's menu, for a long time is looked for elsewhere in the
-  emulator's memory less and less often, at most once a minute.
+  emulator's memory less and less often, at most once a minute; once the game is seen loaded
+  again elsewhere, it is found a second later. A game reset while the server is away is no
+  longer looked for elsewhere while it runs where it was.
 - **The panel joins its own server in one click.** While it runs a server, the Play page has
   **This PC's server**, which fills in that server's address on this PC, its key, its
   password and its host password.
