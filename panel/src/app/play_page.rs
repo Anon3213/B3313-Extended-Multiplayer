@@ -26,11 +26,13 @@ use b3313_protocol::invite::read_invite;
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::{PublicKey, join_code};
 use b3313_protocol::{HitKind, MAX_MESSAGE_LENGTH, Message, Outfit, PlayerId, Role, RosterEntry};
+use b3313_server::hide_and_seek::seekers_outfit;
 use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, PathPromptOptions, SharedString, Subscription,
     Window, div, prelude::*,
 };
 use std::collections::VecDeque;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(windows)]
 use std::sync::{
     Arc,
@@ -162,7 +164,86 @@ pub(super) enum PlayState {
     },
 }
 
+/// How a session stands, as the color that marks it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Standing {
+    /// In none, by choice or never having joined.
+    Out,
+    /// On the way in, or back in.
+    Busy,
+    Playing,
+    /// Ended without the player's asking.
+    Failed,
+}
+
+/// What a state is called wherever it is shown: its headline, in the few words the sidebar has
+/// room for, and what it means, as words to go in a sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StateWords {
+    pub(super) headline: &'static str,
+    pub(super) meaning: &'static str,
+    pub(super) standing: Standing,
+}
+
+impl PlayState {
+    /// Its words, for a session that plays the recompiled game if `recomp`, else the emulator.
+    /// Every place that shows the state takes them from here, adding what it knows: the
+    /// player's name, the server, the time.
+    pub(super) const fn words(&self, recomp: bool) -> StateWords {
+        let (headline, meaning, standing) = match self {
+            Self::Idle => ("Not joined", "not in a session", Standing::Out),
+            Self::WaitingForGame if recomp => (
+                "Waiting for the game",
+                "the recompiled game is starting; you join once it has",
+                Standing::Busy,
+            ),
+            Self::WaitingForGame => (
+                "Waiting for the game",
+                "RetroArch is open; you join once the game has started",
+                Standing::Busy,
+            ),
+            Self::Joining => ("Joining", "joining a session", Standing::Busy),
+            Self::Reconnecting { .. } => (
+                "Joining again",
+                "the server went silent; joining it again",
+                Standing::Busy,
+            ),
+            Self::Playing { .. } => ("Playing", "playing", Standing::Playing),
+            Self::Ended { left: true, .. } => ("Not joined", "you left the session", Standing::Out),
+            Self::Ended { .. } => ("Not joined", "the session ended", Standing::Failed),
+        };
+        StateWords {
+            headline,
+            meaning,
+            standing,
+        }
+    }
+}
+
+/// The color that marks a session standing so.
+const fn standing_color(theme: &Theme, standing: Standing) -> gpui::Hsla {
+    match standing {
+        Standing::Out => theme.text_faint,
+        Standing::Busy => theme.warning,
+        Standing::Playing => theme.success,
+        Standing::Failed => theme.danger,
+    }
+}
+
+/// `meaning` as a sentence of its own: begun with a capital, ended with a full stop.
+fn sentence(meaning: &str) -> String {
+    let mut letters = meaning.chars();
+    letters.next().map_or_else(String::new, |first| {
+        format!("{}{}.", first.to_uppercase(), letters.as_str())
+    })
+}
+
 /// The Play page's own state.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags (a section open, a switch, a build under way, a look under \
+              way, the session's game), not states of one thing"
+)]
 pub(super) struct Play {
     /// Where the server is. Its key is not shown here: it is long, tells the eye nothing,
     /// and would push the address out of the field.
@@ -189,6 +270,8 @@ pub(super) struct Play {
     /// The emulator's processes, as last looked, and when.
     emulators: Vec<u32>,
     looked: Option<Instant>,
+    /// Whether a look for them is under way, off the panel's thread.
+    looking: bool,
     /// The one chosen, when there are several.
     chosen: Option<u32>,
     /// Parallel Launcher's emulator, if it is installed, so Join can start the game itself.
@@ -205,6 +288,9 @@ pub(super) struct Play {
     /// Games beside the player's for bots to play in the same session (the Bots page).
     pub(super) bots: BotGames,
     pub(super) state: PlayState,
+    /// Whether the session under way, or the last, plays the recompiled game: as Join chose
+    /// it, whatever is chosen on the Game card since.
+    pub(super) recomp: bool,
     /// The second of the session's clock that was last drawn: see `Panel::poll_play`.
     shown_second: u64,
     /// The server joined, as typed.
@@ -341,6 +427,7 @@ impl Play {
             remember_password: last.is_some_and(SavedServer::keeps_a_password),
             emulators: Vec::new(),
             looked: None,
+            looking: false,
             chosen: None,
             launcher: None,
             changes: None,
@@ -350,6 +437,7 @@ impl Play {
             bridge: None,
             bots: BotGames::default(),
             state: PlayState::Idle,
+            recomp: false,
             shown_second: 0,
             server: String::new(),
             link: None,
@@ -363,6 +451,11 @@ impl Play {
         }
     }
 
+    /// The words of the session's state, for the game it plays.
+    pub(super) const fn words(&self) -> StateWords {
+        self.state.words(self.recomp)
+    }
+
     /// The name and role the server listed `player` under, if it has.
     fn listed(&self, player: PlayerId) -> Option<&RosterEntry> {
         self.roster.iter().find(|entry| entry.player == player)
@@ -372,13 +465,8 @@ impl Play {
         crate::crash::note("chat", &crate::crash::chat_note(&text));
         let speaker = from.and_then(|from| self.listed(from));
         let role = speaker.map(|listed| listed.role);
-        self.chat.push(ChatEntry {
-            at: system::local_time_of_day(),
-            from,
-            role,
-            name,
-            text,
-        });
+        let at = system::local_time_of_day();
+        self.chat.push(ChatEntry::new(at, from, role, name, text));
     }
 
     /// The emulator to join with: the chosen one, or the only one running.
@@ -481,7 +569,7 @@ impl Play {
 impl Panel {
     /// Takes in what the session reported, and looks for the emulator now and then while not
     /// joined. Whether anything changed, to draw again.
-    pub(super) fn poll_play(&mut self) -> bool {
+    pub(super) fn poll_play(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let notices = self.play.bridge.as_ref().map_or_default(Bridge::drain);
         for notice in notices {
@@ -495,15 +583,8 @@ impl Panel {
             .is_none_or(|looked| looked.elapsed() >= LOOK_INTERVAL);
         // Only for the pages that show it: the look lists every process on the PC.
         let shows_emulator = matches!(self.page, Page::Play | Page::Overview);
-        if self.play.bridge.is_none() && due && shows_emulator {
-            self.play.looked = Some(Instant::now());
-            let found = find_processes(EMULATOR).unwrap_or_default();
-            let launcher = Install::find();
-            if found != self.play.emulators || launcher != self.play.launcher {
-                self.play.emulators = found;
-                self.play.launcher = launcher;
-                changed = true;
-            }
+        if self.play.bridge.is_none() && due && shows_emulator && !self.play.looking {
+            self.look_for_emulator(cx);
         }
         // The time played counts up, and the time left to join again in counts down, on the
         // page and in the sidebar: drawn again as the second turns, and not at every look.
@@ -516,6 +597,32 @@ impl Panel {
         };
         changed |= std::mem::replace(&mut self.play.shown_second, second) != second;
         changed
+    }
+
+    /// Looks for the emulator's processes and Parallel Launcher off the panel's thread, as
+    /// listing every process on the PC and reading the launcher's files take a while, and
+    /// shows what was found once the look is done. One look at a time.
+    fn look_for_emulator(&mut self, cx: &mut Context<Self>) {
+        self.play.looked = Some(Instant::now());
+        self.play.looking = true;
+        let look = cx.background_executor().spawn(async {
+            (
+                find_processes(EMULATOR).unwrap_or_default(),
+                Install::find(),
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let (found, launcher) = look.await;
+            let _ = this.update(cx, |this, cx| {
+                this.play.looking = false;
+                if found != this.play.emulators || launcher != this.play.launcher {
+                    this.play.emulators = found;
+                    this.play.launcher = launcher;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Takes in the key of the server joined, for the bot games and for the next join.
@@ -590,15 +697,22 @@ impl Panel {
             Notice::Event(Event::Link(report)) => self.play.link = Some(report),
             Notice::Event(Event::Roster(roster)) => {
                 self.play.roster = roster;
-                // What the server says this player wears is what the picker shows and what
-                // is brought to the next session, however it was chosen: here, or by /color.
-                let worn = match self.play.state {
-                    PlayState::Playing { player, .. } => self.play.listed(player),
+                // An outfit the player chose by /color in the game is brought to the next
+                // session, as one chosen here is.
+                let chosen = match self.play.state {
+                    PlayState::Playing { player, .. } => {
+                        self.play.listed(player).and_then(|entry| {
+                            outfit_chosen_in_game(
+                                self.preferences.player_outfit,
+                                entry.outfit,
+                                player,
+                            )
+                        })
+                    }
                     _ => None,
-                }
-                .map(|entry| entry.outfit);
-                if worn.is_some() && worn != self.preferences.player_outfit {
-                    self.preferences.player_outfit = worn;
+                };
+                if let Some(chosen) = chosen {
+                    self.preferences.player_outfit = Some(chosen);
                     self.save_preferences();
                 }
             }
@@ -647,7 +761,7 @@ impl Panel {
     /// the emulator's settings, as they are the player's; the Game panel lists them.
     fn note_game_started(&mut self) {
         let text = match self.emulator_changes() {
-            _ if self.preferences.recomp.is_some() => "Started the recompiled game".to_owned(),
+            _ if self.play.recomp => "Started the recompiled game".to_owned(),
             Some(Ok(changes)) => format!(
                 "Started the game with {} changes to the emulator's settings, for this run only",
                 changes.len()
@@ -749,11 +863,7 @@ impl Panel {
         let name = self.play.name.read(cx).text().trim().to_owned();
         self.preferences.player_name.clone_from(&name);
         self.save_preferences();
-        let hosting = self.running.as_ref().map(|running| Hosting {
-            address: running.server.address(),
-            key: running.server.key(),
-            host_password: running.server.host_password().to_owned(),
-        });
+        let starts_recomp = recomp.is_some();
         let request = Request {
             rom,
             sources,
@@ -774,14 +884,18 @@ impl Panel {
             password,
             host_password,
             name,
-            hosting,
+            hosting: self.hosting(),
             bot_of: None,
         };
-        self.play.bots.joining(&request);
+        // Kept for bot games only once the session is under way: one that did not start has
+        // none for them to join.
+        let joined_with = request.clone();
         match Bridge::start(request) {
             Ok(bridge) => {
+                self.play.bots.joining(joined_with);
                 self.play.bridge = Some(bridge);
                 self.play.server = server;
+                self.play.recomp = starts_recomp;
                 self.play.state = PlayState::Joining;
                 self.play.chat.clear();
                 // The fields stay editable: they apply to the next Join, and this session
@@ -791,6 +905,15 @@ impl Panel {
             Err(message) => self.report_problem(message),
         }
         cx.notify();
+    }
+
+    /// The server this panel runs, as a session joining it needs to know it, while it runs.
+    pub(super) fn hosting(&self) -> Option<Hosting> {
+        self.running.as_ref().map(|running| Hosting {
+            address: running.server.address(),
+            key: running.server.key(),
+            host_password: running.server.host_password().to_owned(),
+        })
     }
 
     /// Sends what is typed in the chat's field, if the session is joined, and empties the field.
@@ -1057,6 +1180,8 @@ impl Panel {
         };
         let progress = Arc::new(AtomicU64::new(0));
         self.play.downloading = Some(Arc::clone(&progress));
+        // A program the player chooses meanwhile is theirs, and stays.
+        let chosen_before = self.preferences.recomp.clone();
         let fetched = Arc::clone(&progress);
         let installed = cx
             .background_executor()
@@ -1082,10 +1207,19 @@ impl Panel {
             let _ = this.update(cx, |this, cx| {
                 this.play.downloading = None;
                 match installed {
-                    Ok(program) => {
+                    Ok(program) if this.preferences.recomp == chosen_before => {
                         this.preferences.recomp = Some(program);
                         this.save_preferences();
                         let ready = format!("B3313 Recompiled {} is ready", RELEASE.version);
+                        this.show_toast(ToastTone::Success, ready);
+                    }
+                    Ok(program) => {
+                        let ready = format!(
+                            "B3313 Recompiled {} is downloaded, as {}; the program you \
+                             chose meanwhile stays chosen",
+                            RELEASE.version,
+                            display_name(&program)
+                        );
                         this.show_toast(ToastTone::Success, ready);
                     }
                     Err(message) => this.report_problem(message),
@@ -1133,11 +1267,15 @@ impl Panel {
             self.arrange_button(ArrangedPage::Play, cx),
             self.play_button(false, cx),
         ];
-        let subtitle = match &self.play.state {
-            PlayState::Playing { since, .. } => format!("Playing for {}", clock(since.elapsed())),
-            PlayState::WaitingForGame | PlayState::Joining => "Joining".to_owned(),
-            PlayState::Reconnecting { .. } => "Joining again".to_owned(),
-            _ => "Join a session with this PC's game".to_owned(),
+        let words = self.play.words();
+        let subtitle = match (&self.play.state, words.standing) {
+            (PlayState::Playing { since, .. }, _) => {
+                format!("Playing for {}", clock(since.elapsed()))
+            }
+            (_, Standing::Busy) => words.headline.to_owned(),
+            (_, Standing::Out | Standing::Playing | Standing::Failed) => {
+                "Join a session with this PC's game".to_owned()
+            }
         };
         let panels = vec![
             ("status", Some(self.render_play_status(&theme, cx))),
@@ -1211,32 +1349,26 @@ impl Panel {
             } => Some(self.shown_text(detail)),
             _ => None,
         };
-        let (color, title, detail) = match &self.play.state {
-            PlayState::Idle => match self.join_blocker(cx) {
-                Some(blocker) => (
-                    theme.text_faint,
-                    "Not joined".to_owned(),
-                    blocker.to_owned(),
-                ),
+        let words = self.play.words();
+        let headline = words.headline.to_owned();
+        let blocker = self.join_blocker(cx);
+        let (title, detail) = match &self.play.state {
+            PlayState::Idle => match blocker {
+                Some(blocker) => (headline, blocker.to_owned()),
                 None => (
-                    theme.accent,
                     "Ready to join".to_owned(),
                     "Select Join, or press Enter in a field.".to_owned(),
                 ),
             },
-            PlayState::WaitingForGame => (
-                theme.warning,
-                "Waiting for the game".to_owned(),
-                "RetroArch is open; you join once the game has started.".to_owned(),
-            ),
+            PlayState::WaitingForGame | PlayState::Ended { left: true, .. } => {
+                (headline, sentence(words.meaning))
+            }
             PlayState::Joining => (
-                theme.warning,
-                "Joining".to_owned(),
+                headline,
                 format!("Reaching {}…", self.shown_text(self.play.place())),
             ),
             PlayState::Reconnecting { until } => (
-                theme.warning,
-                "Joining again".to_owned(),
+                headline,
                 format!(
                     "{} went silent. Your game plays on alone; trying for {} more.",
                     self.shown_text(self.play.place()),
@@ -1244,7 +1376,6 @@ impl Panel {
                 ),
             ),
             PlayState::Playing { player, since } => (
-                theme.success,
                 format!("Playing as {}", self.shown_text(&self.play.called(*player))),
                 format!(
                     "On {} for {}",
@@ -1252,19 +1383,12 @@ impl Panel {
                     clock(since.elapsed())
                 ),
             ),
-            PlayState::Ended { reason, left, .. } => (
-                if *left {
-                    theme.text_faint
-                } else {
-                    theme.danger
-                },
-                "Not joined".to_owned(),
-                if *left {
-                    "You left the session.".to_owned()
-                } else {
-                    self.shown_text(reason)
-                },
-            ),
+            PlayState::Ended { reason, .. } => (headline, self.shown_text(reason)),
+        };
+        let color = if self.play.state == PlayState::Idle && blocker.is_none() {
+            theme.accent
+        } else {
+            standing_color(theme, words.standing)
         };
         let line = div()
             .id("play-state-detail")
@@ -1486,7 +1610,7 @@ impl Panel {
             .play
             .chat
             .lines()
-            .map(|entry| self.chat_line(theme, entry, entry.role))
+            .map(|entry| self.chat_line(theme, entry))
             .collect();
         let send = Button::new(SharedString::from(format!("{id}-send")), "Send")
             .icon(IconName::MessageSquare)
@@ -1636,7 +1760,67 @@ impl Panel {
                 }),
             ))
             .child(self.render_advanced(theme, cx))
+            .children(self.render_own_server(theme, cx))
             .children(self.render_saved_servers(theme, cx))
+    }
+
+    /// While the panel runs a server, a chip that fills in all that joining it takes, for
+    /// whoever hosts and plays from this PC.
+    fn render_own_server(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let running = self.running.as_ref()?;
+        let address = own_server_address(running.server.address()).to_string();
+        let code = join_code(&address, &running.server.key());
+        let filled = Filled {
+            place: address,
+            session: running.config.password.clone(),
+            host: running.server.host_password().to_owned(),
+            remember: false,
+            emptied: false,
+        };
+        let accent = theme.accent;
+        let chip = div()
+            .id("own-server")
+            .tip(
+                "Fills in the server this panel runs: its address on this PC, its key and its \
+                 password, and its host password, so you join it as its host",
+                cx,
+            )
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(scaled(30.))
+            .px_3()
+            .rounded_full()
+            .border_1()
+            .border_color(theme.border)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .focus_ring(move |style| style.border_color(accent))
+            .on_click(cx.listener(move |this, _, _, cx| this.use_own_server(&code, &filled, cx)))
+            .child(icon(IconName::Server, 13., theme.text_muted))
+            .child(div().text_size(scaled(13.)).child("This PC's server"));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(label(theme, "Your server"))
+                .child(div().flex().child(chip))
+                .into_any_element(),
+        )
+    }
+
+    /// Fills the fields with the panel's own server, as `code` and the passwords `filled` holds.
+    fn use_own_server(&mut self, code: &str, filled: &Filled, cx: &mut Context<Self>) {
+        self.fill_server(code, cx);
+        self.fill_passwords(&filled.session, &filled.host, cx);
+        self.play.passwords_for = Some(Filled {
+            remember: self.play.remember_password,
+            ..filled.clone()
+        });
+        self.play.advanced_open |= !filled.host.is_empty();
+        cx.notify();
     }
 
     /// The host password, folded away under "Advanced", as most players have none. It is
@@ -2197,6 +2381,17 @@ fn emulator_blocker(
     }
 }
 
+/// Where this PC's player reaches the server the panel runs, which `listening` on: on this PC,
+/// at the address it listens on, or at this PC's own for one that listens on every address.
+fn own_server_address(listening: SocketAddr) -> SocketAddr {
+    let ip = match listening.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, listening.port())
+}
+
 /// Why the chat cannot carry `typed`, trimmed, as it is, if it cannot: it takes plain letters,
 /// digits and signs only, which the game's font draws, and lines of `MAX_MESSAGE_LENGTH`
 /// characters at most. Sent anyway, the line would arrive cut, or not at all.
@@ -2211,6 +2406,22 @@ fn chat_refusal(typed: &str) -> Option<String> {
         )),
         _ => Some("The chat takes plain letters only: no accents or emoji".to_owned()),
     }
+}
+
+/// The outfit `player` chose for themself by /color in the game, if the server's list saying
+/// they wear `worn` can only mean that, `kept` being the one the preferences hold.
+///
+/// The list says what a player wears, which is not always what they chose: until they choose,
+/// the server gives them one by their number, and while a game is played it dresses one side
+/// in `seekers_outfit` and gives a player whose own outfit that is another to wear over it.
+/// The panel is not told which game is played, if any, so an outfit a game could have put on
+/// them is never taken for their choice: `seekers_outfit` itself, and any while their own is
+/// it. They can still choose either here.
+fn outfit_chosen_in_game(kept: Option<Outfit>, worn: Outfit, player: PlayerId) -> Option<Outfit> {
+    let marked = seekers_outfit();
+    let own = kept.unwrap_or(Outfit::of_player(player));
+    let given = kept.is_none() && worn == Outfit::of_player(player);
+    (kept != Some(worn) && !given && worn != marked && own != marked).then_some(worn)
 }
 
 /// A hit of `kind` between this player and `who`, `by_them` or by this player: "You punched
@@ -2239,23 +2450,24 @@ impl Panel {
     /// stands: for the sidebar, where it shows on every page. None while there is none and
     /// has been none.
     pub(super) fn session_summary(&self, theme: &Theme) -> Option<(String, gpui::Hsla)> {
-        match &self.play.state {
+        let words = self.play.words();
+        let text = match &self.play.state {
             // None to speak of: never joined, or left by choice.
-            PlayState::Idle | PlayState::Ended { left: true, .. } => None,
-            PlayState::WaitingForGame => Some(("Waiting for the game".to_owned(), theme.warning)),
-            PlayState::Joining => Some(("Joining".to_owned(), theme.warning)),
-            PlayState::Reconnecting { until } => Some((
-                format!("Joining again · {}", time_left(*until)),
-                theme.warning,
-            )),
+            _ if words.standing == Standing::Out => return None,
+            PlayState::Reconnecting { until } => {
+                format!("{} · {}", words.headline, time_left(*until))
+            }
             PlayState::Playing { player, .. } => {
-                let who = self.shown_text(&self.play.called(*player));
-                Some((playing_headline(&who), theme.success))
+                playing_headline(&self.shown_text(&self.play.called(*player)))
             }
             // Only what happened: the sidebar has room for a few words, and the Play page
             // says why and what to do about it.
-            PlayState::Ended { headline, .. } => Some(((*headline).to_owned(), theme.danger)),
-        }
+            PlayState::Ended { headline, .. } => (*headline).to_owned(),
+            PlayState::Idle | PlayState::WaitingForGame | PlayState::Joining => {
+                words.headline.to_owned()
+            }
+        };
+        Some((text, standing_color(theme, words.standing)))
     }
 }
 
@@ -2282,22 +2494,22 @@ pub(super) fn role_icon(theme: &Theme, role: Role) -> Option<gpui::Svg> {
 
 impl Page {
     /// Whether the session is under way, for the sidebar's mark on Play.
-    pub(super) fn play_mark(state: &PlayState, theme: &Theme) -> Option<gpui::Hsla> {
-        match state {
-            PlayState::Playing { .. } => Some(theme.success),
-            PlayState::WaitingForGame | PlayState::Joining | PlayState::Reconnecting { .. } => {
-                Some(theme.warning)
-            }
-            PlayState::Idle | PlayState::Ended { .. } => None,
+    pub(super) fn play_mark(words: StateWords, theme: &Theme) -> Option<gpui::Hsla> {
+        match words.standing {
+            Standing::Busy | Standing::Playing => Some(standing_color(theme, words.standing)),
+            Standing::Out | Standing::Failed => None,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FieldsChange, Filled, chat_refusal, emulator_blocker, playing_headline};
+    use super::{
+        FieldsChange, Filled, PlayState, Standing, chat_refusal, emulator_blocker,
+        outfit_chosen_in_game, own_server_address, playing_headline, sentence,
+    };
     use b3313_bridge::session::HEADLINE_MOST;
-    use b3313_protocol::MAX_MESSAGE_LENGTH;
+    use b3313_protocol::{MAX_MESSAGE_LENGTH, Outfit, PlayerId};
 
     #[test]
     fn the_chat_refuses_what_it_would_cut_or_drop_and_says_why() {
@@ -2352,6 +2564,116 @@ mod tests {
         assert_eq!(filled.on_address("a:1", false), FieldsChange::Refill);
         // Back, with passwords the player typed: theirs stand.
         assert_eq!(filled.on_address("a:1", true), FieldsChange::LetGo);
+    }
+
+    #[test]
+    fn only_an_outfit_the_player_chose_in_the_game_is_kept_for_the_next_session() {
+        let (Some(orange), Some(green), Some(pink), Some(player)) = (
+            Outfit::named("orange"),
+            Outfit::named("green"),
+            Outfit::named("pink"),
+            PlayerId::new(3),
+        ) else {
+            unreachable!("the test's outfits and player number");
+        };
+        let by_number = Outfit::of_player(player);
+        // /color green, over an outfit chosen before or over none.
+        assert_eq!(
+            outfit_chosen_in_game(Some(pink), green, player),
+            Some(green)
+        );
+        assert_eq!(outfit_chosen_in_game(None, green, player), Some(green));
+        // What is kept already, and what the server gives by the number to one who never chose.
+        assert_eq!(outfit_chosen_in_game(Some(green), green, player), None);
+        assert_eq!(outfit_chosen_in_game(None, by_number, player), None);
+        // Dressed by a game: in orange as a seeker, a hunter or it, and in another color over
+        // an orange of their own, chosen or given by their number.
+        assert_eq!(outfit_chosen_in_game(Some(green), orange, player), None);
+        assert_eq!(outfit_chosen_in_game(None, orange, player), None);
+        assert_eq!(outfit_chosen_in_game(Some(orange), green, player), None);
+        let orange_by_number = Outfit::all()
+            .filter_map(|outfit| PlayerId::new(outfit.code()))
+            .find(|player| Outfit::of_player(*player) == orange);
+        let Some(orange_by_number) = orange_by_number else {
+            unreachable!("a number gives orange");
+        };
+        assert_eq!(outfit_chosen_in_game(None, green, orange_by_number), None);
+    }
+
+    #[test]
+    fn this_pcs_server_is_joined_on_this_pc_where_it_listens() {
+        let reached = |listening: &str| {
+            listening
+                .parse()
+                .map(|listening| own_server_address(listening).to_string())
+        };
+        // Listening everywhere: reached on this PC itself, with its port.
+        assert_eq!(reached("0.0.0.0:41313"), Ok("127.0.0.1:41313".to_owned()));
+        assert_eq!(reached("[::]:41313"), Ok("[::1]:41313".to_owned()));
+        // On one address alone: there, where nothing else would answer.
+        assert_eq!(reached("127.0.0.1:5000"), Ok("127.0.0.1:5000".to_owned()));
+        assert_eq!(
+            reached("192.168.1.20:41313"),
+            Ok("192.168.1.20:41313".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_state_reads_the_same_everywhere_and_names_what_the_session_plays() {
+        let until = std::time::Instant::now();
+        let Some(player) = PlayerId::new(1) else {
+            unreachable!("the test's player number");
+        };
+        let states = [
+            PlayState::Idle,
+            PlayState::WaitingForGame,
+            PlayState::Joining,
+            PlayState::Reconnecting { until },
+            PlayState::Playing {
+                player,
+                since: until,
+            },
+            PlayState::Ended {
+                headline: "Wrong password",
+                reason: String::new(),
+                left: false,
+                detail: None,
+            },
+            PlayState::Ended {
+                headline: "",
+                reason: String::new(),
+                left: true,
+                detail: None,
+            },
+        ];
+        for state in &states {
+            let recomp = state.words(true);
+            assert!(!recomp.headline.is_empty() && !recomp.meaning.is_empty());
+            // The recompiled game runs in no RetroArch.
+            assert!(!recomp.meaning.contains("RetroArch"), "{state:?}");
+            assert_eq!(recomp.standing, state.words(false).standing, "{state:?}");
+        }
+        assert!(
+            PlayState::WaitingForGame
+                .words(false)
+                .meaning
+                .contains("RetroArch")
+        );
+        // Marked as the sidebar marks it: on the way in, in, out by choice, or put out.
+        let standings: Vec<Standing> = states.iter().map(|s| s.words(false).standing).collect();
+        assert_eq!(
+            standings,
+            [
+                Standing::Out,
+                Standing::Busy,
+                Standing::Busy,
+                Standing::Busy,
+                Standing::Playing,
+                Standing::Failed,
+                Standing::Out,
+            ]
+        );
+        assert_eq!(sentence("you left the session"), "You left the session.");
     }
 
     #[test]

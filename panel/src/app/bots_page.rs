@@ -19,6 +19,7 @@ use b3313_protocol::secure::{PublicKey, join_code};
 use b3313_protocol::{Rule, Rules};
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// The bot games: how many to start, those running, and the player's request for the session
@@ -85,8 +86,8 @@ impl BotGames {
     }
 
     /// Keeps the player's request as they join, for bot games to join the same session.
-    pub(super) fn joining(&mut self, request: &Request) {
-        self.joined_with = Some(request.clone());
+    pub(super) fn joining(&mut self, request: Request) {
+        self.joined_with = Some(request);
     }
 
     /// Has bot games join the player's server by its key, once the player's join learned it,
@@ -120,14 +121,25 @@ impl BotGames {
     /// each waits for its session to leave and its emulator to close, which the window is not
     /// to wait for.
     fn stop_games(&mut self) {
-        self.release_focus();
-        let games = std::mem::take(&mut self.games);
+        let games = self.take_games();
         if !games.is_empty() {
             // Should no thread start, they are closed here, the window waiting.
             let _ = std::thread::Builder::new()
                 .name("b3313-bot-games".to_owned())
                 .spawn(move || drop(games));
         }
+    }
+
+    /// Takes every bot game away, for whoever takes them to close by dropping them: each
+    /// waits for its session to leave and its emulator to close.
+    fn take_games(&mut self) -> Vec<BotGame> {
+        self.release_focus();
+        std::mem::take(&mut self.games)
+    }
+
+    /// How many bot games are running, in the session or on the way.
+    pub(super) fn running(&self) -> usize {
+        self.counts().1
     }
 
     /// Takes in what each bot game's session reported; whether anything changed.
@@ -180,8 +192,9 @@ impl BotGames {
 }
 
 /// The `b3313-bridge` beside this program, which a model plays through (`b3313-bridge mcp`),
-/// if it is there.
-fn bridge_program() -> Option<PathBuf> {
+/// if it is there: looked for once, as the page is drawn far more often than the program is
+/// put there.
+static BRIDGE_PROGRAM: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     let name = if cfg!(windows) {
         "b3313-bridge.exe"
     } else {
@@ -189,7 +202,7 @@ fn bridge_program() -> Option<PathBuf> {
     };
     let bridge = std::env::current_exe().ok()?.parent()?.join(name);
     bridge.is_file().then_some(bridge)
-}
+});
 
 /// What follows the program's name for a model to play the game at `port`: the port is named
 /// only when it is not the one the bridge takes unasked.
@@ -247,6 +260,27 @@ fn model_notes(theme: &Theme) -> [gpui::Div; 2] {
 }
 
 impl Panel {
+    /// Closes the bot games off the panel's thread, the window standing meanwhile, and then
+    /// the window: as the panel closes, when the program ends with the window and would cut
+    /// short a thread left closing them.
+    pub(super) fn close_window_after_bot_games(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let games = self.play.bots.take_games();
+        if games.is_empty() {
+            window.remove_window();
+            return;
+        }
+        let closed = cx.background_executor().spawn(async move { drop(games) });
+        cx.spawn_in(window, async move |this, cx| {
+            closed.await;
+            let _ = this.update_in(cx, |_, window, _| window.remove_window());
+        })
+        .detach();
+    }
+
     pub(super) fn render_bots_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
         let subtitle = match self.play.bots.counts() {
@@ -299,7 +333,7 @@ impl Panel {
     /// and copied, and the entry for Claude Desktop's list of servers, copied.
     fn render_model_setup(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let port = self.play.bots.own_port(self.preferences.bot_port);
-        let Some(bridge) = bridge_program() else {
+        let Some(bridge) = BRIDGE_PROGRAM.as_deref() else {
             return card(theme)
                 .p_5()
                 .gap_3()
@@ -312,8 +346,8 @@ impl Panel {
                 .into_any_element();
         };
         let everyone = self.play.bots.hear_everyone;
-        let command = claude_code_command(&bridge, (port, everyone));
-        let entry = claude_desktop_entry(&bridge, (port, everyone));
+        let command = claude_code_command(bridge, (port, everyone));
+        let entry = claude_desktop_entry(bridge, (port, everyone));
         let copy = |id: &'static str, text: &'static str, copied: String, said: &'static str| {
             Button::new(id, text)
                 .small()
@@ -442,9 +476,12 @@ impl Panel {
 
     /// Starts as many bot games as chosen, in the session the player is in.
     fn start_bot_games(&mut self, cx: &mut Context<Self>) {
-        let Some(joined) = self.play.bots.joined_with.clone() else {
+        let Some(mut joined) = self.play.bots.joined_with.clone() else {
             return;
         };
+        // The panel's own server as it runs now, not as it ran when the player joined: it may
+        // have been stopped, or started again elsewhere, since.
+        joined.hosting = self.hosting();
         if !matches!(self.play.state, PlayState::Playing { .. }) || !self.play.bots.allows_bots() {
             return;
         }

@@ -234,7 +234,7 @@ impl Panel {
         let lines = self
             .server_chat
             .lines()
-            .map(|entry| self.chat_line(theme, entry, entry.role))
+            .map(|entry| self.chat_line(theme, entry))
             .collect();
         let say = Button::new("say-as-server", "Say")
             .icon(IconName::MessageSquare)

@@ -10,7 +10,9 @@ use crate::theme::{Mode, Theme, ThemeName};
 use crate::widgets::TooltipDuration;
 use crate::zoom::Zoom;
 use gpui::{Context, Window, px};
-use std::time::Duration;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 impl Panel {
     /// Everything on the Preferences page back to its default, offering to put it back.
@@ -133,14 +135,165 @@ impl Panel {
         cx.notify();
     }
 
+    /// Has the preferences saved once they have gone unchanged for `SAVE_AFTER`: see
+    /// `save_preferences_when_quiet`.
     pub(super) fn save_preferences(&mut self) {
-        if self.preferences_unread {
+        if !self.preferences_file.unread {
+            self.preferences_file.changed = Some(Instant::now());
+        }
+    }
+
+    /// Writes the preferences changed since they were last written, off the panel's thread,
+    /// once they have gone unchanged for `SAVE_AFTER`; called as the panel polls.
+    pub(super) fn save_preferences_when_quiet(&mut self, cx: &mut Context<Self>) {
+        let file = &mut self.preferences_file;
+        if file.changed.is_none_or(|at| at.elapsed() < SAVE_AFTER) {
             return;
         }
-        if let Some(path) = preferences::path()
-            && let Err(message) = self.preferences.save(&path)
-        {
-            self.report_problem(message);
+        file.changed = None;
+        let Some(path) = preferences::path() else {
+            return;
+        };
+        let snapshot = file.snapshot(&self.preferences);
+        let written = cx
+            .background_executor()
+            .spawn(async move { snapshot.write(&path) });
+        cx.spawn(async move |this, cx| {
+            if let Err(message) = written.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.report_problem(message);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Writes the preferences now if they changed since they were last written, as the panel
+    /// closes: a write left waiting would never be made.
+    pub(super) fn flush_preferences(&mut self) {
+        if self.preferences_file.changed.take().is_none() {
+            return;
         }
+        if let Some(path) = preferences::path() {
+            let snapshot = self.preferences_file.snapshot(&self.preferences);
+            if let Err(message) = snapshot.write(&path) {
+                self.report_problem(message);
+            }
+        }
+    }
+}
+
+/// How long the preferences must go unchanged before they are written: a column's width held
+/// on an arrow key, the interface sized by the wheel, or the sidebar dragged changes them many
+/// times a second, and each write is a file replaced and flushed to the disk.
+const SAVE_AFTER: Duration = Duration::from_millis(400);
+
+/// The preferences' file, and their changes not yet written to it.
+#[derive(Debug, Default)]
+pub(super) struct PreferencesFile {
+    /// Whether the file could not be read as the panel started: it is then never written, as
+    /// the usual preferences would replace whatever it has.
+    unread: bool,
+    /// When the preferences last changed, while that is not yet written.
+    changed: Option<Instant>,
+    /// Snapshots taken so far, numbering each.
+    taken: u64,
+    /// The number of the snapshot last written, which is newer than any written before it.
+    written: Arc<Mutex<u64>>,
+}
+
+impl PreferencesFile {
+    pub(super) fn new(unread: bool) -> Self {
+        Self {
+            unread,
+            ..Self::default()
+        }
+    }
+
+    /// `preferences` as they are now, numbered after every snapshot taken before.
+    fn snapshot(&mut self, preferences: &Preferences) -> Snapshot {
+        self.taken += 1;
+        Snapshot {
+            preferences: preferences.clone(),
+            number: self.taken,
+            written: Arc::clone(&self.written),
+        }
+    }
+}
+
+/// The preferences as they were at one moment, to be written on any thread.
+struct Snapshot {
+    preferences: Preferences,
+    number: u64,
+    written: Arc<Mutex<u64>>,
+}
+
+impl Snapshot {
+    /// Writes the snapshot to `path`, unless a newer one has been written already: writes run
+    /// on the background executor, and one taken later may finish first.
+    fn write(self, path: &Path) -> Result<(), String> {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if *written < self.number {
+            self.preferences.save(path)?;
+            *written = self.number;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PreferencesFile;
+    use crate::preferences::Preferences;
+
+    /// Preferences that tell one snapshot from another by their name for the player.
+    fn named(name: &str) -> Preferences {
+        Preferences {
+            player_name: name.to_owned(),
+            ..Preferences::default()
+        }
+    }
+
+    /// The player's name the file at `path` keeps, as the panel would read it next time.
+    fn kept_name(path: &std::path::Path) -> Result<String, String> {
+        Ok(Preferences::load(path)?.player_name)
+    }
+
+    #[test]
+    fn a_snapshot_written_late_never_replaces_a_newer_one() -> Result<(), String> {
+        let folder = std::env::temp_dir().join(format!("b3313-saving-{}", std::process::id()));
+        let path = folder.join("panel.conf");
+        let mut file = PreferencesFile::new(false);
+        let older = file.snapshot(&named("Older"));
+        let newer = file.snapshot(&named("Newer"));
+        newer.write(&path)?;
+        older.write(&path)?;
+        let kept = kept_name(&path);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(kept?, "Newer");
+        Ok(())
+    }
+
+    #[test]
+    fn a_snapshot_that_cannot_be_written_says_so_and_a_later_one_still_is() -> Result<(), String> {
+        let blocked = std::env::temp_dir().join(format!("b3313-unsaved-{}", std::process::id()));
+        // A file where the preferences' folder would be: nothing can be written inside it.
+        std::fs::write(&blocked, "").map_err(|error| error.to_string())?;
+        let mut file = PreferencesFile::new(false);
+        let failed = file
+            .snapshot(&named("Lost"))
+            .write(&blocked.join("panel.conf"));
+        let _ = std::fs::remove_file(&blocked);
+        assert!(failed.is_err(), "{failed:?}");
+        // The failure took nothing from the next snapshot's turn.
+        let folder = std::env::temp_dir().join(format!("b3313-resaved-{}", std::process::id()));
+        let path = folder.join("panel.conf");
+        let written = file.snapshot(&named("Kept")).write(&path);
+        let kept = kept_name(&path);
+        let _ = std::fs::remove_dir_all(&folder);
+        written?;
+        assert_eq!(kept?, "Kept");
+        Ok(())
     }
 }

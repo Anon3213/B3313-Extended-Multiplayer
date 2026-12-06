@@ -107,7 +107,7 @@ can't join a server that keeps the save its players play.
 4. Under **Invite players**, copy the **Full invite** and send it to your friends. It includes
    the address, the password and instructions. Tell them which version of B3313 you're playing,
    too.
-5. Go to **Play** and join your own server.
+5. Go to **Play**, select **This PC's server** to fill in your own server, and join it.
 
 The panel asks your router to open the server's port, so that players can join over the
 internet. If your router refuses, see [HOSTING.md](HOSTING.md) for what to do instead. That

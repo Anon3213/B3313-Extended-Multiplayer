@@ -212,23 +212,30 @@ impl Panel {
                 )
             },
         );
+        // By the player's number, not their name, which a report leaves out.
         let play = match &self.play.state {
-            PlayState::Idle => "not joined".to_owned(),
-            PlayState::WaitingForGame => "waiting for the game to start".to_owned(),
-            PlayState::Joining => "joining".to_owned(),
-            PlayState::Reconnecting { .. } => {
-                "joining again after the server went silent".to_owned()
-            }
             PlayState::Playing { player, since } => format!(
                 "playing as player {} for {}",
                 player.get(),
                 clock(since.elapsed())
             ),
-            PlayState::Ended { reason, .. } => format!("ended: {reason}"),
+            PlayState::Ended {
+                left: false,
+                reason,
+                ..
+            } => format!("ended: {reason}"),
+            PlayState::Idle
+            | PlayState::WaitingForGame
+            | PlayState::Joining
+            | PlayState::Reconnecting { .. }
+            | PlayState::Ended { left: true, .. } => self.play.words().meaning.to_owned(),
         };
         // Its name only: the folders above it can name the user.
         let settings_file = self.form.path().map(display_name);
-        let running_settings = self.running.as_ref().map(|running| running.config.format());
+        let running_settings = self
+            .running
+            .as_ref()
+            .map(|running| running.config_text.clone());
         let servers = self.known_servers().map(str::to_owned).collect();
         let link = self.play.link_in_words();
         crash::update_state(|state| {

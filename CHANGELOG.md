@@ -83,6 +83,23 @@ other of new games, so each must be this version or newer.
   its players play. A program that refuses the ROM is reported in its own words.
 - The command line's bridge says "Started the game" when it starts one, no longer naming
   RetroArch, which it may not be.
+- **The panel joins its own server in one click.** While it runs a server, the Play page has
+  **This PC's server**, which fills in that server's address on this PC, its key, its
+  password and its host password.
+- The panel no longer keeps the orange a game dresses a seeker, a hunter or whoever is it in
+  as the player's own colors, nor the colors the server gives by number to a player who never
+  chose: only colors chosen on the Play page or by `/color`.
+- The server's chat on the Players page is kept when the server is restarted, with a line
+  saying where it restarted.
+- The Play page no longer says RetroArch is open while the recompiled game starts, and goes by
+  the game a session was joined with, not by what is chosen since.
+- A recompiled game downloaded while another was chosen by hand no longer replaces it.
+- Server settings that could not be saved are kept in the Log and the recent messages, as
+  other problems are.
+- Closing the panel names the bot games it closes, and closes them before the window goes,
+  without the window standing still meanwhile.
+- The panel writes its preferences once changes to them pause, not at every step of a column
+  dragged or the interface resized.
 
 ## 0.5.2
 
