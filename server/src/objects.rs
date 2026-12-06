@@ -159,6 +159,9 @@ struct Sent {
     children: Option<Vec<u16>>,
     /// Refreshes asked for since the sets or the list last changed.
     unchanged_refreshes: u32,
+    /// The news `updates_for` found this tick beyond its packet, in turn, for `overdue_for`:
+    /// so the area's states are looked through once a tick, not twice.
+    left_over: Vec<(u64, ObjectUpdate)>,
 }
 
 /// When an object's state last went to a player: in which of its ticks, and how many states
@@ -321,6 +324,7 @@ impl Objects {
             };
         }
         sent.ticks += 1;
+        sent.left_over.clear();
         let mut owned = ObjectSet::default();
         for (&id, _) in area.owners.iter().filter(|&(_, &owner)| owner == player) {
             owned.insert(id);
@@ -343,7 +347,9 @@ impl Objects {
         // age alone, an area with more news than a packet holds would send the same objects
         // every time, those whose owner's packets come first, and the rest would never move.
         in_turn(&mut due, sent);
-        due.truncate(MAX_OBJECTS_PER_PACKET);
+        if due.len() > MAX_OBJECTS_PER_PACKET {
+            sent.left_over = due.split_off(MAX_OBJECTS_PER_PACKET);
+        }
         for (version, update) in &due {
             sent.sending(update, *version);
         }
@@ -369,19 +375,17 @@ impl Objects {
     /// object only every few ticks: at 8 owners with four each, about 8 times a second, and at
     /// 16 with eight each, twice, so a copy was blended toward a state long gone.
     pub fn overdue_for(&mut self, player: PlayerId, place: Place) -> Vec<Packet> {
-        let (Some(area), Some(sent)) = (
-            self.areas.get(&place),
-            self.sent.get_mut(usize::from(player.get())),
-        ) else {
+        let Some(sent) = self.sent.get_mut(usize::from(player.get())) else {
             return Vec::new();
         };
         // Not asked about this place this tick: there is no first packet to go beyond.
-        if sent.place != Some(place) {
+        if sent.place != Some(place) || !self.areas.contains_key(&place) {
             return Vec::new();
         }
-        let mut due = news_for(area, sent, player);
+        // What `updates_for` left this tick, still in turn: sending its packet moved none of
+        // these, and nothing came in since.
+        let mut due = std::mem::take(&mut sent.left_over);
         due.retain(|(_, update)| sent.waited(object_id(&update.state)) >= OVERDUE_TICKS);
-        in_turn(&mut due, sent);
         due.truncate(MOST_OVERDUE_STATES);
         for (version, update) in &due {
             sent.sending(update, *version);

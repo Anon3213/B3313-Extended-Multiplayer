@@ -235,6 +235,10 @@ pub struct Session {
     pings_made: u16,
     /// The game the session plays, if any, which each player's bridge is sent.
     mode: SessionMode,
+    /// The versions of the game played and of the roster as the last tick's `follow_mode` left
+    /// them: what each player wears follows from those alone, so a tick that finds them the same
+    /// has nothing to dress anew.
+    mode_followed: Option<(u64, u64)>,
     /// The stars of its game the server knows of, which a race may be for.
     stars: StarRecord,
     /// The places its players' bridges said a warp took them to, waiting for their own states
@@ -671,7 +675,12 @@ impl Session {
         let may_come_back = |token| people.has_seat_for(token);
         self.mode.tick(&roll, &may_come_back, now, &mut said);
         self.say(said);
-        self.follow_mode();
+        let versions = (self.mode.version(), self.people.roster_version());
+        if self.mode_followed != Some(versions) {
+            self.follow_mode();
+            // Dressing raises the roster's version, which is then as followed.
+            self.mode_followed = Some((self.mode.version(), self.people.roster_version()));
+        }
     }
 
     /// Notes that the session is empty, if it is, for the timer, which forgets the stars of

@@ -222,6 +222,11 @@ impl SessionMode {
         self.game.is_some()
     }
 
+    /// Raised whenever the game played, or what its players are told of it, changes.
+    pub(crate) const fn version(&self) -> u64 {
+        self.version
+    }
+
     /// Whether a game may be started now.
     ///
     /// # Errors

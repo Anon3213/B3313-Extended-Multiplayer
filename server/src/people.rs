@@ -315,6 +315,13 @@ impl People {
         }
     }
 
+    /// A number raised whenever anything the roster tells changes: who is listed, their
+    /// names, roles and outfits.
+    #[must_use]
+    pub const fn roster_version(&self) -> u64 {
+        self.roster_version
+    }
+
     /// The token `player` was given as they joined.
     #[must_use]
     pub fn token_of(&self, player: PlayerId) -> Option<Token> {
