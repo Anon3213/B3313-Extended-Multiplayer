@@ -12,7 +12,10 @@ use crate::settings::SettingsForm;
 use crate::system;
 use crate::theme::{Theme, scaled};
 use crate::widgets::{Button, Tone, animate, dismiss_tooltips};
-use gpui::{AnyElement, Context, FontWeight, MouseButton, Window, div, prelude::*};
+use gpui::{
+    AnyElement, Context, FontWeight, KeystrokeEvent, Modifiers, MouseButton, Subscription, Window,
+    div, prelude::*,
+};
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -168,6 +171,31 @@ impl Panel {
         });
     }
 
+    /// Has Ctrl+Z do what the message's Undo does, while one is shown, unless a text field has
+    /// the keyboard: Ctrl+Z there undoes the typing. Through the keys heard before anything
+    /// handles them, as the message is the whole panel's, wherever the focus is.
+    pub(super) fn undo_by_keyboard(cx: &mut Context<Self>) -> Subscription {
+        let panel = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if !undoes_message(event) {
+                return;
+            }
+            let undone = panel.update(cx, |panel, cx| {
+                let offered = panel
+                    .toast
+                    .as_ref()
+                    .is_some_and(|toast| toast.undo.is_some());
+                if offered {
+                    panel.undo(window, cx);
+                }
+                offered
+            });
+            if matches!(undone, Ok(true)) {
+                cx.stop_propagation();
+            }
+        })
+    }
+
     /// Reverses the action the message reports, and closes it.
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(undo) = self.toast.take().and_then(|toast| toast.undo) else {
@@ -282,7 +310,10 @@ impl Panel {
                             Button::new("undo", "Undo")
                                 .icon(IconName::Undo)
                                 .small()
-                                .tooltip("Puts back what this changed")
+                                .tooltip(
+                                    "Puts back what this changed (Ctrl+Z, unless you are typing \
+                                     in a field, where it undoes the typing)",
+                                )
                                 .on_click(cx.listener(|this, _, window, cx| this.undo(window, cx))),
                         )
                     }),
@@ -438,5 +469,50 @@ fn tone_look(theme: &Theme, tone: ToastTone) -> (gpui::Hsla, IconName) {
     match tone {
         ToastTone::Success => (theme.success, IconName::CircleCheck),
         ToastTone::Error => (theme.danger, IconName::CircleAlert),
+    }
+}
+
+/// Whether the key pressed is Ctrl+Z alone (Cmd+Z on a Mac) with no text field having the
+/// keyboard, which then undoes what the message reports: in a field it undoes the typing, as
+/// the field's own key, and with Shift it does again.
+fn undoes_message(event: &KeystrokeEvent) -> bool {
+    let typing =
+        (event.context_stack.iter()).any(|context| context.contains(crate::text_input::CONTEXT));
+    let keys = &event.keystroke;
+    !typing && keys.key == "z" && keys.modifiers == Modifiers::secondary_key()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::undoes_message;
+    use gpui::{KeyContext, Keystroke, KeystrokeEvent};
+
+    /// Ctrl+Z undoes the message's change only where it would undo no typing.
+    #[test]
+    fn ctrl_z_undoes_the_message_unless_a_text_field_has_the_keyboard() {
+        let event = |keys: &str, contexts: &[&str]| KeystrokeEvent {
+            keystroke: Keystroke::parse(keys).unwrap_or_else(|_| unreachable!("{keys}")),
+            action: None,
+            context_stack: contexts
+                .iter()
+                .map(|context| {
+                    KeyContext::parse(context).unwrap_or_else(|_| unreachable!("{context}"))
+                })
+                .collect(),
+        };
+        let secondary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let undo = format!("{secondary}-z");
+        assert!(undoes_message(&event(&undo, &["Panel"])));
+        assert!(!undoes_message(&event(&undo, &["Panel", "TextInput"])));
+        assert!(!undoes_message(&event(
+            &format!("{secondary}-shift-z"),
+            &["Panel"]
+        )));
+        assert!(!undoes_message(&event("z", &["Panel"])));
+        assert!(!undoes_message(&event("alt-z", &["Panel"])));
     }
 }

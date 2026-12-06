@@ -400,7 +400,7 @@ impl Panel {
             invite_name,
             running: None,
             pending: Pending::default(),
-            dashboard: Dashboard::new(now).with_time_of_day(system::local_time_of_day()),
+            dashboard: Dashboard::new(now),
             bans: BanList::default(),
             ban_input,
             say_input,
@@ -444,8 +444,9 @@ impl Panel {
         panel
     }
 
-    /// What opening does once the panel exists: the settings checked, the bans read, the
-    /// server started if the user wants it, and any crash reports from last time offered.
+    /// What opening does once the panel exists: Ctrl+Z bound to a message's Undo, the settings
+    /// checked, the bans read, the server started if the user wants it, and any crash reports
+    /// from last time offered.
     /// `unread` is why the preferences could not be read, and `problem` why the settings
     /// asked for could not be opened, if either is so.
     fn open(
@@ -458,6 +459,8 @@ impl Panel {
         if let Some(unread) = unread {
             self.report_problem(unread);
         }
+        // For as long as the panel runs, as its one window does.
+        Self::undo_by_keyboard(cx).detach();
         window.set_rem_size(px(self.preferences.zoom.rem_size()));
         self.refresh_validation(cx);
         if let Err(message) = self.sync_bans() {
@@ -520,6 +523,17 @@ impl Panel {
         );
         changed |= self.poll_play(cx);
         self.save_preferences_when_quiet(cx);
+        // The desktop's high contrast changes with no change of the window's appearance to
+        // say so, as Windows' does: it is asked now and then instead, which gives the last
+        // answer at once and asks again off this thread at most every two seconds.
+        #[cfg(target_os = "linux")]
+        {
+            let contrast = system::high_contrast_on();
+            if contrast != self.high_contrast {
+                self.high_contrast = contrast;
+                self.apply_theme(window, cx);
+            }
+        }
         if crate::crash::take_new_report() {
             self.find_crash_reports(true);
             changed = true;
@@ -554,6 +568,16 @@ impl Panel {
     // --- The window ---
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Closing already, after the bot games: closed now, they would be closed on this
+        // thread, the window standing still meanwhile.
+        if self.play.bots.window_waits(Instant::now()) {
+            self.show_toast(
+                messages::ToastTone::Success,
+                "Closing the bot games first; the panel closes once they have".to_owned(),
+            );
+            cx.notify();
+            return false;
+        }
         let server_players = self.running.as_ref().map(|_| self.dashboard.player_count());
         let losses = closing_losses(
             server_players,
@@ -627,7 +651,7 @@ impl Panel {
 
     /// When an entry happened, on the user's clock and in their format.
     fn entry_time(&self, entry: &LogEntry) -> String {
-        format::time_of_day(self.dashboard.time_of_day(entry), self.hour24)
+        format::time_of_day(entry.of_day, self.hour24)
     }
 
     /// Empties the log, offering to put it back.
@@ -673,7 +697,8 @@ impl Panel {
         if page != self.page {
             // Arranging is of the page in view; leaving it is done arranging.
             self.page_arranging = None;
-            crate::crash::note("panel", &format!("Showed {}", page.title()));
+            let noted = crate::crash::Noted::fixed("Showed ").then(page.title());
+            crate::crash::record("panel", &noted);
         }
         self.page = page;
         // What the Play page lists as changed in the emulator is what a join would change,

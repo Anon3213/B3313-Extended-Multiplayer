@@ -20,6 +20,7 @@ use b3313_protocol::{Rule, Rules};
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// The bot games: how many to start, those running, and the player's request for the session
@@ -44,11 +45,18 @@ pub(super) struct BotGames {
     /// What the player's session allows, as its server last said: no bot game is started
     /// while it has bots turned off, and those running leave by themselves.
     rules: Rules,
+    /// When the window, asked to close, began closing the bot games, which it closes after.
+    closing_since: Option<Instant>,
 }
 
 /// The longest the focus is held while bot games open; they are usually in the session, their
 /// windows open, within a few seconds.
 const FOCUS_HELD_FOR: Duration = Duration::from_secs(20);
+
+/// How long the window waits for the bot games to close before another click on its close
+/// button closes it at once. They close within seconds, a game still joining once it has
+/// looked the server up; one that never does must not keep the window open for good.
+const CLOSING_PATIENCE: Duration = Duration::from_secs(30);
 
 impl Default for BotGames {
     fn default() -> Self {
@@ -61,6 +69,7 @@ impl Default for BotGames {
             own_port_when_off: None,
             hear_everyone: false,
             rules: Rules::ALLOWED,
+            closing_since: None,
         }
     }
 }
@@ -135,6 +144,13 @@ impl BotGames {
     fn take_games(&mut self) -> Vec<BotGame> {
         self.release_focus();
         std::mem::take(&mut self.games)
+    }
+
+    /// Whether the window, asked to close, is to wait for the bot games it is closing: until
+    /// they are closed, or `CLOSING_PATIENCE` has passed, `now` being the time asked again.
+    pub(super) fn window_waits(&self, now: Instant) -> bool {
+        self.closing_since
+            .is_some_and(|since| now.saturating_duration_since(since) < CLOSING_PATIENCE)
     }
 
     /// How many bot games are running, in the session or on the way.
@@ -261,8 +277,8 @@ fn model_notes(theme: &Theme) -> [gpui::Div; 2] {
 
 impl Panel {
     /// Closes the bot games off the panel's thread, the window standing meanwhile, and then
-    /// the window: as the panel closes, when the program ends with the window and would cut
-    /// short a thread left closing them.
+    /// the window, however that thread ends: as the panel closes, when the program ends with
+    /// the window and would cut short a thread left closing them.
     pub(super) fn close_window_after_bot_games(
         &mut self,
         window: &mut gpui::Window,
@@ -273,9 +289,29 @@ impl Panel {
             window.remove_window();
             return;
         }
-        let closed = cx.background_executor().spawn(async move { drop(games) });
+        let (sender, closed) = mpsc::channel::<()>();
+        // On a thread of its own, as each game waits for its session and its emulator. Should
+        // none start, the games, moved into it, are closed here as it is given up.
+        let started = std::thread::Builder::new()
+            .name("b3313-bot-games".to_owned())
+            .spawn(move || {
+                drop(games);
+                let _ = sender.send(());
+            });
+        if started.is_err() {
+            window.remove_window();
+            return;
+        }
+        // Another click on the close button waits for them meanwhile (`window_waits`).
+        self.play.bots.closing_since = Some(Instant::now());
         cx.spawn_in(window, async move |this, cx| {
-            closed.await;
+            // Closed, or the thread ended without a word, as by a panic: the window goes either
+            // way.
+            while matches!(closed.try_recv(), Err(TryRecvError::Empty)) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
             let _ = this.update_in(cx, |_, window, _| window.remove_window());
         })
         .detach();
@@ -667,9 +703,21 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{BotGames, claude_code_command, claude_desktop_entry};
+    use super::{BotGames, CLOSING_PATIENCE, claude_code_command, claude_desktop_entry};
     use b3313_bridge::bots;
     use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// Another click on the close button waits while the bot games close, but not for good.
+    #[test]
+    fn the_window_waits_for_the_bot_games_it_is_closing_for_a_while() {
+        let now = Instant::now();
+        let mut games = BotGames::default();
+        assert!(!games.window_waits(now), "nothing is being closed");
+        games.closing_since = Some(now);
+        assert!(games.window_waits(now + Duration::from_secs(1)));
+        assert!(!games.window_waits(now + CLOSING_PATIENCE));
+    }
 
     #[test]
     fn a_model_is_given_the_bridge_and_the_port_only_when_it_is_not_the_usual() {

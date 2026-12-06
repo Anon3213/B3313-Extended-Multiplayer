@@ -42,7 +42,6 @@ pub use config::Config;
 pub use console::{Command, Order};
 pub use event::{Event, HitRejection, Listed, Report, Status, TickReport, Trouble, span};
 pub use kind::Kind;
-pub use mode::seekers_outfit;
 pub use serve::{StopOnDrop, Stopped, serve, serve_with_console};
 pub use session::{
     FAR_UPDATE_TICKS, INTERACTION_REACH, OBJECT_REFRESH_TICKS, QUIET_RESEND_TICKS, SERVER_NAME,

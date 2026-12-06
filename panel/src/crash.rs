@@ -16,7 +16,7 @@ mod native;
 mod native;
 mod report;
 
-pub use report::{DUMP_WARNING, Noted, State, chat_note, stem_time};
+pub use report::{DUMP_WARNING, Noted, State, stem_time};
 
 use crate::{preferences, privacy, system};
 use report::{Report, What};
@@ -114,13 +114,6 @@ pub fn record(area: &str, noted: &Noted) {
         activity.pop_front();
     }
     activity.push_back(line);
-}
-
-/// Keeps that the panel showed `text`, by its length alone, as `Noted::message` does: text
-/// from anywhere may name a player or a folder. Whoever can say more without that gives
-/// `record` a `Noted` of its own.
-pub fn note(area: &str, text: &str) {
-    record(area, &Noted::message(text));
 }
 
 /// Changes what the panel says it is doing, for a report to give.

@@ -25,11 +25,9 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 mod shared;
-// What a game dresses its marked side in is the server's to tell whoever shows players.
-pub use shared::seekers_outfit;
 pub(crate) use shared::{
     AWAY_ALLOWED, NOT_LISTED, dress_marked, may_choose_marked, minutes, number_of, seconds,
-    touching, two_in_a_level,
+    seekers_outfit, touching, two_in_a_level,
 };
 #[cfg(test)]
 pub(crate) use shared::{TAG_HEIGHT, TAG_REACH};

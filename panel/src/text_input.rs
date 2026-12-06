@@ -41,7 +41,9 @@ actions!(
     ]
 );
 
-const CONTEXT: &str = "TextInput";
+/// The key context of a text field: keys bound in it are the field's, which the panel's own
+/// shortcuts for the same keys leave to it.
+pub const CONTEXT: &str = "TextInput";
 /// Shown in place of each character of a masked field.
 const MASK: char = '•';
 

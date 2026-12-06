@@ -463,8 +463,10 @@ mod linux {
     }
 
     /// How long after asking `gsettings` for high contrast it is asked again, however often
-    /// the panel asks.
-    const ASK_AGAIN_AFTER: Duration = Duration::from_secs(2);
+    /// the panel asks, which it does all the while it is open: each asking starts a program,
+    /// for a setting that changes perhaps once in a session, so a change may take this long
+    /// to show.
+    const ASK_AGAIN_AFTER: Duration = Duration::from_secs(15);
 
     /// Whether GNOME's high contrast is on, or the GTK theme is a contrast theme. Asking
     /// starts a program, which the panel's thread must not wait on each time the desktop's

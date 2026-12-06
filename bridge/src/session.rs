@@ -211,6 +211,11 @@ pub enum Event {
     Link(Box<LinkReport>),
     /// Everyone in the session, with their roles and names, whenever the server sends it.
     Roster(Vec<RosterEntry>),
+    /// The outfit the player wears as their own, as the roster that follows lists it: said only
+    /// while no game played may dress them in another, as a seeker's orange, and no outfit
+    /// asked for (`Input::Wear`) is still to be listed. Whoever keeps the player's outfit for
+    /// the next session learns from it of one chosen by /color in the game.
+    OwnOutfit(Outfit),
     /// A line of chat: from a player, with their name, or from the server itself.
     Said {
         from: Option<PlayerId>,

@@ -123,7 +123,14 @@ other of new games, so each must be this version or newer.
   second or 30 seconds without reaching GitHub, where it waited for good.
 - **The downloaded recompiled game is not started for a version it does not play:** B3313
   Recompiled 0.1.0 plays Unabandoned A2 Anniversary Edition only, and joining with another
-  version's game says so, where the program ended at once.
+  version's game says so, where the program ended at once. The Play page says so beside the
+  choice and Join is refused before anything starts, and **Download** is not offered for
+  another version, its tip saying why.
+- **The recompiled game's download can be stopped**, by **Cancel** beside it, which changes
+  nothing. Your saves and settings come from the release you have chosen.
+- **An earlier release of the recompiled game can be updated:** when it is the one chosen,
+  **Update to B3313 Recompiled …** on the Play page downloads the release this program pins
+  and plays it in its place, with your saves and settings.
 - **Security, for bots:** a bot could give a command only the host or a moderator may, as
   `/end`, by putting a character the chat cannot carry, or a space, before its slash. The
   line is now judged as the server will read it. Every such command is refused to a bot,
@@ -221,7 +228,8 @@ other of new games, so each must be this version or newer.
   password and its host password.
 - The panel no longer keeps the orange a game dresses a seeker, a hunter or whoever is it in
   as the player's own colors, nor the colors the server gives by number to a player who never
-  chose: only colors chosen on the Play page or by `/color`.
+  chose: only colors chosen on the Play page or by `/color`, orange among them when no game
+  is played.
 - The server's chat on the Players page is kept when the server is restarted, with a line
   saying where it restarted.
 - The Play page no longer says RetroArch is open while the recompiled game starts, and goes by
@@ -230,7 +238,13 @@ other of new games, so each must be this version or newer.
 - Server settings that could not be saved are kept in the Log and the recent messages, as
   other problems are.
 - Closing the panel names the bot games it closes, and closes them before the window goes,
-  without the window standing still meanwhile.
+  without the window standing still meanwhile. Another click on the close button meanwhile
+  waits for them too, for up to 30 seconds, where it closed the window at once and left the
+  window standing still while they closed.
+- **Ctrl+Z does what the Undo of the message at the corner does**, as after clearing the log
+  or a ban, unless you are typing in a field, where it undoes the typing.
+- On Linux, the panel follows the desktop's high contrast being turned on or off within a few
+  seconds, without waiting for another change of the desktop's appearance.
 - The panel writes its preferences once changes to them pause, not at every step of a column
   dragged or the interface resized.
 
