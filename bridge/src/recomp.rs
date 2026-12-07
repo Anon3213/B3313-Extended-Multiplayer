@@ -29,6 +29,9 @@ pub(crate) fn runs_as(pid: u32) -> bool {
 /// named after their ROMs.
 const BACKUPS: &str = "B3313 Recompiled";
 
+/// The folder of Lua mods, in the folder the program runs from.
+const MODS: &str = "lua-mods";
+
 /// How long the program takes at most to refuse a ROM and end: it checks the ROM's hash before
 /// it opens its window.
 const REFUSES_WITHIN: Duration = Duration::from_secs(3);
@@ -115,6 +118,13 @@ impl Recomp {
         // Waited for, so that it leaves nothing behind once it ends.
         std::thread::spawn(move || child.wait());
         Ok(pid)
+    }
+
+    /// The folder it runs Lua mods from, since its release 0.3.0: `lua-mods` in the folder it
+    /// runs from, there or not. The name is the program's own (`lua_modlist.cpp` there).
+    #[must_use]
+    pub fn mods_folder(&self) -> PathBuf {
+        self.folder().join(MODS)
     }
 
     /// The folder it keeps its saves in: beside `portable.txt` in the folder it runs from, as a
@@ -225,6 +235,8 @@ mod tests {
         std::fs::create_dir_all(checkout.join("build"))?;
         let built = Recomp::new(checkout.join("build").join("Game.exe"));
         assert_eq!(built.folder(), checkout);
+        // Its mods are looked for where it runs, not beside the program.
+        assert_eq!(built.mods_folder(), checkout.join("lua-mods"));
 
         let bare = Recomp::new(Path::new("elsewhere").join("Game.exe"));
         assert_eq!(bare.folder(), Path::new("elsewhere"));

@@ -44,6 +44,12 @@ const RECOMP_MEANING: &str = "Join starts the recompiled game with your multipla
     see its picture, and it cannot play a server's own save: join such a server with the \
     emulator.";
 
+/// What the recompiled game's mods are, said on the button that opens their folder.
+const MODS_MEANING: &str = "Opens the folder the recompiled game runs Lua mods from, made if \
+    it is not there: mods written for sm64coopdx, each a .lua file or a folder with a main.lua. \
+    B3313 Recompiled 0.3.0 and later runs them. A mod changes your own game alone: the other \
+    players see nothing it adds, whatever they play.";
+
 /// A file the Game card asks the player for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GameFile {
@@ -366,6 +372,13 @@ impl Panel {
     /// What the recompiled game's row offers to download: the game, until one is chosen, or an
     /// update of an earlier release downloaded here; or the download under way, whatever is
     /// chosen meanwhile. Nothing is downloaded but on Windows, where the program runs.
+    #[cfg_attr(
+        not(windows),
+        expect(
+            clippy::unused_self,
+            reason = "one call for the Game card on every system; only Windows has anything to offer"
+        )
+    )]
     fn recomp_download(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         #[cfg(windows)]
         {
@@ -499,6 +512,26 @@ impl Panel {
             ))
     }
 
+    /// The button that opens the folder the recompiled game at `program` runs Lua mods from,
+    /// making it first: the game makes none itself, and a player has nowhere else to learn
+    /// its name.
+    fn recomp_mods_button(program: &std::path::Path, cx: &mut Context<Self>) -> Button {
+        let folder = b3313_bridge::recomp::Recomp::new(program.to_path_buf()).mods_folder();
+        Button::new("recomp-mods", "Mods…")
+            .small()
+            .tone(Tone::Secondary)
+            .tooltip(MODS_MEANING)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                match std::fs::create_dir_all(&folder) {
+                    Ok(()) => cx.open_with_system(&folder),
+                    Err(error) => this.report_problem(format!(
+                        "could not make the recompiled game's mods folder: {error}"
+                    )),
+                }
+                cx.notify();
+            }))
+    }
+
     /// One of the game's files: what it is, which file is chosen, and a button to choose it.
     fn game_file_row(&self, theme: &Theme, file: GameFile, cx: &mut Context<Self>) -> Div {
         let preferences = &self.preferences;
@@ -551,6 +584,10 @@ impl Panel {
                     cx.notify();
                 }))
         });
+        let mods = (file == GameFile::Recomp)
+            .then_some(path)
+            .flatten()
+            .map(|program| Self::recomp_mods_button(program, cx));
         let download = (file == GameFile::Recomp)
             .then(|| self.recomp_download(cx))
             .flatten();
@@ -594,6 +631,7 @@ impl Panel {
                                 Self::choose_game_file(file, window, cx);
                             })),
                     )
+                    .children(mods)
                     .children(clear)
                     .children(download),
             )

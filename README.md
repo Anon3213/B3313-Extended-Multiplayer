@@ -98,7 +98,17 @@ comes with a newer release of it, **Update to B3313 Recompiled …** there downl
 plays it in place of the one you had, with its saves and settings. The release plays all
 three versions of B3313 that this program does. Join then starts it with your multiplayer
 ROM, which must be one this version of the program built; **Use the emulator** goes back.
-Its players and the emulator's play together. A bot can't take its picture, and it can't
+Its players and the emulator's play together.
+
+It can run Lua mods written for [sm64coopdx](https://github.com/coop-deluxe/sm64coopdx):
+**Mods…** beside it opens its `lua-mods` folder, where each mod is a `.lua` file or a folder
+with a `main.lua`, and the game runs them the next time it starts. A mod changes your own
+game alone. Nothing it adds is sent to anyone else, so you can play with mods beside players
+in the emulator, players without mods and players with other mods; a mod that needs every
+game to agree, as a game mode does, runs in yours by itself. [Its page on
+mods](https://github.com/Anon3213/B3313-Recompiled/blob/main/docs/LUA.md) says which work.
+
+A bot can't take the recompiled game's picture, and it can't
 join a server that keeps the save its players play. Where one of B3313's own traps stops the
 game, the emulator freezes and the recompiled program closes.
 

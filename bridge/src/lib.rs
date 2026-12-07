@@ -41,7 +41,7 @@ pub mod pointer;
 pub mod process;
 pub mod progress;
 pub mod ram;
-mod recomp;
+pub mod recomp;
 #[cfg(windows)]
 pub mod recomp_download;
 #[cfg(any(windows, target_os = "linux"))]
