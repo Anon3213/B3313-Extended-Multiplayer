@@ -1,19 +1,19 @@
 # Changelog
 
 What each version changed, newest first. Versions of the same protocol play together. A
-version that changed it says it does not play with the ones before it, as 0.2.1, 0.3.0, 0.4.1
-and 0.5.1 do, and every version after it plays with it until the next that says so: 0.1.0 to
-0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
+version that changed it says it does not play with the ones before it, as 0.2.1, 0.3.0, 0.4.1,
+0.5.1 and 0.6.0 do, and every version after it plays with it until the next that says so:
+0.1.0 to 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
 From 0.5.1 on, versions follow [Semantic Versioning](https://semver.org/). What a version
 number is about is what players, server owners and bot writers depend on: which versions play
 together, the game the panel builds, the bots' API and the MCP tools, the settings files, the
 save and progress files, the chat's and the console's commands, and the programs' command
 lines. While the first number is 0, only a version that breaks any of those raises the second
-number, and every other, one that adds a feature included, raises the third: 0.5.x versions
-play together, and the next that does not will be 0.6.0.
+number, and every other, one that adds a feature included, raises the third: 0.6.x versions
+play together, and the next that does not will be 0.7.0.
 
-## Not yet released
+## 0.6.0
 
 It does not play with the versions before it: its servers and players' programs can tell each
 other of new games, so each must be this version or newer.
@@ -265,6 +265,9 @@ other of new games, so each must be this version or newer.
 - On Linux, the panel no longer waits on GNOME's settings each time the desktop's appearance
   or its own preferences change, and follows the desktop's high contrast being turned on or
   off within a few seconds.
+- The panel is built with serde_json 1.0.157, for two advisories against the version before
+  (RUSTSEC-2026-0649 and RUSTSEC-2026-0650), about JSON read through its raw values. The
+  panel reads no JSON from the network itself; the library comes with its window toolkit.
 
 ## 0.5.2
 
