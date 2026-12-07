@@ -88,20 +88,19 @@ version it plays.)
 
 #### In the recompiled game, if you have it
 
-The game can also be played as a native program, recompiled from the multiplayer ROM of
-Unabandoned A2 Anniversary Edition, in place of the emulator. It is optional, and not released
-with this program: it is [B3313 Recompiled](https://github.com/Anon3213/B3313-Recompiled), which
+The game can also be played as a native program, recompiled from your multiplayer ROM, in
+place of the emulator. It is optional, and not released with this program: it is [B3313 Recompiled](https://github.com/Anon3213/B3313-Recompiled), which
 holds none of the game and recompiles your own multiplayer ROM as it starts. On Windows,
 **Download** under **Recompiled game** on **Play** fetches its release, checks that it is that
 very file, keeps it in the panel's folder and chooses it (**Cancel** stops it, changing
 nothing); **Choose…** picks one you built yourself. When a newer version of this program
 comes with a newer release of it, **Update to B3313 Recompiled …** there downloads that one and
-plays it in place of the one you had, with its saves and settings. The release plays one
-version of B3313, Unabandoned A2 Anniversary Edition: for another, **Download** is turned off
-and its tip says why, no update is offered, and Join refuses that version with the release
-chosen. Join then starts it with your multiplayer ROM, which must be the one it was made
-from; **Use the emulator** goes back. Its players and the emulator's play together. A bot
-can't take its picture, and it can't join a server that keeps the save its players play.
+plays it in place of the one you had, with its saves and settings. The release plays all
+three versions of B3313 that this program does. Join then starts it with your multiplayer
+ROM, which must be one this version of the program built; **Use the emulator** goes back.
+Its players and the emulator's play together. A bot can't take its picture, and it can't
+join a server that keeps the save its players play. Where one of B3313's own traps stops the
+game, the emulator freezes and the recompiled program closes.
 
 ### 3. Or host your own
 

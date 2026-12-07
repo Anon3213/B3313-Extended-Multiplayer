@@ -95,10 +95,12 @@ other of new games, so each must be this version or newer.
   Recompiled …** downloads it and plays it in place of the one chosen, with your saves and
   settings from the release you played last (or else each file from the release where it is
   newest); a file that could not be copied over is said, and the release is unpacked again
-  at the next try, which copies again what you changed since. B3313 Recompiled 0.1.0 plays
-  Unabandoned A2 Anniversary Edition only: for another version **Download** is turned off,
-  its tip saying why, and Join is refused before anything starts. Its saves are copied aside
-  before each join like the emulator's, from `%LOCALAPPDATA%\B3313Recompiled\saves` for one
+  at the next try, which copies again what you changed since. The release it downloads,
+  B3313 Recompiled 0.2.0, plays all three versions of B3313, each only as the multiplayer
+  ROM this version builds; were a release not to play one, **Download** would be turned off
+  for it, its tip saying why, and Join refused before anything starts. Where one of B3313's
+  own traps stops the game, as its crashing 1-up does, the emulator freezes and the
+  recompiled program closes. Its saves are copied aside before each join like the emulator's, from `%LOCALAPPDATA%\B3313Recompiled\saves` for one
   built without `portable.txt`. Its players and the emulator's play together. A bot can't
   take its picture, and it can't join a server that keeps the save its players play. A
   program that refuses the ROM is reported in its own words.

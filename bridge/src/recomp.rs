@@ -1,6 +1,6 @@
 //! The recompiled game: the multiplayer ROM made a native program by `N64Recomp`, which a player
 //! may play in place of Parallel Launcher's emulator. It is built apart from this repository,
-//! from one version's multiplayer ROM, and plays that ROM alone. It keeps the console's RAM in
+//! for the multiplayer ROMs of one release of this one, and plays those ROMs alone. It keeps the console's RAM in
 //! one block, as `RetroArch` does, so a session reads and writes it the same way; what differs
 //! is how it is started and where it keeps its save.
 

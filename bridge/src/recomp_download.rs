@@ -36,14 +36,14 @@ pub struct Release {
 
 /// The release this bridge downloads.
 pub const RELEASE: Release = Release {
-    version: "0.1.0",
-    url: "https://github.com/Anon3213/B3313-Recompiled/releases/download/v0.1.0/\
-          B3313Recompiled-0.1.0-windows-x64.zip",
-    size: 16_798_070,
-    sha256: "75a475ea1a6274e2e29e5ecd017ef53e38b7919bcb3bd9e1f151f01a8279de3c",
-    folder: "B3313Recompiled-0.1.0-windows-x64",
-    // Unabandoned A2 Anniversary Edition alone.
-    plays: &[1],
+    version: "0.2.0",
+    url: "https://github.com/Anon3213/B3313-Recompiled/releases/download/v0.2.0/\
+          B3313Recompiled-0.2.0-windows-x64.zip",
+    size: 16_977_428,
+    sha256: "a4954f44c834f0cce7d8c8bb3c28006971fac0a7e197b2543f8a2e4f2ffe00f6",
+    folder: "B3313Recompiled-0.2.0-windows-x64",
+    // All three versions, each as the multiplayer ROM this program's patches make.
+    plays: &[1, 2, 3],
 };
 
 /// How long curl may take to reach the server, and the slowest download it goes on with for a
@@ -691,16 +691,21 @@ mod tests {
     #[test]
     fn the_downloaded_release_refuses_a_game_it_does_not_play() {
         let panel = Path::new("panel");
-        let own = RELEASE.home(panel).join(super::PROGRAM);
+        // The pinned release may play every game, so the rule is tried on one that plays one.
         let (plays, other) = (1, 2);
-        assert!(RELEASE.plays(plays) && !RELEASE.plays(other));
-        assert_eq!(RELEASE.refuses(&own, panel, plays), None);
-        let refusal = RELEASE.refuses(&own, panel, other).unwrap_or_default();
-        assert!(refusal.contains(RELEASE.version), "{refusal}");
+        let release = Release {
+            plays: &[1],
+            ..RELEASE
+        };
+        let own = release.home(panel).join(super::PROGRAM);
+        assert!(release.plays(plays) && !release.plays(other));
+        assert_eq!(release.refuses(&own, panel, plays), None);
+        let refusal = release.refuses(&own, panel, other).unwrap_or_default();
+        assert!(refusal.contains(release.version), "{refusal}");
         assert!(refusal.contains("emulator"), "{refusal}");
         let by_hand = Path::new("built").join(super::PROGRAM);
-        assert_eq!(RELEASE.refuses(&by_hand, panel, other), None);
-        assert_eq!(RELEASE.refuses(&own, panel, 0), None);
+        assert_eq!(release.refuses(&by_hand, panel, other), None);
+        assert_eq!(release.refuses(&own, panel, 0), None);
     }
 
     /// Only the program of another release downloaded beside this one is one this release

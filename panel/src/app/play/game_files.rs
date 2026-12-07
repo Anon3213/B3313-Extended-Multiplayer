@@ -533,8 +533,8 @@ impl Panel {
                 "Recompiled game",
                 preferences.recomp.as_deref(),
                 "None: the game plays in Parallel Launcher's emulator",
-                "Picks the recompiled game, a program made from one version's multiplayer ROM, \
-                 to play in place of the emulator; it plays that ROM alone"
+                "Picks the recompiled game, a program made for this version's multiplayer ROMs, \
+                 to play in place of the emulator; it plays those ROMs alone"
                     .to_owned(),
             ),
         };
