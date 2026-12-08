@@ -1069,6 +1069,12 @@ pub fn start_level<M: ProcessMemory>(ram: &N64Ram<'_, M>, level: i16) -> io::Res
 /// Has the game take Mario to warp node `node` of `area` of `level`, which must be a node that
 /// area has: one it lacks stops the game.
 ///
+/// The play mode is written first. A frame that begins in the normal mode with a warp already
+/// set (`warp_area`, the first thing it does) puts Mario at that node of the area he is in, as
+/// for a warp within it: where the area lacks the node the game stops, and where it has it the
+/// warp is used up there and the mode written next waits for one that never comes, the game
+/// held between areas. In the change of level's mode with no warp set, a frame only waits.
+///
 /// # Errors
 /// Fails if the game's memory cannot be written.
 pub fn warp<M: ProcessMemory>(
@@ -1077,11 +1083,11 @@ pub fn warp<M: ProcessMemory>(
     area: u8,
     node: u8,
 ) -> io::Result<()> {
+    write_upper_half(ram, PLAY_MODE_WORD, PLAY_MODE_CHANGE_LEVEL)?;
     ram.write(
         WARP_DEST,
         &[WARP_TYPE_CHANGE_LEVEL, level, area, node, 0, 0, 0, 0],
-    )?;
-    write_upper_half(ram, PLAY_MODE_WORD, PLAY_MODE_CHANGE_LEVEL)
+    )
 }
 
 /// Puts the local Mario at `position`, from where he falls to the floor below it.
@@ -1419,9 +1425,19 @@ mod tests {
         let ram = N64Ram::new(&process, BASE);
         write(&ram, PLAY_MODE_WORD, 0x0000_7777)?;
         write(&ram, LEVEL_TO_START_WORD, 0x0000_0005)?;
+        process.written.take();
         warp(&ram, 9, 2, 0x0A)?;
         assert_eq!(ram.read_u32(WARP_DEST)?, 0x0109_020A);
         assert_eq!(ram.read_u32(PLAY_MODE_WORD)?, 0x0004_7777);
+        // The mode before the warp, never the other way round: see `warp`.
+        let words = process
+            .written
+            .take()
+            .into_iter()
+            .map(|offset| u32::try_from(offset & !3).map(|word| 0x8000_0000 | word))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)?;
+        assert_eq!(words, [PLAY_MODE_WORD, WARP_DEST]);
 
         start_level(&ram, 13)?;
         assert_eq!(ram.read_u32(WARP_DEST)?, 0);

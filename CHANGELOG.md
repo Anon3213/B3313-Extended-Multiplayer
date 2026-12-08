@@ -151,6 +151,11 @@ other of new games, so each must be this version or newer.
   role, as with a wrong password, and the panel and `b3313-bridge` refuse such a password
   before the game is started, in words that say what it may hold: up to 64 letters, digits,
   punctuation and spaces.
+- **Fixed: a warp now and then stopped the game, or left it between areas.** A `/warp`,
+  `/goto` or `/follow`, a game's trip or a bot's warp that came as a frame began could put
+  Mario in the area he was leaving, at a place only the other area has: the emulator froze or
+  the recompiled program closed, about once in a dozen warps between some areas, and where
+  that area had such a place too, the game stood still there for good.
 - **Fixed: `/end game` ended the session.** A chat command that takes nothing, such as `/end`,
   `/list` or `/endgame`, now refuses words after it, as the console does, and `/end` with
   words after it points to `/endgame`.
