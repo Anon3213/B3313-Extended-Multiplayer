@@ -2,7 +2,7 @@
 
 What each version changed, newest first. Versions of the same protocol play together. A
 version that changed it says it does not play with the ones before it, as 0.2.1, 0.3.0, 0.4.1,
-0.5.1 and 0.6.0 do, and every version after it plays with it until the next that says so:
+0.5.1 and 0.6.1 do, and every version after it plays with it until the next that says so:
 0.1.0 to 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
 From 0.5.1 on, versions follow [Semantic Versioning](https://semver.org/). What a version
@@ -13,7 +13,11 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.6.x versions
 play together, and the next that does not will be 0.7.0.
 
-## 0.6.0
+## 0.6.1
+
+0.6.0 was never published: its build stopped at a check of the panel's code that only the
+Linux build fails. This is that version with that mended, and with Lua mods in the recompiled
+game.
 
 It does not play with the versions before it: its servers and players' programs can tell each
 other of new games, so each must be this version or newer.
