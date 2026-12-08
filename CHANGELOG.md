@@ -96,11 +96,14 @@ other of new games, so each must be this version or newer.
   settings from the release you played last (or else each file from the release where it is
   newest); a file that could not be copied over is said, and the release is unpacked again
   at the next try, which copies again what you changed since. The release it downloads,
-  B3313 Recompiled 0.2.0, plays all three versions of B3313, each only as the multiplayer
+  B3313 Recompiled 0.3.0, plays all three versions of B3313, each only as the multiplayer
   ROM this version builds; were a release not to play one, **Download** would be turned off
   for it, its tip saying why, and Join refused before anything starts. Where one of B3313's
   own traps stops the game, as its crashing 1-up does, the emulator freezes and the
-  recompiled program closes. Its saves are copied aside before each join like the emulator's, from `%LOCALAPPDATA%\B3313Recompiled\saves` for one
+  recompiled program closes. Since its release 0.3.0 it runs Lua mods written for sm64coopdx,
+  from a `lua-mods` folder beside it that **Mods…** on the Play page makes and opens. A mod
+  changes your own game alone: nothing it adds is sent to the other players, who may play in
+  the emulator, without mods, or with mods of their own. Its saves are copied aside before each join like the emulator's, from `%LOCALAPPDATA%\B3313Recompiled\saves` for one
   built without `portable.txt`. Its players and the emulator's play together. A bot can't
   take its picture, and it can't join a server that keeps the save its players play. A
   program that refuses the ROM is reported in its own words.
