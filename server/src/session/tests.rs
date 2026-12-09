@@ -2421,10 +2421,7 @@ fn every_player_is_sent_the_rules_as_they_join_and_again_when_the_host_changes_t
     // Anyone may ask what they are.
     say(&mut session, 1, 2, "/rules", now);
     let listed = chat_for(&mut session, 1, now).join(" ");
-    assert!(
-        listed.contains("Warps are turned off; bots are turned off"),
-        "{listed}"
-    );
+    assert!(listed.contains("Turned off: warps and bots."), "{listed}");
 
     // The server's owner changes them too, with nobody's name to it.
     assert_eq!(session.set_rule(Rule::Bots, true, None), Ok(()));

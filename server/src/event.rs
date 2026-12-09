@@ -780,7 +780,7 @@ mod tests {
         let text = status.to_string();
         assert!(text.contains("16 of 16 (watch) players"), "{text}");
         assert!(
-            text.contains("Warps are turned off; bots are allowed"),
+            text.contains("Allowed: bots, hits, mods and modwrites. Turned off: warps."),
             "{text}"
         );
         assert!(text.contains("1.5 kB/s out, 800 B/s in"), "{text}");

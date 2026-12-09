@@ -15,6 +15,7 @@ pub mod invite;
 pub mod joining;
 pub mod metrics;
 pub mod mode;
+pub mod mods;
 pub mod objects;
 pub mod ping;
 pub mod progress;
@@ -34,6 +35,7 @@ pub use mode::{
     HideAndSeek, Hunt, HuntPhase, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet, Race, RoundPhase, Tag,
     TagPhase, WhereAmI,
 };
+pub use mods::ModMessage;
 pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
 pub use rules::{Rule, Rules};
@@ -768,6 +770,9 @@ pub enum Packet {
     /// The session's timer and each player's stars since it was last reset, whole: sent as a
     /// player joins, whenever either changes, and again now and then, as the rules are.
     Timer(Timer),
+    /// What the recompiled game's mods share, between a player's program and the server only if
+    /// both listed `Feature::Mods` (`mods`).
+    Mods(ModMessage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -894,6 +899,7 @@ impl Packet {
                 out.push(KIND_TIMER);
                 timer::encode(out, timer);
             }
+            Self::Mods(message) => message.encode(out),
         }
     }
 
@@ -939,6 +945,7 @@ impl Packet {
             | Self::Stars(_)
             | Self::Reached { .. }
             | Self::Timer(_) => None,
+            Self::Mods(_) => Some(Feature::Mods),
         }
     }
 
@@ -1150,6 +1157,9 @@ impl Packet {
             KIND_STARS => Self::Stars(reader.stars()?),
             KIND_REACHED => reader.reached()?,
             KIND_TIMER => Self::Timer(reader.timer()?),
+            kind if mods::KINDS.contains(&kind) => {
+                Self::Mods(ModMessage::decode(kind, &mut reader)?)
+            }
             _ => return Err(DecodeError::Malformed),
         };
         if reader.0.is_empty() {
@@ -2111,6 +2121,8 @@ mod tests {
             timer(),
         ]);
         packets.extend(mode_packets());
+        let mods = crate::mods::tests::every_mod_message();
+        packets.extend(mods.into_iter().map(Packet::Mods));
         packets
     }
 

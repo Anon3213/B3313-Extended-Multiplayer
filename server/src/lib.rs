@@ -21,6 +21,7 @@ pub mod key_file;
 mod kind;
 mod limits;
 mod mode;
+mod mods;
 pub mod movement;
 pub mod objects;
 pub mod people;

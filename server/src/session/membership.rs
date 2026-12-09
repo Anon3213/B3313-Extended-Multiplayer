@@ -305,6 +305,7 @@ impl Session {
                 }
             }
             self.objects.forget(id);
+            self.mods.lost(id);
             self.mode.lost(id);
             self.timer.lost(id);
             self.people.leave(id, how);

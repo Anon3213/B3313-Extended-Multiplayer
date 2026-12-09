@@ -129,13 +129,20 @@ pub(crate) fn changed(who: &str, rule: Rule, allowed: bool) -> String {
     }
 }
 
-/// What `/rules` says, and `status`: each rule and whether it is allowed.
+/// What `/rules` says, and `status`: the rules allowed, then those turned off, so that a line
+/// of the chat holds them all.
 pub(crate) fn listing(rules: Rules) -> String {
-    let each: Vec<String> = Rule::ALL
-        .iter()
-        .map(|&rule| format!("{} {}", rule.word(), standing(rules.allows(rule))))
-        .collect();
-    format!("{}.", capitalized(&each.join("; ")))
+    let (allowed, off): (Vec<Rule>, Vec<Rule>) =
+        Rule::ALL.iter().partition(|&&rule| rules.allows(rule));
+    let words = |rules: &[Rule]| {
+        let words: Vec<&str> = rules.iter().map(|rule| rule.word()).collect();
+        listed(&words, "and")
+    };
+    match (allowed.is_empty(), off.is_empty()) {
+        (_, true) => format!("Allowed: {}.", words(&allowed)),
+        (true, _) => format!("Turned off: {}.", words(&off)),
+        _ => format!("Allowed: {}. Turned off: {}.", words(&allowed), words(&off)),
+    }
 }
 
 /// What a player who joins is told of the rules, if any is turned off: nothing otherwise.
@@ -234,10 +241,9 @@ mod tests {
         assert_eq!(for_joiner(Rules::ALLOWED), None, "nothing to say");
         let warps = for_joiner(Rules::ALLOWED.with(Rule::Warps, false));
         assert!(warps.is_some_and(|line| line.contains("warps are turned off")));
-        assert!(
-            for_joiner(off)
-                .is_some_and(|line| line.contains("warps, bots and hits are turned off"))
-        );
+        assert!(for_joiner(off).is_some_and(|line| {
+            line.contains("warps, bots, hits, mods and modwrites are turned off")
+        }));
         let two = for_joiner(
             Rules::ALLOWED
                 .with(Rule::Bots, false)
@@ -246,7 +252,15 @@ mod tests {
         assert!(two.is_some_and(|line| line.contains(" bots and hits are turned off")));
         assert_eq!(
             listing(Rules::ALLOWED.with(Rule::Bots, false)),
-            "Warps are allowed; bots are turned off; hits are allowed."
+            "Allowed: warps, hits, mods and modwrites. Turned off: bots."
+        );
+        assert_eq!(
+            listing(Rules::ALLOWED),
+            "Allowed: warps, bots, hits, mods and modwrites."
+        );
+        assert_eq!(
+            listing(off),
+            "Turned off: warps, bots, hits, mods and modwrites."
         );
     }
 }

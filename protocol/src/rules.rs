@@ -21,11 +21,24 @@ pub enum Rule {
     /// refuses every hit but those a game being played makes something of, as a hunter's on a
     /// runner.
     Hits,
+    /// The recompiled game's mods sharing their tables and messages between the games that run
+    /// them (`crate::mods`). Turned off, the server shares nothing of any mod.
+    Mods,
+    /// A game writing a mod's tables beyond its own player's. Turned off, the server takes a
+    /// game's writes to its own player's table alone, and to the global table only from the
+    /// game that is the mod's authority.
+    ModWrites,
 }
 
 impl Rule {
     /// Every rule, in the order they are listed.
-    pub const ALL: [Self; 3] = [Self::Warps, Self::Bots, Self::Hits];
+    pub const ALL: [Self; 5] = [
+        Self::Warps,
+        Self::Bots,
+        Self::Hits,
+        Self::Mods,
+        Self::ModWrites,
+    ];
 
     /// The rule's bit in `Rules`, which is set while it is turned off.
     const fn bit(self) -> u8 {
@@ -33,6 +46,8 @@ impl Rule {
             Self::Warps => 1,
             Self::Bots => 2,
             Self::Hits => 4,
+            Self::Mods => 8,
+            Self::ModWrites => 16,
         }
     }
 
@@ -43,6 +58,8 @@ impl Rule {
             Self::Warps => "warps",
             Self::Bots => "bots",
             Self::Hits => "hits",
+            Self::Mods => "mods",
+            Self::ModWrites => "modwrites",
         }
     }
 
@@ -62,6 +79,8 @@ impl Rule {
             Self::Warps => "/warp, /goto, /follow and bots' warps",
             Self::Bots => "programs playing a game, bot games among them",
             Self::Hits => "players' hits on each other, but those a game counts",
+            Self::Mods => "the recompiled game's mods sharing what they keep",
+            Self::ModWrites => "a game writing a mod's tables beyond its own player's",
         }
     }
 }

@@ -104,6 +104,7 @@ impl Session {
                 self.take_progress(index, &report, now);
                 None
             }
+            (Packet::Mods(message), Some(index)) => self.receive_mods(index, message, now),
             (
                 Packet::Objects {
                     level,

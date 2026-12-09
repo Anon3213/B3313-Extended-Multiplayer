@@ -464,12 +464,14 @@ mod tests {
             );
             assert!(!names_a_player("forbid"));
         }
+        // A word that names no rule is told every rule's.
+        let names_every_rule = |why: &str| Rule::ALL.iter().all(|rule| why.contains(rule.word()));
         for line in ["/forbid", "/allow dancing"] {
             let why = read(line).err().unwrap_or_default();
-            assert!(why.contains("warps, bots or hits"), "{line}: {why}");
+            assert!(names_every_rule(&why), "{line}: {why}");
         }
         let why = Command::parse("forbid dancing").err().unwrap_or_default();
-        assert!(why.contains("warps, bots or hits"), "{why}");
+        assert!(names_every_rule(&why), "{why}");
         // The ping's other word means the same.
         assert_eq!(read("/mark"), read("/ping"));
     }

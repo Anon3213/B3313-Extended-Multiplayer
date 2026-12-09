@@ -68,6 +68,7 @@ impl ArrangedPage {
             panel("recent", "Recent files"),
             panel("session", "Session"),
             panel("combat", "Combat"),
+            panel("mods", "Mods"),
             panel("movement checks", "Movement checks"),
             panel("rate limits", "Rate limits"),
             panel("bans", "Bans"),

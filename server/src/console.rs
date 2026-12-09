@@ -17,7 +17,8 @@ pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or
                         whereami [3 rounds] [15s] [4m] | tag [player] [3m] | endgame | \
                         timer [start | stop | reset] | invite \
                         | restart | end. A player is their number from list, or their name; a \
-                        rule is warps, bots or hits, which status shows; hide starts \
+                        rule is warps, bots, hits, mods or modwrites, which status shows; \
+                        hide starts \
                         hide-and-seek, \
                         the player named among the first seekers, with seconds to hide and \
                         minutes to seek; race starts a race to one star the players collected, \

@@ -21,7 +21,7 @@ pub struct Setting {
 
 /// Every setting, in the order `Config::format` writes them. A rule of `b3313_protocol::Rule`
 /// is set by `allow_` and its word.
-pub const SETTINGS: [Setting; 17] = [
+pub const SETTINGS: [Setting; 19] = [
     Setting {
         key: "max_players",
         help: "Players admitted at once (1-16).",
@@ -58,7 +58,7 @@ pub const SETTINGS: [Setting; 17] = [
     Setting {
         key: "packets_per_second",
         help: "Messages per second taken from each player, however few packets carry them; more \
-               are dropped (40-1000). A game in play sends about 60, so under 100 drops some of \
+               are dropped\n(40-1000). A game in play sends about 60, so under 100 drops some of \
                an ordinary player's.",
     },
     Setting {
@@ -131,6 +131,22 @@ pub const SETTINGS: [Setting; 17] = [
                runner, a seeker's on a hider, and the\nhit of whoever is it in tag. The host \
                changes it for a session with /allow hits and /forbid hits.\nThe server \
                refuses them itself, so no player's program can get around it.",
+    },
+    Setting {
+        key: "allow_mods",
+        help: "yes lets the recompiled game's Lua mods share what they keep between the games \
+               that run the\nsame mod, as sm64coopdx's sync tables and packets do. no has the \
+               server share nothing of any mod:\neach game plays its mods alone. The host \
+               changes it for a session with /allow mods and\n/forbid mods. The server shares \
+               them, so no player's program can get around it.",
+    },
+    Setting {
+        key: "allow_modwrites",
+        help: "yes lets a game write any of a mod's tables, as in sm64coopdx. no has the \
+               server take a game's\nwrites to its own player's table alone, and to the mod's \
+               global table only from the game that\nis the mod's authority, the one longest \
+               in it: no game can then change another's state. The host\nchanges it for a \
+               session with /allow modwrites and /forbid modwrites.",
     },
 ];
 

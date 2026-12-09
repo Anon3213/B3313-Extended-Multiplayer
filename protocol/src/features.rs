@@ -31,7 +31,7 @@ impl Features {
     pub const NONE: Self = Self(0);
 
     /// What this build of the programs can do. Both programs of one build have the same.
-    pub const OURS: Self = Self::NONE;
+    pub const OURS: Self = Self::NONE.with(Feature::Mods);
 
     /// The set with `feature` added.
     #[must_use]

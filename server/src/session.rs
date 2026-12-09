@@ -8,12 +8,14 @@
 //! - `outbound`: what goes to each player on a tick, and the reports;
 //! - `membership`: joining, saying who one is, coming back, and leaving;
 //! - `chat`: what players type, the chat's commands, roles and the server owner's lines;
-//! - `games`: the games a session plays, and its timer.
+//! - `games`: the games a session plays, and its timer;
+//! - `mods`: the recompiled game's mods, shared between the games that run them.
 
 mod chat;
 mod games;
 mod inbound;
 mod membership;
+mod mods;
 mod outbound;
 mod player;
 
@@ -140,6 +142,8 @@ pub struct Session {
     arrivals: Arrivals,
     /// The session's timer and each player's stars since it was reset.
     timer: SessionTimer,
+    /// The mods its players' games run, and what they share.
+    mods: crate::mods::Mods,
 }
 
 impl Session {
@@ -404,6 +408,7 @@ impl Session {
         outgoing.extend(self.news_for_each((resend, quiet_resend), now));
         outgoing.extend(self.object_updates(now));
         outgoing.extend(self.progress_updates());
+        outgoing.extend(self.mods_turn(now));
         for (index, slot) in self.players.iter().enumerate() {
             if let (Some(player), Some(id)) = (slot, Self::id(index)) {
                 let packets = self.people.packets_for(id, resend, quiet_resend);

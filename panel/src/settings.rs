@@ -109,6 +109,41 @@ const HITS: [Choice; 2] = [
     },
 ];
 
+/// Whether the recompiled game's mods share what they keep: the setting `allow_mods`.
+const MODS: [Choice; 2] = [
+    Choice {
+        value: "yes",
+        label: "Shared",
+        meaning: "Games that run the same Lua mod in the recompiled game share its tables and \
+                  messages, as in sm64coopdx. The host can turn it off for a session with \
+                  /forbid mods.",
+    },
+    Choice {
+        value: "no",
+        label: "Turned off",
+        meaning: "The server shares nothing of any mod, and each game plays its mods alone, \
+                  until the host allows them with /allow mods. The server does it itself, so no \
+                  player's program can get around it.",
+    },
+];
+
+/// Whether a game may write any of a mod's tables: the setting `allow_modwrites`.
+const MOD_WRITES: [Choice; 2] = [
+    Choice {
+        value: "yes",
+        label: "Any table",
+        meaning: "A game running a mod writes any of its tables, as in sm64coopdx. The host can \
+                  turn it off for a session with /forbid modwrites.",
+    },
+    Choice {
+        value: "no",
+        label: "Its own",
+        meaning: "The server takes a game's writes to its own player's table alone, and to the \
+                  mod's global table only from the game longest in the mod, so no game changes \
+                  another's state, until the host allows it with /allow modwrites.",
+    },
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     /// The setting's key in a config file.
@@ -142,7 +177,7 @@ const fn number(key: &'static str, label: &'static str, unit: &'static str) -> F
 }
 
 /// How the editor lays the settings out; every one of `SETTINGS` appears once.
-pub const GROUPS: [Group; 6] = [
+pub const GROUPS: [Group; 7] = [
     Group {
         title: "Session",
         detail: None,
@@ -182,6 +217,22 @@ pub const GROUPS: [Group; 6] = [
             },
             number("max_hit_distance", "Hit reach", "units"),
             number("min_hit_interval_ms", "Time between hits", "ms"),
+        ],
+    },
+    Group {
+        title: "Mods",
+        detail: None,
+        fields: &[
+            Field {
+                key: "allow_mods",
+                label: "Mods' shared data",
+                kind: FieldKind::Choice(&MODS),
+            },
+            Field {
+                key: "allow_modwrites",
+                label: "Who writes a mod's tables",
+                kind: FieldKind::Choice(&MOD_WRITES),
+            },
         ],
     },
     Group {

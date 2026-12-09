@@ -28,6 +28,16 @@ It does not play with the versions before it: its servers and players' programs 
 - **Later additions need no new protocol.** Programs now tell each other as they join what
   they can do, and one is never sent what the other cannot read, so a later version can add
   to what is sent and still play with this one.
+- **The server shares the recompiled game's mods.** Servers now keep and pass on what each
+  sm64coopdx mod shares (its sync tables, and the messages it sends) between the games that run
+  the same mod, in one order for everyone, so no game sees a state the others never saw. Two
+  rules decide it: `allow_mods` turns the sharing off, and `allow_modwrites = no` lets a game
+  write only its own player's part of a mod's tables, and the mod's global table only from the
+  game longest in it. The host changes them with `/forbid mods`, `/forbid modwrites` and
+  `/allow`, as the other rules; the panel shows them under **Mods** on **Server settings**. The
+  recompiled game's side of it comes with a later release of B3313 Recompiled.
+- `/rules` and the console's `status` now say the rules allowed and those turned off as two
+  lists, "Allowed: warps, bots and hits. Turned off: mods.", which fits a line of the chat.
 
 ## 0.6.1
 

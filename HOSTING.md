@@ -284,7 +284,7 @@ There are two roles in charge of a session, and they're easy to confuse:
 - The **server owner** runs the server and can do everything, from outside the game. They
   don't need to be playing. Their chat messages are marked `[Server]`.
 - The **host** is one of the players, marked with a gold crown. They can appoint moderators,
-  remove players, hand the host role on, turn warps, bots and hits off or on, start and end
+  remove players, hand the host role on, turn the session's rules off or on, start and end
   games, start, stop and reset the timer, and end the session, all from the chat.
 
 When you host from the panel and join your own server, you are both: you speak as `[Server]`
@@ -309,6 +309,22 @@ A session allows all three unless you or its host say otherwise:
   version's session). Without a version's word it is for every session, and for those begun
   later until the server stops; the settings file is not changed. `status` says what each
   session allows, and anyone can type `/rules` in the chat.
+
+### Mods
+
+The recompiled game runs Lua mods made for sm64coopdx, and the server shares what each mod
+keeps (its sync tables) and the messages it sends between the games that run the same mod.
+The server only keeps and passes on what the games write, in one order for everyone, so every
+game running a mod holds the same tables. Two rules, set and changed as those above, decide it:
+
+- `allow_mods` (**Mods' shared data** under **Mods**; `/forbid mods`): turned off, the server
+  shares nothing of any mod, and each game plays its mods alone.
+- `allow_modwrites` (**Who writes a mod's tables**; `/forbid modwrites`): turned off, the server
+  takes a game's writes to its own player's table alone, and to a mod's global table only from
+  the game that is the mod's authority, the one longest in it. So no player's game can change
+  another's state. sm64coopdx lets any game write any table, which is the default here too.
+
+The server enforces both itself, so no player's program can get around them.
 
 Everyone in the session is told in the chat when one changes, and a player who joins is told
 if any is turned off. With warps turned off, `/warp`, `/goto` and `/follow` are refused and
@@ -393,14 +409,14 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | Command | What it does |
 |---|---|
 | `list` | Lists who is in the session: numbers, names, roles, addresses, how long they've been in, and their connection |
-| `status` | Sums the session up: players, the host, the game, tick times, traffic, password, bans, and whether warps, bots and hits are allowed |
+| `status` | Sums the session up: players, the host, the game, tick times, traffic, password, bans, and which rules are allowed |
 | `kick <player>` | Removes a player |
 | `ban <player or IP>` | Removes a player and keeps their IP address out; nothing is kept for anyone whose connection dropped there |
 | `unban <IP>` | Lets a banned IP address in again |
 | `bans` | Lists the banned IP addresses |
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
-| `forbid <rule>`, `allow <rule>` | Turns warps, bots or hits off, or allows them again (see [Warps, bots and hits](#warps-bots-and-hits)) |
+| `forbid <rule>`, `allow <rule>` | Turns a rule off, or allows it again: `warps`, `bots`, `hits` (see [Warps, bots and hits](#warps-bots-and-hits)), `mods` or `modwrites` (see [Mods](#mods)) |
 | `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `hunt [players] [2 runners] [3 stars] [1 life] [20m]`, `whereami [3 rounds] [15s] [4m]`, `tag [player] [3m]`, `endgame` | Starts a game of hide-and-seek, a race to one star, a hunt, "Where am I?" or tag, or ends the one being played (see [Games](#games)) |
 | `timer [start \| stop \| reset]` | Says what the session's timer reads and each player's stars since it was reset, or starts it, stops it, or sets it back to 0:00, running, with stars counted afresh |
 | `say <message>` | Sends a message to everyone as `[Server]` |
