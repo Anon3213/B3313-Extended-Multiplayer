@@ -71,7 +71,7 @@ impl ProgressSync {
         };
         let gains = self.gains(file, &progress);
         if self.is_due(&gains, now) {
-            connection.send_progress(&gains)?;
+            connection.send_progress(&gains);
             self.sent = Some((gains, now));
         }
         Ok(())

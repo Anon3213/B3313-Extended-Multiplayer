@@ -7,6 +7,7 @@ use crate::limits::holder_of;
 use crate::sessions::Sessions;
 use crate::{Command, Config, Event, Order, Report, TICK_INTERVAL};
 use b3313_protocol::{MAX_DATAGRAM_SIZE, Packet, PlayerId, RemoveReason, is_oversized_datagram};
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -362,13 +363,30 @@ fn receive_waiting(
             Err(error) => return Err(error),
         };
         let data = buffer.get(..length).unwrap_or_default();
-        if let Some(reply) = gate.receive(sessions, from, data, Instant::now()) {
+        for reply in gate.receive(sessions, from, data, Instant::now()) {
             // UDP gives no delivery promise anyway; the client resends Hello.
             let _ = socket.send_to(&reply, from);
             sessions.record_sent(from, reply.len());
         }
     }
     Ok(false)
+}
+
+/// A tick's messages gathered for each receiver, in the order the receivers first appear and
+/// each one's in the order sent, so that each goes out bundled in as few datagrams as hold them.
+fn by_receiver(outgoing: Vec<(SocketAddr, Packet)>) -> Vec<(SocketAddr, Vec<Packet>)> {
+    let mut gathered: Vec<(SocketAddr, Vec<Packet>)> = Vec::new();
+    let mut place: HashMap<SocketAddr, usize> = HashMap::new();
+    for (address, packet) in outgoing {
+        let at = *place.entry(address).or_insert_with(|| {
+            gathered.push((address, Vec::new()));
+            gathered.len() - 1
+        });
+        if let Some((_, messages)) = gathered.get_mut(at) {
+            messages.push(packet);
+        }
+    }
+    gathered
 }
 
 /// How long the serve loop sleeps before its next turn, `until_tick` being the time left
@@ -421,8 +439,8 @@ pub fn serve_with_console(
         let now = Instant::now();
         if now >= next_tick {
             let rate_limited = gate.take_rate_limited();
-            for (address, packet) in sessions.tick(now) {
-                if let Some(sealed) = gate.seal(address, &packet) {
+            for (address, messages) in by_receiver(sessions.tick(now)) {
+                for sealed in gate.seal_all(address, &messages) {
                     let _ = socket.send_to(&sealed, address);
                     sessions.record_sent(address, sealed.len());
                 }

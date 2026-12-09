@@ -854,12 +854,12 @@ impl People {
         connection: &mut Connection,
         input: &Receiver<Input>,
         now: Instant,
-    ) -> io::Result<()> {
+    ) {
         let due = self
             .last_introduction
             .is_none_or(|sent| now.saturating_duration_since(sent) >= INTRODUCTION_INTERVAL);
         if !self.listed && due {
-            connection.introduce(self.name.as_ref(), self.outfit, &self.host_password)?;
+            connection.introduce(self.name.as_ref(), self.outfit, &self.host_password);
             self.last_introduction = Some(now);
         }
         for given in input.try_iter() {
@@ -873,7 +873,7 @@ impl People {
                 Input::Wear(outfit) => {
                     // Also what an introduction still to be heard says, so the two agree.
                     self.outfit = Some(outfit);
-                    connection.wear(outfit)?;
+                    connection.wear(outfit);
                     self.wanted = Some((outfit, now));
                 }
             }
@@ -886,10 +886,9 @@ impl People {
             && !self.game.dresses()
             && now.saturating_duration_since(asked) >= INTRODUCTION_INTERVAL
         {
-            connection.wear(outfit)?;
+            connection.wear(outfit);
             self.wanted = Some((outfit, now));
         }
-        Ok(())
     }
 
     /// Takes the roster and the chat lines the server sent, and reports them.
@@ -1312,7 +1311,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut roster = Vec::new();
         while Instant::now() < deadline {
-            people.send(connection, input, Instant::now())?;
+            people.send(connection, input, Instant::now());
             let mut received = connection.poll(Instant::now() + Duration::from_millis(33))?;
             people.receive(connection.player(), &mut received, &mut |event| {
                 if let super::Event::Roster(listed) = event {
@@ -1603,7 +1602,7 @@ mod tests {
             scope.spawn(|| serve(&socket, Config::default(), &stop, |_| {}));
             let _stopping = StopOnDrop(&stop);
             let mut connection = Connection::join(address, "", 0)?;
-            people.send(&mut connection, &input, Instant::now())?;
+            people.send(&mut connection, &input, Instant::now());
             let orders = people.take_orders();
             assert_eq!(
                 orders.first(),
@@ -1708,8 +1707,8 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut heard = Vec::new();
             while heard.is_empty() && Instant::now() < deadline {
-                people.send(&mut connection, &mpsc::channel().1, Instant::now())?;
-                connection.send_says()?;
+                people.send(&mut connection, &mpsc::channel().1, Instant::now());
+                connection.send_says();
                 let mut received = connection.poll(Instant::now() + Duration::from_millis(33))?;
                 // From a player: the server's own line that this one joined is not it.
                 people.receive(me, &mut received, &mut |event| {

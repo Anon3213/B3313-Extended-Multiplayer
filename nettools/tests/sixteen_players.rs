@@ -43,7 +43,8 @@ fn run(server: SocketAddr) -> io::Result<()> {
         .map(|_| Connection::join(server, "", 0))
         .collect::<io::Result<Vec<_>>>()?;
     for player in &mut players {
-        player.send_state(marked_state(player.player()))?;
+        player.send_state(marked_state(player.player()));
+        player.flush()?;
     }
 
     let latecomer = Connection::join(server, "", 0).err();

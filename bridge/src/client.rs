@@ -8,11 +8,12 @@ use crate::objects::ObjectNews;
 use b3313_protocol::metrics::{LinkMeter, LinkReport};
 use b3313_protocol::secure::{Channel, PublicKey, Token};
 use b3313_protocol::{
-    Ack, ChatLine, Claim, Coin, Hit, HitKind, Hurt, Inbox, Interaction, MAX_COIN_VALUE,
+    Ack, ChatLine, Claim, Coin, Features, Hit, HitKind, Hurt, Inbox, Interaction, MAX_COIN_VALUE,
     MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET, MAX_INTERACTIONS_PER_PACKET,
     MAX_STARS_PER_PACKET, Message, Mode, Name, ObjectState, Outbox, Outfit, Packet, Ping, PlayerId,
     PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason, RosterEntry, Rules, Sighting,
     Star, StarNews, Stream, Terms, Timer, UNCOUNTED_COIN, WorldInputs, game, is_oversized_datagram,
+    seal_all, unbundle,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -150,6 +151,11 @@ pub struct Connection {
     stars: Outbox<StarNews>,
     /// The streams of events from the server taken since they were last acknowledged.
     acks_due: AcksDue,
+    /// What both this program and the server can do, as the handshake listed it: messages of
+    /// no other feature are sent.
+    features: Features,
+    /// What was sent since the last `flush`, to go out bundled.
+    outgoing: Vec<Packet>,
 }
 
 /// The streams whose events the bridge has taken and has yet to tell the server of, and when
@@ -471,9 +477,14 @@ impl Connection {
         let playing = playing.into();
         let shaken = Self::shake_hands(server, password, playing, limit, go_on)?;
         match Packet::decode(&shaken.payload) {
-            Ok(Packet::Welcome { player, token }) => {
+            Ok(Packet::Welcome {
+                player,
+                token,
+                features,
+            }) => {
                 let met = shaken.met;
-                let mut joined = Self::joined(shaken.socket, (player, token), shaken.channel, met)?;
+                let welcome = (player, token, features);
+                let mut joined = Self::joined(shaken.socket, welcome, shaken.channel, met)?;
                 match key {
                     Some(expected) if expected != met => {
                         // It has this player down as joined: free the place.
@@ -514,8 +525,13 @@ impl Connection {
         let met = shaken.met;
         let terms = match Packet::decode(&shaken.payload) {
             Ok(Packet::Terms(terms)) => terms,
-            Ok(Packet::Welcome { player, token }) => {
-                Self::joined(shaken.socket, (player, token), shaken.channel, met)?.leave();
+            Ok(Packet::Welcome {
+                player,
+                token,
+                features,
+            }) => {
+                let welcome = (player, token, features);
+                Self::joined(shaken.socket, welcome, shaken.channel, met)?.leave();
                 Terms::default()
             }
             Ok(Packet::Rejected(reason)) => return Err(refusal(reason, game)),
@@ -530,9 +546,11 @@ impl Connection {
         }
     }
 
+    /// The connection the server welcomed this player to, as `player` with `token`, saying it
+    /// can do `features`.
     fn joined(
         socket: UdpSocket,
-        (player, token): (PlayerId, Token),
+        (player, token, features): (PlayerId, Token, Features),
         channel: Channel,
         server_key: PublicKey,
     ) -> io::Result<Self> {
@@ -562,26 +580,20 @@ impl Connection {
             said: Inbox::default(),
             stars: Outbox::default(),
             acks_due: AcksDue::default(),
+            features: features.shared(Features::OURS),
+            outgoing: Vec::new(),
         })
     }
 
     /// Tells the server who this player is: the name they chose, if any, and the host password,
     /// if this bridge has one. Sent until the server's roster lists this player.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn introduce(
-        &mut self,
-        name: Option<&Name>,
-        outfit: Option<Outfit>,
-        host_password: &str,
-    ) -> io::Result<()> {
-        self.send(&Packet::Introduce {
+    pub fn introduce(&mut self, name: Option<&Name>, outfit: Option<Outfit>, host_password: &str) {
+        self.send(Packet::Introduce {
             name: name.cloned(),
             outfit,
             host_password: host_password.to_owned(),
             returning: self.returning,
-        })
+        });
     }
 
     /// Takes this connection, which joins again, for the player of `before`, whose server
@@ -600,21 +612,15 @@ impl Connection {
 
     /// Tells the server the outfit this player now chooses. Nothing acknowledges it but the
     /// roster, so send it until that shows the outfit worn.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn wear(&mut self, outfit: Outfit) -> io::Result<()> {
-        self.send(&Packet::Wear(outfit))
+    pub fn wear(&mut self, outfit: Outfit) {
+        self.send(Packet::Wear(outfit));
     }
 
     /// Tells the server that a warp took this player's game to `level` and `area`, as a game's
     /// trip there would: a place it may send players to. Sent once; one lost is made good by
     /// the next warp there.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn reached(&mut self, (level, area): (i16, u8)) -> io::Result<()> {
-        self.send(&Packet::Reached { level, area })
+    pub fn reached(&mut self, (level, area): (i16, u8)) {
+        self.send(Packet::Reached { level, area });
     }
 
     /// Queues something this player typed; `send_says` carries it until the server has it.
@@ -630,13 +636,9 @@ impl Connection {
 
     /// Sends the oldest message the server has not acknowledged, if any. Call it once per send
     /// slot.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn send_says(&mut self) -> io::Result<()> {
-        match self.says.batch(1).pop() {
-            Some((id, text)) => self.send(&Packet::Say { id, text }),
-            None => Ok(()),
+    pub fn send_says(&mut self) {
+        if let Some((id, text)) = self.says.batch(1).pop() {
+            self.send(Packet::Say { id, text });
         }
     }
 
@@ -673,8 +675,7 @@ impl Connection {
             })
             .collect();
         if !acks.is_empty() {
-            // A socket that fails here fails the next send too, which reports it.
-            let _ = self.send(&Packet::Acks(acks));
+            self.send(Packet::Acks(acks));
         }
     }
 
@@ -698,15 +699,11 @@ impl Connection {
     }
 
     /// Sends the stars the server has not acknowledged, if any. Call it once per send slot.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn send_stars(&mut self) -> io::Result<()> {
-        if self.stars.is_empty() {
-            return Ok(());
+    pub fn send_stars(&mut self) {
+        if !self.stars.is_empty() {
+            let batch = self.stars.batch(MAX_STARS_PER_PACKET);
+            self.send(Packet::Stars(batch));
         }
-        let batch = self.stars.batch(MAX_STARS_PER_PACKET);
-        self.send(&Packet::Stars(batch))
     }
 
     #[must_use]
@@ -731,64 +728,76 @@ impl Connection {
     ///
     /// Call this or `keep_alive` once per `SEND_INTERVAL`: other bridges time this player's states
     /// by their sequence numbers.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn send_state(&mut self, state: PlayerState) -> io::Result<()> {
+    pub fn send_state(&mut self, state: PlayerState) {
         self.sequence = self.sequence.wrapping_add(1);
-        self.send(&Packet::State {
+        self.send(Packet::State {
             sequence: self.sequence,
             state,
-        })
+        });
     }
 
     /// Keeps this player in the session while the game has no state to send, as in menus.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn keep_alive(&mut self, away: bool) -> io::Result<()> {
+    pub fn keep_alive(&mut self, away: bool) {
         self.sequence = self.sequence.wrapping_add(1);
-        self.send(&Packet::Alive {
+        self.send(Packet::Alive {
             sequence: self.sequence,
             away,
-        })
+        });
     }
 
-    fn send(&mut self, packet: &Packet) -> io::Result<()> {
-        let (nonce, sealed) = self
-            .channel
-            .seal(&packet.encode())
-            .map_err(io::Error::other)?;
-        let encoded = Packet::Sealed { nonce, sealed }.encode();
-        match self.socket.send(&encoded) {
-            Err(error) if !is_lost_in_sending(&error) => Err(error),
-            // A packet not sent is counted as one lost on the way.
-            _ => {
-                self.meter.sent(encoded.len());
-                Ok(())
+    /// Queues `packet` to go with whatever else is sent before the next `flush`, as `poll` does
+    /// first: one datagram for all a send slot sends, where each message was one before. A
+    /// message of a feature the server did not list is never sent.
+    fn send(&mut self, packet: Packet) {
+        if packet
+            .feature()
+            .is_none_or(|feature| self.features.has(feature))
+        {
+            self.outgoing.push(packet);
+        }
+    }
+
+    /// Sends what was queued, bundled, in as few datagrams as hold it. A poll does it first, so
+    /// only what must leave before this connection's next poll needs it.
+    ///
+    /// # Errors
+    /// Fails if the socket fails, or the channel's nonces are used up.
+    pub fn flush(&mut self) -> io::Result<()> {
+        if self.outgoing.is_empty() {
+            return Ok(());
+        }
+        let messages = std::mem::take(&mut self.outgoing);
+        let leaving = Instant::now();
+        for message in &messages {
+            if let Packet::Ping { id } = message
+                && let Some((_, sent)) = self.pings.iter_mut().find(|(ping, _)| ping == id)
+            {
+                *sent = leaving;
             }
         }
+        for datagram in seal_all(&mut self.channel, &messages).map_err(io::Error::other)? {
+            match self.socket.send(&datagram) {
+                Err(error) if !is_lost_in_sending(&error) => return Err(error),
+                // A datagram not sent is counted as one lost on the way.
+                _ => self.meter.sent(datagram.len()),
+            }
+        }
+        Ok(())
     }
 
     /// Offers this game's world to the session, which adopts it if this player is the world
     /// owner, the player longest in the session.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn offer_world(&mut self, world: &WorldInputs) -> io::Result<()> {
-        self.send(&Packet::OfferWorld(Box::new(*world)))
+    pub fn offer_world(&mut self, world: &WorldInputs) {
+        self.send(Packet::OfferWorld(Box::new(*world)));
     }
 
     /// Sends a ping once a `PING_INTERVAL` has passed since the last one.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn ping_if_due(&mut self, now: Instant) -> io::Result<()> {
+    pub fn ping_if_due(&mut self, now: Instant) {
         if self
             .last_ping
             .is_some_and(|sent| now.saturating_duration_since(sent) < PING_INTERVAL)
         {
-            return Ok(());
+            return;
         }
         let id = self.next_ping;
         self.next_ping = id.wrapping_add(1);
@@ -796,8 +805,9 @@ impl Connection {
         if self.pings.len() == PINGS_IN_FLIGHT {
             self.pings.pop_front();
         }
+        // Timed again as it leaves (`flush`), so the round trip is the network's alone.
         self.pings.push_back((id, now));
-        self.send(&Packet::Ping { id })
+        self.send(Packet::Ping { id });
     }
 
     /// Returns a report of this link once per `REPORT_INTERVAL`.
@@ -805,15 +815,17 @@ impl Connection {
         self.meter.report_if_due(now)
     }
 
-    /// Waits until `until` and returns what arrived (`Received`): the snapshots, the world, and
-    /// what else the server sent.
+    /// Sends what was queued since the last poll, then waits until `until` and returns what
+    /// arrived (`Received`): the snapshots, the world, and what else the server sent.
     ///
     /// It checks the socket every `POLL_STEP` while waiting, so each Pong is timed within that of
-    /// its arrival. When `until` has passed, it still takes what is already waiting.
+    /// its arrival. When `until` has passed, it still takes what is already waiting. Its
+    /// acknowledgements of what arrived go with what is sent next.
     ///
     /// # Errors
     /// Fails if the socket fails.
     pub fn poll(&mut self, until: Instant) -> io::Result<Received> {
+        self.flush()?;
         let mut received = Received::default();
         let mut buffer = [0; MAX_DATAGRAM_SIZE + 1];
         loop {
@@ -843,29 +855,21 @@ impl Connection {
         let Some(inner) = self.channel.open(nonce, &sealed) else {
             return;
         };
-        let Ok(
-            packet @ (Packet::Snapshot { .. }
-            | Packet::World(_)
-            | Packet::Pong { .. }
-            | Packet::Hurts(_)
-            | Packet::Removed(_)
-            | Packet::ObjectUpdates { .. }
-            | Packet::SessionProgress(_)
-            | Packet::CoinsCollected(_)
-            | Packet::Roster(_)
-            | Packet::Said(_)
-            | Packet::Acks(_)
-            | Packet::Rules(_)
-            | Packet::Pinged(_)
-            | Packet::Mode(_)
-            | Packet::Timer(_)),
-        ) = Packet::decode(&inner)
-        else {
+        // A bundle is taken whole or not at all, as a datagram is.
+        let Ok(messages) = unbundle(&inner) else {
             return;
         };
         self.last_heard = arrived;
         self.meter.received(data.len());
-        match packet {
+        for message in messages {
+            self.take(message, arrived, received);
+        }
+    }
+
+    /// Takes one message of what the server sent, which arrived at `arrived`; one of the kinds
+    /// it never sends is passed over.
+    fn take(&mut self, message: Packet, arrived: Instant, received: &mut Received) {
+        match message {
             Packet::Snapshot {
                 tick,
                 present,
@@ -952,29 +956,22 @@ impl Connection {
     }
 
     /// Sends the hits the server has not acknowledged, if any. Call it once per send slot.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn send_hits(&mut self) -> io::Result<()> {
-        if self.hits.is_empty() {
-            return Ok(());
+    pub fn send_hits(&mut self) {
+        if !self.hits.is_empty() {
+            let batch = self.hits.batch(MAX_HITS_PER_PACKET);
+            self.send(Packet::Hits(batch));
         }
-        let batch = self.hits.batch(MAX_HITS_PER_PACKET);
-        self.send(&Packet::Hits(batch))
     }
 
     /// Reports the game's synced objects: which are gone, and `states` of those it owns.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
     pub fn send_objects(
         &mut self,
         out: &ObjectsOut,
         states: Vec<ObjectState>,
         gone_children: Vec<u16>,
-    ) -> io::Result<()> {
+    ) {
         let (level, area) = out.place;
-        self.send(&Packet::Objects {
+        self.send(Packet::Objects {
             level,
             area,
             // The slot this player's state went in just now: both were read together.
@@ -982,7 +979,7 @@ impl Connection {
             gone: out.gone,
             gone_children,
             states,
-        })
+        });
     }
 
     /// Takes the coins others in this level collected, each once.
@@ -1037,23 +1034,16 @@ impl Connection {
     }
 
     /// Sends the coins the server has not acknowledged, if any. Call it once per send slot.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn send_coins(&mut self) -> io::Result<()> {
-        if self.coins.is_empty() {
-            return Ok(());
+    pub fn send_coins(&mut self) {
+        if !self.coins.is_empty() {
+            let batch = self.coins.batch(MAX_COINS_PER_PACKET);
+            self.send(Packet::Coins(batch));
         }
-        let batch = self.coins.batch(MAX_COINS_PER_PACKET);
-        self.send(&Packet::Coins(batch))
     }
 
     /// Reports what this game got during the session.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn send_progress(&mut self, gains: &Progress) -> io::Result<()> {
-        self.send(&Packet::Progress(Box::new(*gains)))
+    pub fn send_progress(&mut self, gains: &Progress) {
+        self.send(Packet::Progress(Box::new(*gains)));
     }
 
     /// Queues this game's claim on an object another game runs, which its Mario attacked or
@@ -1072,15 +1062,11 @@ impl Connection {
 
     /// Sends the interactions the server has not acknowledged, if any. Call it once per send
     /// slot.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn send_interactions(&mut self) -> io::Result<()> {
-        if self.interactions.is_empty() {
-            return Ok(());
+    pub fn send_interactions(&mut self) {
+        if !self.interactions.is_empty() {
+            let batch = self.interactions.batch(MAX_INTERACTIONS_PER_PACKET);
+            self.send(Packet::Interactions(batch));
         }
-        let batch = self.interactions.batch(MAX_INTERACTIONS_PER_PACKET);
-        self.send(&Packet::Interactions(batch))
     }
 
     #[must_use]
@@ -1091,14 +1077,16 @@ impl Connection {
     /// Tells the server this player is leaving for good, so their name and role are free at
     /// once. Best effort: the server times out silent players.
     pub fn leave(&mut self) {
-        let _ = self.send(&Packet::Bye { returning: false });
+        self.send(Packet::Bye { returning: false });
+        let _ = self.flush();
     }
 
     /// Tells the server this connection is over and the player will join again, as before
     /// each try to: a server that still has them frees their place and keeps their name and
     /// role for the token. Best effort, as `leave`.
     pub fn leave_to_return(&mut self) {
-        let _ = self.send(&Packet::Bye { returning: true });
+        self.send(Packet::Bye { returning: true });
+        let _ = self.flush();
     }
 }
 
@@ -1157,7 +1145,13 @@ pub(crate) mod testing {
                 let (Ok(token), Some(player)) = (Token::generate(), PlayerId::new(3)) else {
                     return;
                 };
-                let welcome = Packet::Welcome { player, token }.encode();
+                let features = b3313_protocol::Features::OURS;
+                let welcome = Packet::Welcome {
+                    player,
+                    token,
+                    features,
+                }
+                .encode();
                 let Ok((_, reply)) = responder.finish(&welcome) else {
                     return;
                 };
@@ -1267,6 +1261,7 @@ mod tests {
                     let welcome = Packet::Welcome {
                         player: id(3),
                         token,
+                        features: b3313_protocol::Features::OURS,
                     }
                     .encode();
                     match accepted.and_then(|(responder, _)| responder.finish(&welcome)) {

@@ -1,12 +1,15 @@
 //! Wire format between bridges and the session server.
 //!
-//! Every packet starts with `MAGIC`, the protocol version and a kind byte. Decoding checks every
-//! length exactly, because packets come from the network.
+//! Every datagram starts with `MAGIC`, the protocol version and a kind byte. Those of joining
+//! (`Hello`, `Challenge`, `Accept`, `Rejected`) are one packet each; every other is `Sealed`,
+//! and holds a bundle of messages (`bundle`): each a length, a kind byte and its fields.
+//! Decoding checks every length exactly, because packets come from the network.
 
 use std::fmt;
 use std::time::Duration;
 
 pub mod chat;
+pub mod features;
 pub mod game;
 pub mod invite;
 pub mod joining;
@@ -25,7 +28,8 @@ pub use chat::{
     ChatLine, MAX_HOST_PASSWORD_LENGTH, MAX_LINES_PER_PACKET, MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH,
     Message, Name, Outfit, Role, RosterEntry,
 };
-pub use joining::{Claim, Standing, Terms};
+pub use features::{Feature, Features};
+pub use joining::{Claim, Opening, Standing, Terms};
 pub use mode::{
     HideAndSeek, Hunt, HuntPhase, MAX_PHASE_SECONDS, Mode, Phase, PlayerSet, Race, RoundPhase, Tag,
     TagPhase, WhereAmI,
@@ -52,7 +56,7 @@ pub const REJOIN_WINDOW: Duration = Duration::from_secs(120);
 /// `Hello` of any other version is answered with a rejection in this version's packets, which
 /// is how a program learns that the other is newer or older. Raised by one for every change to
 /// what goes over the wire.
-pub const PROTOCOL_VERSION: u8 = 30;
+pub const PROTOCOL_VERSION: u8 = 31;
 const MAGIC: [u8; 4] = *b"B3NP";
 const HEADER_SIZE: usize = MAGIC.len() + 2;
 
@@ -101,10 +105,17 @@ pub const MAX_PACKET_SIZE: usize = if FULL_SNAPSHOT_SIZE > FULL_OBJECT_UPDATES_S
 } else {
     FULL_OBJECT_UPDATES_SIZE
 };
-/// The largest datagram: the largest packet, sealed. Receive buffers are this size.
-pub const MAX_DATAGRAM_SIZE: usize = HEADER_SIZE + 8 + MAX_PACKET_SIZE + secure::TAG_SIZE;
-// Under the typical internet MTU less IP and UDP headers, so no datagram is ever fragmented.
-const _: () = assert!(MAX_DATAGRAM_SIZE <= 1500 - 48);
+/// The largest datagram. Receive buffers are this size. 1200 bytes, as QUIC chose: under the
+/// least MTU IPv6 promises, less its headers, so no datagram is ever fragmented on the way.
+pub const MAX_DATAGRAM_SIZE: usize = 1200;
+/// The most a sealed datagram's bundle of messages holds, before its tag.
+pub const MAX_BUNDLE_SIZE: usize = MAX_DATAGRAM_SIZE - HEADER_SIZE - 8 - secure::TAG_SIZE;
+/// A message in a bundle is its length, then the packet less its `MAGIC` and version.
+const MESSAGE_LENGTH_SIZE: usize = 2;
+const PACKET_HEADER_LESS_KIND: usize = HEADER_SIZE - 1;
+// The largest message fits a bundle by itself, so every message can be sent.
+const _: () =
+    assert!(MESSAGE_LENGTH_SIZE + MAX_PACKET_SIZE - PACKET_HEADER_LESS_KIND <= MAX_BUNDLE_SIZE);
 
 /// Whether a receive failed only because the datagram was longer than the buffer. Windows
 /// says so and throws the datagram away, where other systems hand over its beginning. No
@@ -118,9 +129,11 @@ pub fn is_oversized_datagram(error: &std::io::Error) -> bool {
 
 // Each kind of packet's byte. A new message takes an unused number (39 and on, or 21), a
 // `Packet` variant, an arm in `encode` (or the group it
-// belongs to) and in `decode`, and a place in the tests' `every_packet`; a message a player's
-// bridge sends travels sealed, so `is_unsealed_kind` stays as it is. It changes what goes over
-// the wire, so `PROTOCOL_VERSION` goes up by one, once for a release.
+// belongs to), in `decode` and in `feature`, and a place in the tests' `every_packet`; a message a
+// player's bridge sends travels sealed, so `is_unsealed_kind` stays as it is. A message of a
+// feature (`Packet::feature`) reaches only the programs that listed it, and needs no new protocol
+// version; any other changes what every program must read, so `PROTOCOL_VERSION` goes up by one,
+// once for a release.
 const KIND_HELLO: u8 = 1;
 const KIND_WELCOME: u8 = 2;
 const KIND_REJECTED: u8 = 3;
@@ -602,17 +615,19 @@ pub enum Packet {
     /// Inside an `Accept`, to a client that asked (`Claim::Ask`) and is not let in by it:
     /// what the session of its game asks of whoever joins.
     Terms(Terms),
-    /// Every packet after the handshake, encrypted and authenticated under `nonce`.
+    /// Every datagram after the handshake: a bundle of messages (`bundle`), encrypted and
+    /// authenticated under `nonce`.
     Sealed {
         nonce: u64,
         sealed: Vec<u8>,
     },
-    /// Inside an `Accept`: the client's number in the session, and the token that its bridge
+    /// Inside an `Accept`: the client's number in the session, the token that its bridge
     /// shows (`Introduce`'s `returning`) when it joins again after losing the server, which
-    /// the handshake's encryption keeps from anyone else.
+    /// the handshake's encryption keeps from anyone else, and what the server can do.
     Welcome {
         player: PlayerId,
         token: secure::Token,
+        features: Features,
     },
     Rejected(RejectReason),
     /// Client's latest state. A higher `sequence` replaces a lower one, so late packets are ignored.
@@ -780,6 +795,13 @@ impl Packet {
         let mut out = Vec::with_capacity(MAX_PACKET_SIZE);
         out.extend_from_slice(&MAGIC);
         out.push(PROTOCOL_VERSION);
+        self.encode_message(&mut out);
+        out
+    }
+
+    /// Writes the packet's kind and fields: the packet less its `MAGIC` and version, as a
+    /// bundle carries it.
+    fn encode_message(&self, out: &mut Vec<u8>) {
         match self {
             Self::Hello { .. }
             | Self::Challenge { .. }
@@ -787,7 +809,7 @@ impl Packet {
             | Self::Sealed { .. }
             | Self::Welcome { .. }
             | Self::Terms(_)
-            | Self::Rejected(_) => self.encode_joining(&mut out),
+            | Self::Rejected(_) => self.encode_joining(out),
             Self::State { sequence, state } => {
                 out.push(KIND_STATE);
                 out.extend_from_slice(&sequence.to_be_bytes());
@@ -797,7 +819,7 @@ impl Packet {
                 tick,
                 present,
                 players,
-            } => encode_snapshot(&mut out, *tick, *present, players),
+            } => encode_snapshot(out, *tick, *present, players),
             Self::Bye { returning } => out.extend_from_slice(&[KIND_BYE, u8::from(*returning)]),
             Self::Alive { sequence, away } => {
                 out.push(KIND_ALIVE);
@@ -823,16 +845,16 @@ impl Packet {
             Self::Hits(hits) => {
                 out.push(KIND_HITS);
                 let records = hits.iter().map(|hit| (hit.target, hit.kind, hit.id));
-                encode_attacks(&mut out, records);
+                encode_attacks(out, records);
             }
             Self::Hurts(hurts) => {
                 out.push(KIND_HURTS);
                 let records = hurts.iter().map(|hurt| (hurt.attacker, hurt.kind, hurt.id));
-                encode_attacks(&mut out, records);
+                encode_attacks(out, records);
             }
             Self::Removed(reason) => out.extend_from_slice(&[KIND_REMOVED, reason.code()]),
-            Self::Objects { .. } | Self::ObjectUpdates { .. } => self.encode_objects(&mut out),
-            Self::Interactions(list) => encode_interactions(&mut out, list),
+            Self::Objects { .. } | Self::ObjectUpdates { .. } => self.encode_objects(out),
+            Self::Interactions(list) => encode_interactions(out, list),
             Self::Progress(progress) => {
                 out.push(KIND_PROGRESS);
                 out.extend_from_slice(progress.bytes());
@@ -841,18 +863,18 @@ impl Packet {
                 out.push(KIND_SESSION_PROGRESS);
                 out.extend_from_slice(progress.bytes());
             }
-            Self::Coins(coins) => encode_coins(&mut out, KIND_COINS, coins),
-            Self::CoinsCollected(coins) => encode_coins(&mut out, KIND_COINS_COLLECTED, coins),
+            Self::Coins(coins) => encode_coins(out, KIND_COINS, coins),
+            Self::CoinsCollected(coins) => encode_coins(out, KIND_COINS_COLLECTED, coins),
             Self::Introduce { .. } | Self::Roster(_) | Self::Say { .. } | Self::Said(_) => {
-                self.encode_people(&mut out);
+                self.encode_people(out);
             }
             Self::Wear(outfit) => out.extend_from_slice(&[KIND_WEAR, outfit.code()]),
-            Self::Acks(acks) => encode_acks(&mut out, acks),
+            Self::Acks(acks) => encode_acks(out, acks),
             Self::Rules(rules) => out.extend_from_slice(&[KIND_RULES, rules.bits()]),
-            Self::Pinged(ping) => encode_ping(&mut out, ping),
+            Self::Pinged(ping) => encode_ping(out, ping),
             Self::Mode(mode) => {
                 out.push(KIND_MODE);
-                mode::encode(&mut out, mode.as_ref());
+                mode::encode(out, mode.as_ref());
             }
             Self::Stars(list) => {
                 // The rest wait for the next packet, so that every packet decodes.
@@ -860,7 +882,7 @@ impl Packet {
                 out.push(KIND_STARS);
                 out.push(u8::try_from(list.len()).unwrap_or(0));
                 for news in list {
-                    stars::encode(&mut out, news);
+                    stars::encode(out, news);
                 }
             }
             Self::Reached { level, area } => {
@@ -870,10 +892,60 @@ impl Packet {
             }
             Self::Timer(timer) => {
                 out.push(KIND_TIMER);
-                timer::encode(&mut out, timer);
+                timer::encode(out, timer);
             }
         }
-        out
+    }
+
+    /// The feature this message belongs to, which only a peer that listed it is sent, or none
+    /// for a message every program of this protocol version reads.
+    #[must_use]
+    pub const fn feature(&self) -> Option<Feature> {
+        match self {
+            Self::Hello { .. }
+            | Self::Challenge { .. }
+            | Self::Accept { .. }
+            | Self::Terms(_)
+            | Self::Sealed { .. }
+            | Self::Welcome { .. }
+            | Self::Rejected(_)
+            | Self::State { .. }
+            | Self::Snapshot { .. }
+            | Self::Bye { .. }
+            | Self::Alive { .. }
+            | Self::OfferWorld(_)
+            | Self::World(_)
+            | Self::Ping { .. }
+            | Self::Pong { .. }
+            | Self::Hits(_)
+            | Self::Hurts(_)
+            | Self::Removed(_)
+            | Self::Objects { .. }
+            | Self::ObjectUpdates { .. }
+            | Self::Interactions(_)
+            | Self::Progress(_)
+            | Self::SessionProgress(_)
+            | Self::Coins(_)
+            | Self::CoinsCollected(_)
+            | Self::Introduce { .. }
+            | Self::Roster(_)
+            | Self::Wear(_)
+            | Self::Say { .. }
+            | Self::Said(_)
+            | Self::Acks(_)
+            | Self::Rules(_)
+            | Self::Pinged(_)
+            | Self::Mode(_)
+            | Self::Stars(_)
+            | Self::Reached { .. }
+            | Self::Timer(_) => None,
+        }
+    }
+
+    /// Whether this travels in a sealed bundle: everything but what joining and the outer layer
+    /// send, which travel alone.
+    const fn is_bundled(&self) -> bool {
+        !is_unsealed_kind(self) && !matches!(self, Self::Welcome { .. } | Self::Terms(_))
     }
 
     /// Writes a packet of joining or of the outer layer: a `Hello`, `Challenge`, `Accept`,
@@ -899,9 +971,14 @@ impl Packet {
                 out.extend_from_slice(&nonce.to_be_bytes());
                 out.extend_from_slice(sealed);
             }
-            Self::Welcome { player, token } => {
+            Self::Welcome {
+                player,
+                token,
+                features,
+            } => {
                 out.extend_from_slice(&[KIND_WELCOME, player.0]);
                 out.extend_from_slice(token.bytes());
+                out.extend_from_slice(&features.to_bytes());
             }
             Self::Terms(terms) => out.extend_from_slice(&terms.encode(KIND_TERMS)),
             Self::Rejected(reason) => {
@@ -979,9 +1056,18 @@ impl Packet {
         if version != PROTOCOL_VERSION {
             return Err(DecodeError::WrongVersion(version));
         }
+        // Unpadded, a stranger's Hello would draw a larger answer than itself.
+        if reader.0.first() == Some(&KIND_HELLO) && data.len() < HELLO_MIN_SIZE {
+            return Err(DecodeError::Malformed);
+        }
+        Self::decode_message(reader.0)
+    }
+
+    /// Parses a message as `encode_message` wrote it, accepting it only if every byte is
+    /// accounted for.
+    fn decode_message(data: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader(data);
         let packet = match reader.byte()? {
-            // Unpadded, a stranger's Hello would draw a larger answer than itself.
-            KIND_HELLO if data.len() < HELLO_MIN_SIZE => return Err(DecodeError::Malformed),
             KIND_HELLO => reader.hello()?,
             KIND_CHALLENGE => Self::Challenge {
                 cookie: u64::from_be_bytes(reader.array()?),
@@ -994,6 +1080,7 @@ impl Packet {
             KIND_WELCOME => Self::Welcome {
                 player: reader.player()?,
                 token: secure::Token::from_bytes(reader.array()?),
+                features: Features::from_bytes(reader.array()?),
             },
             KIND_REJECTED => Self::Rejected(reader.reject_reason()?),
             KIND_TERMS => Self::Terms(Terms::decode(reader.array()?)),
@@ -1071,6 +1158,73 @@ impl Packet {
             Err(DecodeError::Malformed)
         }
     }
+}
+
+/// Puts `messages` into bundles, each to be sealed into one datagram, in their order: as many
+/// in each as it holds (`MAX_BUNDLE_SIZE`), so that what one side sends the other at once costs
+/// the datagram's headers and the seal's tag once. Each message is its length, two bytes, then
+/// its kind and fields. What joining sends (`is_bundled`) travels only alone, and is left out.
+#[must_use]
+pub fn bundle(messages: &[Packet]) -> Vec<Vec<u8>> {
+    let mut bundles = Vec::new();
+    let mut current: Vec<u8> = Vec::with_capacity(MAX_BUNDLE_SIZE);
+    let mut message = Vec::with_capacity(MAX_PACKET_SIZE);
+    for packet in messages.iter().filter(|packet| packet.is_bundled()) {
+        message.clear();
+        packet.encode_message(&mut message);
+        // No message is longer than a bundle (the assertion by `MAX_BUNDLE_SIZE`).
+        let Ok(length) = u16::try_from(message.len()) else {
+            continue;
+        };
+        if current.len() + MESSAGE_LENGTH_SIZE + message.len() > MAX_BUNDLE_SIZE {
+            bundles.push(std::mem::take(&mut current));
+        }
+        current.extend_from_slice(&length.to_be_bytes());
+        current.extend_from_slice(&message);
+    }
+    if !current.is_empty() {
+        bundles.push(current);
+    }
+    bundles
+}
+
+/// Seals `messages` under `channel`, bundled, into the datagrams to send, in their order.
+///
+/// # Errors
+/// Fails only once the channel's nonces are used up.
+pub fn seal_all(
+    channel: &mut secure::Channel,
+    messages: &[Packet],
+) -> Result<Vec<Vec<u8>>, secure::SecureError> {
+    bundle(messages)
+        .iter()
+        .map(|body| {
+            let (nonce, sealed) = channel.seal(body)?;
+            Ok(Packet::Sealed { nonce, sealed }.encode())
+        })
+        .collect()
+}
+
+/// Reads a bundle as `bundle` wrote it: one message or more, in their order.
+///
+/// # Errors
+/// Fails if any message is malformed, or is one that travels only alone: a bundle is taken whole
+/// or not at all, as its datagram would be.
+pub fn unbundle(data: &[u8]) -> Result<Vec<Packet>, DecodeError> {
+    let mut reader = Reader(data);
+    let mut messages = Vec::new();
+    while !reader.0.is_empty() {
+        let length = usize::from(u16::from_be_bytes(reader.array()?));
+        let message = Packet::decode_message(reader.bytes(length)?)?;
+        if !message.is_bundled() {
+            return Err(DecodeError::Malformed);
+        }
+        messages.push(message);
+    }
+    if messages.is_empty() {
+        return Err(DecodeError::Malformed);
+    }
+    Ok(messages)
 }
 
 /// Writes a count and up to one acknowledgement a stream.
@@ -1479,7 +1633,7 @@ impl Reader<'_> {
     fn sealed(&mut self) -> Result<Packet, DecodeError> {
         let nonce = u64::from_be_bytes(self.array()?);
         let sealed = self.rest();
-        let sizes = secure::TAG_SIZE..=MAX_PACKET_SIZE + secure::TAG_SIZE;
+        let sizes = secure::TAG_SIZE..=MAX_BUNDLE_SIZE + secure::TAG_SIZE;
         if !sizes.contains(&sealed.len()) {
             return Err(DecodeError::Malformed);
         }
@@ -1672,6 +1826,7 @@ mod tests {
         Tag, TagPhase, Terms, Timer, UNCOUNTED_COIN, WORLD_INPUTS_SIZE, WhereAmI, Whereabouts,
         WorldInputs, is_newer_id,
     };
+    use super::{Features, MAX_BUNDLE_SIZE, bundle, unbundle};
 
     fn message(text: &str) -> Message {
         Message::new(text).unwrap_or_else(|| unreachable!("the test's message is not empty"))
@@ -1849,6 +2004,7 @@ mod tests {
             Packet::Welcome {
                 player: id(15),
                 token: token(9),
+                features: Features::from_bytes([0x80, 0, 0, 1]),
             },
             Packet::Rejected(RejectReason::Full),
             Packet::Rejected(RejectReason::WrongVersion),
@@ -2302,6 +2458,85 @@ mod tests {
         }
     }
 
+    /// The messages of a session, as a bundle carries them: all but what joining sends.
+    fn every_message() -> Vec<Packet> {
+        let joining = joining_packets();
+        let mut messages = every_packet();
+        messages.retain(|packet| !joining.contains(packet));
+        messages
+    }
+
+    #[test]
+    fn bundles_carry_every_message_in_order_and_fit_a_datagram() {
+        let messages = every_message();
+        let bundles = bundle(&messages);
+        assert!(bundles.len() > 1, "the test's messages fill more than one");
+        let mut read = Vec::new();
+        for body in &bundles {
+            assert!(body.len() <= MAX_BUNDLE_SIZE);
+            read.extend(unbundle(body).unwrap_or_default());
+        }
+        assert_eq!(read, messages);
+        // What joining sends travels alone, never in a bundle.
+        assert_eq!(bundle(&joining_packets()), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_bundle_is_taken_whole_or_not_at_all() {
+        let pong = bundle(&[Packet::Pong { id: 7 }]).concat();
+        assert_eq!(pong, [0, 5, 11, 0, 0, 0, 7]);
+        assert_eq!(unbundle(&[]), Err(DecodeError::Malformed));
+        // A message cut short, one with a byte to spare, and a length running past the end.
+        assert_eq!(unbundle(&[0, 5, 11, 0, 0, 7]), Err(DecodeError::Malformed));
+        assert_eq!(
+            unbundle(&[0, 6, 11, 0, 0, 0, 7, 0]),
+            Err(DecodeError::Malformed)
+        );
+        assert_eq!(
+            unbundle(&[pong.as_slice(), &[0, 9, 11]].concat()),
+            Err(DecodeError::Malformed)
+        );
+        // A message of joining in a bundle spoils the bundle, as does an empty one.
+        let welcome = Packet::Welcome {
+            player: id(1),
+            token: token(1),
+            features: Features::NONE,
+        };
+        let mut message = Vec::new();
+        welcome.encode_message(&mut message);
+        let length = u16::try_from(message.len())
+            .unwrap_or_default()
+            .to_be_bytes();
+        let spoiled = [pong.as_slice(), &length, &message].concat();
+        assert_eq!(unbundle(&spoiled), Err(DecodeError::Malformed));
+        assert_eq!(
+            unbundle(&[pong.as_slice(), &[0, 0]].concat()),
+            Err(DecodeError::Malformed)
+        );
+    }
+
+    #[test]
+    fn damaged_bundles_are_refused_or_read_as_sound_ones() {
+        let mut noise = Noise(0x2545_F491_4F6C_DD1D);
+        for body in bundle(&every_message()) {
+            for _ in 0..3000 {
+                let mut damaged = body.clone();
+                for _ in 0..=noise.next() % 4 {
+                    let at = noise.next() % damaged.len();
+                    if let Some(byte) = damaged.get_mut(at) {
+                        *byte = u8::try_from(noise.next() % 256).unwrap_or_default();
+                    }
+                }
+                if noise.next().is_multiple_of(8) {
+                    damaged.truncate(noise.next() % damaged.len());
+                }
+                if let Ok(read) = unbundle(&damaged) {
+                    assert_eq!(unbundle(&bundle(&read).concat()), Ok(read));
+                }
+            }
+        }
+    }
+
     /// Bytes that differ from run to run of the generator, never from run to run of the test.
     struct Noise(u64);
 
@@ -2487,7 +2722,7 @@ mod tests {
         let encoded = hello.encode();
         assert_eq!(
             encoded.get(..16),
-            Some(&b"B3NP\x1E\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x30"[..])
+            Some(&b"B3NP\x1F\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x30"[..])
         );
         // Longer than the padding reaches, so every byte of it is needed.
         for length in 5..encoded.len() {
@@ -2498,12 +2733,16 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_packet_sealed_fits_a_datagram_buffer() {
+    fn the_largest_bundle_sealed_fits_a_datagram_buffer() {
         let sealed = Packet::Sealed {
             nonce: u64::MAX,
-            sealed: vec![0; MAX_PACKET_SIZE + super::secure::TAG_SIZE],
+            sealed: vec![0; MAX_BUNDLE_SIZE + super::secure::TAG_SIZE],
         };
         assert_eq!(sealed.encode().len(), super::MAX_DATAGRAM_SIZE);
+        // And the largest message, sealed by itself.
+        let largest = bundle(&[full_snapshot()]).concat();
+        assert!(largest.len() <= MAX_BUNDLE_SIZE);
+        assert_eq!(largest.len(), 2 + MAX_PACKET_SIZE - 5);
     }
 
     #[test]
@@ -2515,7 +2754,7 @@ mod tests {
         .encode();
         assert_eq!(
             encoded.get(..10),
-            Some(&b"B3NP\x1E\x04\x01\x02\x03\x04"[..])
+            Some(&b"B3NP\x1F\x04\x01\x02\x03\x04"[..])
         );
         assert_eq!(encoded.len(), 10 + PLAYER_STATE_SIZE);
     }
@@ -2548,6 +2787,7 @@ mod tests {
             Packet::Welcome {
                 player: id(1),
                 token: token(1),
+                features: Features::NONE,
             },
             Packet::Introduce {
                 name: Name::new("Luigi"),
@@ -2591,32 +2831,32 @@ mod tests {
     #[test]
     fn out_of_range_values_are_rejected() {
         assert_eq!(
-            Packet::decode(b"B3NP\x1E\x02\x10"),
+            Packet::decode(b"B3NP\x1F\x02\x10"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1E\x03\x06"),
+            Packet::decode(b"B3NP\x1F\x03\x06"),
             Err(DecodeError::Malformed)
         );
-        assert_eq!(Packet::decode(b"B3NP\x1E\x63"), Err(DecodeError::Malformed));
+        assert_eq!(Packet::decode(b"B3NP\x1F\x63"), Err(DecodeError::Malformed));
         // Hits beyond the per-packet limit, an unknown kind, and a target outside the session.
-        let mut nine_hits = b"B3NP\x1E\x0C\x09".to_vec();
+        let mut nine_hits = b"B3NP\x1F\x0C\x09".to_vec();
         nine_hits.extend(std::iter::repeat_n([1, 1, 0, 1], 9).flatten());
         assert_eq!(Packet::decode(&nine_hits), Err(DecodeError::Malformed));
         assert_eq!(
-            Packet::decode(b"B3NP\x1E\x0C\x01\x01\x04\0\x01"),
+            Packet::decode(b"B3NP\x1F\x0C\x01\x01\x04\0\x01"),
             Err(DecodeError::Malformed)
         );
         assert_eq!(
-            Packet::decode(b"B3NP\x1E\x0D\x01\x10\x01\0\x01"),
+            Packet::decode(b"B3NP\x1F\x0D\x01\x10\x01\0\x01"),
             Err(DecodeError::Malformed)
         );
         // A snapshot can never list sixteen others.
-        let mut too_many = b"B3NP\x1E\x05\0\0\0\0\xFF\xFF\x10".to_vec();
+        let mut too_many = b"B3NP\x1F\x05\0\0\0\0\xFF\xFF\x10".to_vec();
         too_many.extend(std::iter::repeat_n(0, 16 * (1 + 4 + PLAYER_STATE_SIZE)));
         assert_eq!(Packet::decode(&too_many), Err(DecodeError::Malformed));
         // A state for player 1, who the present mask says is not there.
-        let mut absent = b"B3NP\x1E\x05\0\0\0\0\0\x01\x01\x01".to_vec();
+        let mut absent = b"B3NP\x1F\x05\0\0\0\0\0\x01\x01\x01".to_vec();
         absent.extend(std::iter::repeat_n(0, 4 + PLAYER_STATE_SIZE));
         assert_eq!(Packet::decode(&absent), Err(DecodeError::Malformed));
     }
@@ -2625,7 +2865,7 @@ mod tests {
     fn object_states_must_name_objects_and_fit_the_limit() {
         let objects = |gone_children: &[u16], states: Vec<ObjectState>| {
             // Objects, level 16, area 1, send slot 5, no numbered object gone.
-            let mut encoded = b"B3NP\x1E\x12\0\x10\x01\0\0\0\x05".to_vec();
+            let mut encoded = b"B3NP\x1F\x12\0\x10\x01\0\0\0\x05".to_vec();
             encoded.extend([0; 32]);
             encoded.push(u8::try_from(gone_children.len()).unwrap_or(0));
             for name in gone_children {
@@ -2720,7 +2960,7 @@ mod tests {
             object.copy_from_slice(&241_u16.to_be_bytes());
         }
         assert_eq!(Packet::decode(&wrong), Err(DecodeError::Malformed));
-        let mut too_many = b"B3NP\x1E\x14\x09".to_vec();
+        let mut too_many = b"B3NP\x1F\x14\x09".to_vec();
         too_many.extend(std::iter::repeat_n([0, 9, 1, 0, 1, 0, 0, 0xC0, 1, 0, 0], 9).flatten());
         assert_eq!(Packet::decode(&too_many), Err(DecodeError::Malformed));
     }

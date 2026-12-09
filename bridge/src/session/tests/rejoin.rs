@@ -35,7 +35,7 @@ fn play_on(
     let (_, nothing_typed) = mpsc::channel();
     while Instant::now() < deadline && !done(link.session, link.people) {
         let now = Instant::now();
-        link.people.send(link.connection, &nothing_typed, now)?;
+        link.people.send(link.connection, &nothing_typed, now);
         let removed = link.session.step(
             mailbox,
             link.connection,
@@ -221,7 +221,7 @@ fn a_bridge_back_at_a_server_that_ran_on_has_its_players_name_and_role() -> io::
         };
         play_on(&mut link, &mailbox, |_, people| people.is_listed())?;
         let mut other = Connection::join(server, "", 0)?;
-        other.introduce(b3313_protocol::Name::new("Mario").as_ref(), None, "my own")?;
+        other.introduce(b3313_protocol::Name::new("Mario").as_ref(), None, "my own");
 
         let never = AtomicBool::new(false);
         let game_kept = (&mut mailbox, &mut Lookout::default());

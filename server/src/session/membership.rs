@@ -17,8 +17,8 @@ use crate::where_am_i::Arrivals;
 use b3313_protocol::metrics::LinkMeter;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
-    Inbox, Outbox, Outfit, Packet, PlayerId, REJOIN_WINDOW, RejectReason, RemoveReason, Role,
-    SESSION_SIZE,
+    Features, Inbox, Outbox, Outfit, Packet, PlayerId, REJOIN_WINDOW, RejectReason, RemoveReason,
+    Role, SESSION_SIZE,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
@@ -62,6 +62,8 @@ impl Session {
             *slot = Some(Player {
                 address,
                 game,
+                // Until the gate says what the handshake listed (`Session::announced`).
+                features: Features::NONE,
                 joined: self.joins,
                 joined_at: now,
                 last_heard: now,
@@ -95,7 +97,20 @@ impl Session {
         }
         self.people.join(player, token, address.ip(), now);
         self.events.push(Event::Joined(player, address));
-        Some(Packet::Welcome { player, token })
+        Some(Packet::Welcome {
+            player,
+            token,
+            features: Features::OURS,
+        })
+    }
+
+    /// Takes note of what the program of the player at `address`, just let in, said in the
+    /// handshake that it can do: of those, what this server can do too.
+    pub fn announced(&mut self, address: SocketAddr, features: Features) {
+        let index = self.find(address);
+        if let Some(player) = index.and_then(|index| self.players.get_mut(index)?.as_mut()) {
+            player.features = features.shared(Features::OURS);
+        }
     }
 
     /// Keeps the name and role of the player at `index`, who is being lost to the session,

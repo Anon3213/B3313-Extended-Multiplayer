@@ -12,7 +12,10 @@ use b3313_protocol::secure::{
     Binding, Channel, Key, MacKey, Responder, Salt, SecureError, ServerKey, derive_key,
     random_bytes,
 };
-use b3313_protocol::{Claim, DecodeError, Packet, RejectReason, Standing, Terms, is_unsealed_kind};
+use b3313_protocol::{
+    Claim, DecodeError, Features, Opening, Packet, RejectReason, Standing, Terms, seal_all,
+    unbundle,
+};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -44,6 +47,10 @@ pub trait Door {
     /// Takes note that someone at `from`, playing `game`, was not let in for the save their
     /// game plays.
     fn turned_away(&mut self, from: SocketAddr, game: u8);
+
+    /// Takes note of what the player just let in at `from` said in the handshake that their
+    /// program can do, which they are sent messages of.
+    fn announced(&mut self, from: SocketAddr, features: Features);
 }
 
 /// A session by itself keeps no save of its own, and asks nothing: its players play theirs.
@@ -53,6 +60,10 @@ impl Door for Session {
     }
 
     fn turned_away(&mut self, _: SocketAddr, _: u8) {}
+
+    fn announced(&mut self, from: SocketAddr, features: Features) {
+        Self::announced(self, from, features);
+    }
 
     fn receive(&mut self, from: SocketAddr, packet: Packet, now: Instant) -> Option<Packet> {
         Self::receive(self, from, packet, now)
@@ -127,57 +138,71 @@ impl Gate {
         })
     }
 
-    /// Handles one datagram from `from`, and returns the bytes to send back, if any.
+    /// Handles one datagram from `from`, and returns the datagrams to send back, if any.
     pub fn receive(
         &mut self,
         session: &mut impl Door,
         from: SocketAddr,
         data: &[u8],
         now: Instant,
-    ) -> Option<Vec<u8>> {
-        let packet = Packet::decode(data);
-        // A packet sealed under a player's channel proves it is theirs, and spends their
-        // allowance. Nothing else does, even one that claims a player's address: a forged
-        // flood must not cut the player off.
-        let opened = match &packet {
+    ) -> Vec<Vec<u8>> {
+        match Packet::decode(data) {
             Ok(Packet::Sealed { nonce, sealed }) => {
-                let peer = self.peers.get_mut(&from);
-                peer.and_then(|peer| peer.channel.open(*nonce, sealed))
+                self.receive_sealed(session, from, (nonce, &sealed), data.len(), now)
             }
-            _ => None,
-        };
-        if opened.is_some() && !self.limits.allow_packet(from, now) {
-            self.rate_limited += 1;
-            return None;
-        }
-        let packet = match packet {
-            Ok(packet) => packet,
-            Err(DecodeError::WrongVersion(_)) => return self.wrong_version(data.len(), now),
-            // Anything else is noise or an attack, and an answer would only help either.
-            Err(_) => return None,
-        };
-        match packet {
-            Packet::Sealed { .. } => {
-                let inner = opened?;
-                session.record_received(from, data.len());
-                // Handshake packets travel only unsealed, and admission only through the gate.
-                let inner = Packet::decode(&inner).ok()?;
-                let of_the_handshake = matches!(inner, Packet::Welcome { .. } | Packet::Terms(_));
-                if is_unsealed_kind(&inner) || of_the_handshake {
-                    return None;
-                }
-                let reply = session.receive(from, inner, now)?;
-                self.seal(from, &reply)
-            }
-            Packet::Hello {
+            Ok(Packet::Hello {
                 cookie,
                 game,
                 handshake,
-            } => self.hello(session, from, cookie, game, &handshake, now),
-            // Game packets must be sealed; the rest are the server's own. Unanswered and kept
-            // nowhere, these cost no more than reading them, so they spend no allowance.
-            _ => None,
+            }) => self
+                .hello(session, from, cookie, game, &handshake, now)
+                .into_iter()
+                .collect(),
+            Err(DecodeError::WrongVersion(_)) => {
+                self.wrong_version(data.len(), now).into_iter().collect()
+            }
+            // Game packets must be sealed; the rest are the server's own, or noise or an attack,
+            // which an answer would only help. Unanswered and kept nowhere, these cost no more
+            // than reading them, so they spend no allowance.
+            _ => Vec::new(),
         }
+    }
+
+    /// Handles a sealed datagram of `size` bytes from `from`: the messages of its bundle, in
+    /// their order, and returns the replies, sealed.
+    fn receive_sealed(
+        &mut self,
+        session: &mut impl Door,
+        from: SocketAddr,
+        (nonce, sealed): (u64, &[u8]),
+        size: usize,
+        now: Instant,
+    ) -> Vec<Vec<u8>> {
+        // A datagram sealed under a player's channel proves it is theirs, and spends their
+        // allowance, a packet's worth for each message it holds, as each was a datagram of its
+        // own before bundles. Nothing else does, even one that claims a player's address: a
+        // forged flood must not cut the player off.
+        let Some(opened) = self
+            .peers
+            .get_mut(&from)
+            .and_then(|peer| peer.channel.open(nonce, sealed))
+        else {
+            return Vec::new();
+        };
+        // Handshake packets travel only unsealed, and admission only through the gate, so a
+        // bundle holding one is refused whole (`unbundle`).
+        let messages = unbundle(&opened).unwrap_or_default();
+        let count = u32::try_from(messages.len()).unwrap_or(u32::MAX).max(1);
+        if !self.limits.allow_packets(from, count, now) {
+            self.rate_limited += 1;
+            return Vec::new();
+        }
+        session.record_received(from, size);
+        let replies: Vec<Packet> = messages
+            .into_iter()
+            .filter_map(|message| session.receive(from, message, now))
+            .collect();
+        self.seal_all(from, &replies)
     }
 
     /// Tells a sender of another protocol version so, within what strangers may send, and only
@@ -255,7 +280,8 @@ impl Gate {
         self.failures.remove(&guesser);
         // What the session of their game asks of the save a game plays, and how they stand
         // with it by what they say of theirs.
-        let (claim, terms) = (Claim::decode(&said), session.terms(game));
+        let Opening { features, claim } = Opening::decode(&said);
+        let terms = session.terms(game);
         let admission = match claim.standing(terms) {
             // Not joining yet: told the terms, to start their game by them, and not let in.
             _ if claim == Claim::Ask => Packet::Terms(terms),
@@ -277,6 +303,7 @@ impl Gate {
         };
         let (channel, accept) = responder.finish(&admission.encode()).ok()?;
         if matches!(admission, Packet::Welcome { .. }) {
+            session.announced(from, features);
             let peer = Peer {
                 channel,
                 accept: accept.clone(),
@@ -288,9 +315,16 @@ impl Gate {
 
     /// Seals `packet` for the player at `to`, or returns `None` if it has no channel.
     pub fn seal(&mut self, to: SocketAddr, packet: &Packet) -> Option<Vec<u8>> {
-        let channel = &mut self.peers.get_mut(&to)?.channel;
-        let (nonce, sealed) = channel.seal(&packet.encode()).ok()?;
-        Some(Packet::Sealed { nonce, sealed }.encode())
+        self.seal_all(to, std::slice::from_ref(packet)).pop()
+    }
+
+    /// Seals `messages` for the player at `to`, bundled, into the datagrams to send them in, in
+    /// their order; none if it has no channel.
+    pub fn seal_all(&mut self, to: SocketAddr, messages: &[Packet]) -> Vec<Vec<u8>> {
+        let Some(peer) = self.peers.get_mut(&to) else {
+            return Vec::new();
+        };
+        seal_all(&mut peer.channel, messages).unwrap_or_default()
     }
 
     /// Drops the channel to `address` at once, as when its player is removed.
@@ -424,7 +458,9 @@ mod tests {
     use crate::sessions::Sessions;
     use crate::{Config, Event, Session};
     use b3313_protocol::secure::{Binding, Channel, Initiator, PublicKey, ServerKey, derive_key};
-    use b3313_protocol::{Claim, PLAYER_STATE_SIZE, Packet, PlayerId, RejectReason, Terms};
+    use b3313_protocol::{
+        Claim, Features, Opening, PLAYER_STATE_SIZE, Packet, PlayerId, RejectReason, Terms,
+    };
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
 
@@ -441,8 +477,17 @@ mod tests {
         }
     }
 
-    fn decode(reply: Option<Vec<u8>>) -> Option<Packet> {
-        Packet::decode(&reply?).ok()
+    /// The one datagram the gate answered with, read; none if it answered with none or more.
+    fn decode(replies: Vec<Vec<u8>>) -> Option<Packet> {
+        let [reply] = <[Vec<u8>; 1]>::try_from(replies).ok()?;
+        Packet::decode(&reply).ok()
+    }
+
+    /// `message` sealed under `channel` as a bridge sends it: a bundle of it alone.
+    fn sealed(channel: &mut Channel, message: &Packet) -> Result<Vec<u8>, super::SecureError> {
+        let bundled = b3313_protocol::bundle(std::slice::from_ref(message)).concat();
+        let (nonce, sealed) = channel.seal(&bundled)?;
+        Ok(Packet::Sealed { nonce, sealed }.encode())
     }
 
     /// The challenge a stranger at `from` gets, as (cookie, salt).
@@ -523,8 +568,12 @@ mod tests {
             cookie,
             game: playing,
         };
+        let opening = Opening {
+            features: Features::NONE,
+            claim,
+        };
         let (initiator, handshake) =
-            Initiator::start(&key, binding, &claim.encode()).map_err(|_| None)?;
+            Initiator::start(&key, binding, &opening.encode()).map_err(|_| None)?;
         let hello = Packet::Hello {
             cookie,
             game: playing,
@@ -663,8 +712,8 @@ mod tests {
             *version = before;
         }
         let answer = gate.receive(&mut owning.sessions, client(1), &first, now);
-        let Some(answer) = answer else {
-            return Err("not told anything".into());
+        let Ok([answer]) = <[Vec<u8>; 1]>::try_from(answer) else {
+            return Err("not told one thing".into());
         };
         // The magic, a version newer than its own, a rejection, and why: another version.
         assert_eq!(answer.get(..4), Some(&b"B3NP"[..]));
@@ -751,19 +800,54 @@ mod tests {
         assert_eq!(welcomed(Some(answer)), Some(id(0)));
 
         // A ping in the clear is ignored; sealed, it is answered, sealed.
-        let ping = Packet::Ping { id: 3 }.encode();
-        assert_eq!(gate.receive(&mut session, client(1), &ping, now), None);
-        let (nonce, sealed) = channel.seal(&ping)?;
-        let packet = Packet::Sealed { nonce, sealed }.encode();
+        let ping = Packet::Ping { id: 3 };
+        let in_the_clear = ping.encode();
+        let answer = gate.receive(&mut session, client(1), &in_the_clear, now);
+        assert_eq!(answer, Vec::<Vec<u8>>::new());
+        let packet = sealed(&mut channel, &ping)?;
         let reply = decode(gate.receive(&mut session, client(1), &packet, now));
         let Some(Packet::Sealed { nonce, sealed }) = reply else {
             return Err(format!("expected a sealed reply, got {reply:?}").into());
         };
         let opened = channel.open(nonce, &sealed);
-        let opened = opened.map(|bytes| Packet::decode(&bytes));
-        assert_eq!(opened, Some(Ok(Packet::Pong { id: 3 })));
+        let opened = opened.map(|bytes| b3313_protocol::unbundle(&bytes));
+        assert_eq!(opened, Some(Ok(vec![Packet::Pong { id: 3 }])));
         // The same packet again is a replay.
-        assert_eq!(gate.receive(&mut session, client(1), &packet, now), None);
+        let replayed = gate.receive(&mut session, client(1), &packet, now);
+        assert_eq!(replayed, Vec::<Vec<u8>>::new());
+        Ok(())
+    }
+
+    /// What a bridge sends in a send slot arrives as one datagram, and the gate takes each
+    /// message in it, in order, answering those that are answered in one datagram.
+    #[test]
+    fn a_bundle_is_taken_message_by_message_and_answered_in_one() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut session = Session::new();
+        let (_, mut channel) = join(&mut gate, &mut session, client(1), "", now)
+            .map_err(|reply| format!("refused: {reply:?}"))?;
+        let messages = [
+            Packet::Ping { id: 1 },
+            Packet::Alive {
+                sequence: 1,
+                away: false,
+            },
+            Packet::Ping { id: 2 },
+        ];
+        let bundled = b3313_protocol::bundle(&messages);
+        assert_eq!(bundled.len(), 1);
+        let (nonce, sealed) = channel.seal(&bundled.concat())?;
+        let datagram = Packet::Sealed { nonce, sealed }.encode();
+        let reply = decode(gate.receive(&mut session, client(1), &datagram, now));
+        let Some(Packet::Sealed { nonce, sealed }) = reply else {
+            return Err(format!("expected one sealed reply, got {reply:?}").into());
+        };
+        let opened = channel
+            .open(nonce, &sealed)
+            .map(|bytes| b3313_protocol::unbundle(&bytes));
+        let pongs = vec![Packet::Pong { id: 1 }, Packet::Pong { id: 2 }];
+        assert_eq!(opened, Some(Ok(pongs)));
         Ok(())
     }
 
@@ -952,9 +1036,9 @@ mod tests {
 
         // A ban drops the channel at once: what the player sends no longer gets through.
         gate.ban(client(5).ip());
-        let (nonce, sealed) = channel.seal(&Packet::Ping { id: 1 }.encode())?;
-        let ping = Packet::Sealed { nonce, sealed }.encode();
-        assert_eq!(gate.receive(&mut session, client(5), &ping, now), None);
+        let ping = sealed(&mut channel, &Packet::Ping { id: 1 })?;
+        let answer = gate.receive(&mut session, client(5), &ping, now);
+        assert_eq!(answer, Vec::<Vec<u8>>::new());
         let elsewhere = Ipv4Addr::new(10, 0, 0, 1).into();
         assert!(!gate.unban(elsewhere), "never banned");
 
@@ -979,11 +1063,10 @@ mod tests {
         let (_, mut channel) = join(&mut gate, &mut session, of_network(1), "", now)
             .map_err(|reply| format!("refused: {reply:?}"))?;
         gate.ban(of_network(2).ip());
-        let (nonce, sealed) = channel.seal(&Packet::Ping { id: 1 }.encode())?;
-        let ping = Packet::Sealed { nonce, sealed }.encode();
+        let ping = sealed(&mut channel, &Packet::Ping { id: 1 })?;
         assert_eq!(
             gate.receive(&mut session, of_network(1), &ping, now),
-            None,
+            Vec::<Vec<u8>>::new(),
             "dropped with the network"
         );
         let refused = join(&mut gate, &mut session, of_network(3), "", now).err();
@@ -1009,7 +1092,12 @@ mod tests {
         let mut session = Session::new();
         let mut answer = |data: &[u8]| decode(gate.receive(&mut session, client(0), data, now));
         assert_eq!(answer(b"hello?"), None);
-        assert_eq!(answer(b"B3NP\x1E\x04\0"), None);
+        let this_version = [
+            b"B3NP".as_slice(),
+            &[b3313_protocol::PROTOCOL_VERSION, 4, 0],
+        ]
+        .concat();
+        assert_eq!(answer(&this_version), None);
         // Told only by a packet at least as large as the answer, which would otherwise make
         // the server a way to send a forged address more than was sent to it.
         let refusal = Packet::Rejected(RejectReason::WrongVersion);
@@ -1049,7 +1137,7 @@ mod tests {
         let answered = (0..flood)
             .filter(|&number| {
                 let reply = gate.receive(&mut session, machine(number), &hello, now);
-                reply.is_some()
+                !reply.is_empty()
             })
             .count();
         // Half a second's worth, less the challenge above.
@@ -1137,8 +1225,12 @@ mod tests {
         let mut session = Session::new();
         let (cookie, salt) = challenge(&mut gate, &mut session, client(1), now);
         let key = derive_key("hunter2", &salt)?;
-        let claim = Claim::OwnSave.encode();
-        let (_, handshake) = Initiator::start(&key, Binding { cookie, game: 0 }, &claim)?;
+        let opening = Opening {
+            features: Features::NONE,
+            claim: Claim::OwnSave,
+        };
+        let (_, handshake) =
+            Initiator::start(&key, Binding { cookie, game: 0 }, &opening.encode())?;
 
         // The replayer has a cookie for its own address, and the player's message.
         let (own_cookie, _) = challenge(&mut gate, &mut session, client(2), now);
@@ -1181,8 +1273,7 @@ mod tests {
         packet: &Packet,
         now: Instant,
     ) -> TestResult {
-        let (nonce, sealed) = channel.seal(&packet.encode())?;
-        let datagram = Packet::Sealed { nonce, sealed }.encode();
+        let datagram = sealed(channel, packet)?;
         gate.receive(session, from, &datagram, now);
         Ok(())
     }
@@ -1241,13 +1332,13 @@ mod tests {
         }
         .encode();
         for _ in 0..500 {
-            assert_eq!(gate.receive(&mut session, client(1), &forged, now), None);
+            let answer = gate.receive(&mut session, client(1), &forged, now);
+            assert_eq!(answer, Vec::<Vec<u8>>::new());
         }
 
-        let (nonce, sealed) = channel.seal(&Packet::Ping { id: 3 }.encode())?;
-        let ping = Packet::Sealed { nonce, sealed }.encode();
+        let ping = sealed(&mut channel, &Packet::Ping { id: 3 })?;
         let answer = gate.receive(&mut session, client(1), &ping, now);
-        assert!(answer.is_some(), "the player's own packet is still heard");
+        assert!(!answer.is_empty(), "the player's own packet is still heard");
         Ok(())
     }
 }

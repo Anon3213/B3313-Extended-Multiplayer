@@ -359,7 +359,7 @@ impl Assist {
         let reports = self.travel.step(&seen, &mut moves)?;
         self.report(people, &reports);
         if let Some(place) = self.travel.take_reached() {
-            connection.reached(place)?;
+            connection.reached(place);
         }
         if self.tell(&seen, heard, people.name_of(me), ticking(mailbox)?) {
             self.bot_gone(&seen, mailbox, people, notices)?;
@@ -1832,8 +1832,7 @@ mod tests {
             typed
                 .send(Input::Say("/warp 9".to_owned()))
                 .map_err(|_| io::Error::other("closed"))?;
-            rig.people
-                .send(&mut rig.connection, &input, Instant::now())?;
+            rig.people.send(&mut rig.connection, &input, Instant::now());
             rig.turn()?;
             assert_eq!(rig.assist.travel.origin(), Some(Origin::Chat));
 
@@ -1888,7 +1887,8 @@ mod tests {
                 .send(Input::Say(line.to_owned()))
                 .map_err(|_| io::Error::other("closed"))?;
             self.people
-                .send(&mut self.connection, &input, Instant::now())
+                .send(&mut self.connection, &input, Instant::now());
+            Ok(())
         }
     }
 

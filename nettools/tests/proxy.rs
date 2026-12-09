@@ -40,7 +40,7 @@ fn through_proxy(
 fn measure(connection: &mut Connection, period: Duration) -> io::Result<LinkReport> {
     let start = Instant::now();
     while start.elapsed() < period {
-        connection.ping_if_due(Instant::now())?;
+        connection.ping_if_due(Instant::now());
         connection.poll(Instant::now() + Duration::from_millis(33))?;
     }
     connection

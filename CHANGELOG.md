@@ -13,6 +13,22 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.6.x versions
 play together, and the next that does not will be 0.7.0.
 
+## Not yet released
+
+It does not play with the versions before it: its servers and players' programs must both be
+0.7.0 or newer.
+
+- **Fewer packets on the network.** What a player's program sends in each thirtieth of a
+  second now goes in one packet, where each message was a packet of its own, and the server
+  puts what it sends a player at once in as few as hold it. A player in a busy level receives
+  about a fifth fewer packets, and a game with many moving objects about half as many in each
+  direction; the bytes fall a little too. The server's `packets_per_second` setting now counts
+  messages, however few packets carry them, so its numbers mean what they did (the panel calls
+  it **Messages per player**).
+- **Later additions need no new protocol.** Programs now tell each other as they join what
+  they can do, and one is never sent what the other cannot read, so a later version can add
+  to what is sent and still play with this one.
+
 ## 0.6.1
 
 0.6.0 was never published: its build stopped at a check of the panel's code that only the

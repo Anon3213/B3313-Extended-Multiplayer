@@ -27,7 +27,7 @@ use crate::limits::holder_of;
 use crate::progress::{KeptSave, kept_file_name, read_kept, write_kept};
 use crate::stars::{StarRecord, read_record, record_file_name, write_record};
 use crate::{Config, Session};
-use b3313_protocol::{Packet, PlayerId, Rule, Terms, game};
+use b3313_protocol::{Features, Packet, PlayerId, Rule, Terms, game};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -859,6 +859,12 @@ impl Door for Sessions {
         let refused = Event::SaveNotPlayed { address: from };
         self.reports
             .push(Report::of_game(session_of(game), refused));
+    }
+
+    fn announced(&mut self, from: SocketAddr, features: Features) {
+        if let Some(run) = self.index_of(from).and_then(|at| self.running.get_mut(at)) {
+            run.session.announced(from, features);
+        }
     }
 }
 

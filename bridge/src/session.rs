@@ -99,18 +99,16 @@ pub fn run(
             session.play.is_playing(),
             now,
         );
-        let stepped = people
-            .send(&mut connection, input, now)
-            .and_then(|()| {
-                session.step(
-                    &mailbox,
-                    &mut connection,
-                    now,
-                    &mut people,
-                    &mut events,
-                    over_chat,
-                )
-            })
+        people.send(&mut connection, input, now);
+        let stepped = session
+            .step(
+                &mailbox,
+                &mut connection,
+                now,
+                &mut people,
+                &mut events,
+                over_chat,
+            )
             .and_then(|removed| {
                 // They have nothing to do without the game, which is looked for meanwhile.
                 if removed.is_none() && lookout.can_read_game() {
@@ -583,7 +581,7 @@ impl Session {
             None => mailbox.read_local_world()?.map(Box::new),
         };
         if let Some(world) = world {
-            connection.offer_world(&world)?;
+            connection.offer_world(&world);
             self.last_offer = Some(now);
         }
         Ok(())
@@ -707,20 +705,20 @@ impl Session {
                 }
                 let (lives, health) = crate::game::lives_and_health(mailbox.ram())?;
                 self.vitals.note(lives, health).write(&mut state);
-                connection.send_state(state)?;
+                connection.send_state(state);
             } else {
                 // The player stays in the session all the same. A game that is only paused
                 // has its Mario stand where he was for the others; one with no Mario to
                 // show, at a menu or stopped for good, is said to be away, and they stop
                 // showing him.
                 self.objects.no_state_went();
-                connection.keep_alive(!playing || stopped)?;
+                connection.keep_alive(!playing || stopped);
             }
             if ready {
                 collect_hits(mailbox, connection, &mut self.rings, events)?;
             }
-            connection.send_hits()?;
-            connection.send_says()?;
+            connection.send_hits();
+            connection.send_says();
             if ready {
                 self.objects.send(mailbox, connection, now, running)?;
                 self.progress.send(mailbox, connection, now)?;
@@ -729,12 +727,12 @@ impl Session {
                 let here = published.filter(|_| running).map(|(state, _)| state);
                 self.look_for_stars(mailbox, connection, here.as_ref(), now)?;
             }
-            connection.send_stars()?;
+            connection.send_stars();
         }
         if ready {
             self.offer_world_if_due(mailbox, connection, now)?;
         }
-        connection.ping_if_due(now)?;
+        connection.ping_if_due(now);
         // Only into a game that has marked its mailbox: any other uses that RAM as its own.
         // The frames are counted off either way: their next is how long `poll` waits, and one
         // left in the past would have the loop spin while the game is not ready.

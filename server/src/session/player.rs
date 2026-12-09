@@ -10,7 +10,7 @@ use crate::rules::Told;
 
 use b3313_protocol::metrics::{LinkMeter, LinkReport};
 use b3313_protocol::{
-    Ack, Coin, Hurt, Inbox, Outbox, Packet, Ping, PlayerState, SESSION_SIZE, Stream,
+    Ack, Coin, Features, Hurt, Inbox, Outbox, Packet, Ping, PlayerState, SESSION_SIZE, Stream,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
@@ -37,6 +37,9 @@ pub(super) struct Player {
     /// The version of B3313 this player's game is, as `b3313_protocol::game` numbers them, or
     /// 0 if their bridge did not know.
     pub(super) game: u8,
+    /// What this player's program and the server can both do: they are sent messages of these
+    /// features and no other, and theirs of any other are dropped.
+    pub(super) features: Features,
     /// Order of joining; the lowest present is the world owner, whose world the session takes.
     pub(super) joined: u64,
     /// When they joined, for `list`.

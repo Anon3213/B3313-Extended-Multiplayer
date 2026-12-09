@@ -346,7 +346,7 @@ impl ObjectSync {
     /// slot while the game is ready; `playing` says whether it is in a level.
     ///
     /// # Errors
-    /// Fails if the game's memory cannot be read, or the socket fails.
+    /// Fails if the game's memory cannot be read.
     pub fn send<M: ProcessMemory>(
         &mut self,
         mailbox: &Mailbox<M>,
@@ -358,12 +358,13 @@ impl ObjectSync {
         if playing && let Some(out) = mailbox.read_objects_out()? {
             let states = self.sender.pick(&out, now);
             let gone_children = self.next_children_gone();
-            connection.send_objects(&out, states, gone_children)?;
+            connection.send_objects(&out, states, gone_children);
         }
         collect_interactions(mailbox, connection, &mut self.interactions_seen)?;
-        connection.send_interactions()?;
+        connection.send_interactions();
         self.collect_coins(mailbox, connection)?;
-        connection.send_coins()
+        connection.send_coins();
+        Ok(())
     }
 
     /// Gives the game the objects other games run, as each is to be drawn at `now`: the moment

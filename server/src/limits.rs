@@ -156,9 +156,20 @@ impl Limits {
         }
     }
 
-    /// Reports whether a packet that proved it is the player's at `from` may be handled.
+    /// Reports whether a datagram of one message that proved it is the player's at `from` may be
+    /// handled.
+    #[cfg(test)]
     pub fn allow_packet(&mut self, from: SocketAddr, now: Instant) -> bool {
-        self.players.allow(from, now).unwrap_or(false)
+        self.allow_packets(from, 1, now)
+    }
+
+    /// Reports whether a datagram that proved it is the player's at `from`, holding `count`
+    /// messages, may be handled: each costs a packet, as each was a datagram of its own before
+    /// bundles, so a bundle stuffed with messages costs what so many datagrams would.
+    pub fn allow_packets(&mut self, from: SocketAddr, count: u32, now: Instant) -> bool {
+        self.players
+            .allow(from, f64::from(count), now)
+            .unwrap_or(false)
     }
 
     /// Reports whether a Hello from `from`, which returned the cookie given to that address, may
@@ -167,7 +178,7 @@ impl Limits {
     /// otherwise keep the table full and every newcomer out. The address is known to be the
     /// sender's by then, and the handshake's cost is behind the join allowance all the same.
     pub fn allow_cookie_hello(&mut self, from: SocketAddr, now: Instant) -> bool {
-        match self.cookie_hellos.allow(from, now) {
+        match self.cookie_hellos.allow(from, 1.0, now) {
             Some(allowed) => allowed,
             None => self.allow_stranger(now),
         }
@@ -209,9 +220,9 @@ impl Allowances {
         }
     }
 
-    /// Reports whether a packet from `from` may be handled, or None if there is no room left to
-    /// keep a bucket for that address, in the table or in its holder's share of it.
-    fn allow(&mut self, from: SocketAddr, now: Instant) -> Option<bool> {
+    /// Reports whether what costs `cost` from `from` may be handled, or None if there is no room
+    /// left to keep a bucket for that address, in the table or in its holder's share of it.
+    fn allow(&mut self, from: SocketAddr, cost: f64, now: Instant) -> Option<bool> {
         if !self.addresses.contains_key(&from) {
             // Not swept here, where a flood from made-up addresses would have every one of
             // its packets look through the whole table: the server forgets the idle ones at
@@ -227,7 +238,7 @@ impl Allowances {
         let (rate, burst) = (self.rate, self.burst);
         self.addresses
             .get_mut(&from)
-            .map(|bucket| bucket.take(1.0, rate, burst, now))
+            .map(|bucket| bucket.take(cost, rate, burst, now))
     }
 
     /// Forgets addresses unheard for a while.

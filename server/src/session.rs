@@ -410,7 +410,20 @@ impl Session {
                 outgoing.extend(packets.into_iter().map(|packet| (player.address, packet)));
             }
         }
+        outgoing.retain(|(address, packet)| self.may_be_sent(*address, packet));
         outgoing
+    }
+
+    /// Whether `packet` may go between the server and the player at `address`: any message
+    /// every program reads, and one of a feature only with a player who listed it.
+    fn may_be_sent(&self, address: SocketAddr, packet: &Packet) -> bool {
+        let Some(feature) = packet.feature() else {
+            return true;
+        };
+        let player = self
+            .find(address)
+            .and_then(|index| self.players.get(index)?.as_ref());
+        player.is_some_and(|player| player.features.has(feature))
     }
 }
 

@@ -100,7 +100,7 @@ fn every_snapshot_that_waited_is_given_oldest_first() -> io::Result<()> {
         let mut sequence = 0_u8;
         while Instant::now() < until {
             sequence = sequence.wrapping_add(1);
-            moving.send_state([sequence; PLAYER_STATE_SIZE])?;
+            moving.send_state([sequence; PLAYER_STATE_SIZE]);
             moving.poll(Instant::now() + Duration::from_millis(33))?;
         }
         let received = waiting.poll(Instant::now())?;
@@ -135,9 +135,11 @@ fn bridges_of_different_versions_join_one_server_and_play_apart() -> io::Result<
 
         // All in one place: the first is shown the one who plays its game, and not the other.
         let mut same_game = Connection::join(server, "", 2)?;
-        first.send_state(standing_at(0.0))?;
-        other_game.send_state(standing_at(7.0))?;
-        same_game.send_state(standing_at(3.0))?;
+        first.send_state(standing_at(0.0));
+        other_game.send_state(standing_at(7.0));
+        other_game.flush()?;
+        same_game.send_state(standing_at(3.0));
+        same_game.flush()?;
         let seen = first_snapshot(&mut first, Duration::from_secs(2))?;
         let seen: Vec<_> = seen.unwrap_or_default();
         let players: Vec<_> = seen.iter().map(|update| update.player).collect();
@@ -182,8 +184,9 @@ fn two_bridges_see_each_other() -> io::Result<()> {
         let mut first = Connection::join(server, "", 0)?;
         let mut second = Connection::join(server, "", 0)?;
         // In the same level and area, so each gets the other's every state.
-        second.send_state(standing_at(0.0))?;
-        first.send_state(standing_at(7.0))?;
+        second.send_state(standing_at(0.0));
+        first.send_state(standing_at(7.0));
+        first.flush()?;
 
         let seen = first_snapshot(&mut second, Duration::from_secs(2))?;
 
@@ -204,9 +207,9 @@ fn a_ping_times_the_round_trip_and_the_report_counts_the_link() -> io::Result<()
     with_server(|server| {
         let mut connection = Connection::join(server, "", 0)?;
         let start = Instant::now();
-        connection.ping_if_due(start)?;
+        connection.ping_if_due(start);
         // Not due yet, so nothing is sent.
-        connection.ping_if_due(start)?;
+        connection.ping_if_due(start);
         let waited = Duration::from_millis(300);
         connection.poll(start + waited)?;
 
@@ -254,9 +257,10 @@ fn coins_a_lost_connection_had_not_sent_go_with_the_one_joined_again() -> io::Re
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut heard = Vec::new();
         while heard.is_empty() && Instant::now() < deadline {
-            other.send_state(standing_at(0.0))?;
-            again.send_state(standing_at(7.0))?;
-            again.send_coins()?;
+            other.send_state(standing_at(0.0));
+            other.flush()?;
+            again.send_state(standing_at(7.0));
+            again.send_coins();
             again.poll(Instant::now())?;
             heard = other
                 .poll(Instant::now() + Duration::from_millis(33))?
@@ -290,9 +294,10 @@ fn a_coin_whose_effect_was_its_collectors_alone_goes_uncounted() -> io::Result<(
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut heard = Vec::new();
         while heard.len() < 3 && Instant::now() < deadline {
-            other.send_state(standing_at(0.0))?;
-            collector.send_state(standing_at(7.0))?;
-            collector.send_coins()?;
+            other.send_state(standing_at(0.0));
+            other.flush()?;
+            collector.send_state(standing_at(7.0));
+            collector.send_coins();
             collector.poll(Instant::now())?;
             heard.extend(
                 other
@@ -311,8 +316,9 @@ fn a_hit_sent_over_and_over_reaches_its_target_once() -> io::Result<()> {
     with_server(|server| {
         let mut attacker = Connection::join(server, "", 0)?;
         let mut target = Connection::join(server, "", 0)?;
-        attacker.send_state(standing_at(0.0))?;
-        target.send_state(standing_at(100.0))?;
+        attacker.send_state(standing_at(0.0));
+        target.send_state(standing_at(100.0));
+        target.flush()?;
         // Let both states reach the server before the hit is judged.
         attacker.poll(Instant::now() + Duration::from_millis(100))?;
 
@@ -320,7 +326,8 @@ fn a_hit_sent_over_and_over_reaches_its_target_once() -> io::Result<()> {
         let mut hurts = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
-            attacker.send_hits()?;
+            attacker.send_hits();
+            attacker.flush()?;
             let received = target.poll(Instant::now() + Duration::from_millis(33))?;
             hurts.extend(received.hurts);
         }
@@ -384,7 +391,9 @@ struct Chatter {
 impl Chatter {
     fn join(server: std::net::SocketAddr, name: &str, host_password: &str) -> io::Result<Self> {
         let mut connection = Connection::join(server, "", 0)?;
-        connection.introduce(Name::new(name).as_ref(), None, host_password)?;
+        // Sent now, so that players are introduced in the order they join.
+        connection.introduce(Name::new(name).as_ref(), None, host_password);
+        connection.flush()?;
         Ok(Self {
             connection,
             lines: Vec::new(),
@@ -410,7 +419,7 @@ impl Chatter {
                     "\"{text}\" was never acknowledged"
                 )));
             }
-            self.connection.send_says()?;
+            self.connection.send_says();
             self.poll()?;
         }
         Ok(())
@@ -445,7 +454,7 @@ fn introduce_until_listed(
 ) -> io::Result<RosterEntry> {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        connection.introduce(Name::new(name).as_ref(), None, host_password)?;
+        connection.introduce(Name::new(name).as_ref(), None, host_password);
         let until = Instant::now() + Duration::from_millis(33);
         let roster = connection.poll(until)?.roster;
         let me = connection.player();
@@ -556,8 +565,9 @@ fn a_ping_and_the_rules_reach_the_other_bridges() -> io::Result<()> {
         let mut host = Chatter::join(server, "Mario", "my own")?;
         let mut other = Chatter::join(server, "Luigi", "")?;
         host.heard("Luigi joined")?;
-        host.connection.send_state(standing_at(250.0))?;
-        other.connection.send_state(standing_at(0.0))?;
+        host.connection.send_state(standing_at(250.0));
+        other.connection.send_state(standing_at(0.0));
+        other.connection.flush()?;
         host.say("/ping")?;
         host.say("/forbid bots")?;
 
@@ -610,7 +620,7 @@ fn the_host_ends_the_session_from_the_chat_and_everyone_is_told() -> io::Result<
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut told = None;
         while told.is_none() && Instant::now() < deadline {
-            host.connection.send_says()?;
+            host.connection.send_says();
             told = host.poll()?;
         }
         assert_eq!(told, Some(RemoveReason::Ended));
@@ -672,7 +682,8 @@ fn an_outfit_a_bridge_asks_to_wear_is_shown_to_everyone() -> io::Result<()> {
         // Until he asks, he wears what his number gives, which is not gold.
         assert_ne!(Outfit::of_player(luigi), gold);
 
-        chooser.connection.wear(gold)?;
+        chooser.connection.wear(gold);
+        chooser.connection.flush()?;
         assert!(sees_worn(&mut watcher.connection, luigi, gold)?);
         assert!(sees_worn(&mut chooser.connection, luigi, gold)?);
         Ok(())
@@ -727,7 +738,7 @@ fn a_bridge_with_nothing_to_send_stays_in_the_session() -> io::Result<()> {
         let timeout = Config::default().player_timeout;
         let deadline = Instant::now() + timeout + Duration::from_secs(1);
         while Instant::now() < deadline {
-            idle.keep_alive(true)?;
+            idle.keep_alive(true);
             idle.poll(Instant::now())?;
             thread::sleep(Duration::from_millis(100));
         }

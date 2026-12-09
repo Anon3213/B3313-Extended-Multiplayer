@@ -4,7 +4,43 @@
 //! A server may keep the save its players play (its settings' `progress = own`). A player's
 //! own save is then never to be played there, so their program asks the server its terms
 //! before it starts the game, starts it with a save apart from the player's, and says so as it
-//! joins. All of it rides in the handshake's two payloads.
+//! joins. All of it rides in the handshake's two payloads, with each side's `Features`.
+
+use crate::features::Features;
+
+/// What a bridge says in its first handshake message: what it can do, and the save its game
+/// plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub features: Features,
+    pub claim: Claim,
+}
+
+impl Opening {
+    /// The features, then the claim.
+    #[must_use]
+    pub fn encode(self) -> Vec<u8> {
+        let mut bytes = self.features.to_bytes().to_vec();
+        bytes.extend_from_slice(&self.claim.encode());
+        bytes
+    }
+
+    /// Reads what `encode` wrote. Too short to hold the features is none, and the player's own
+    /// save, as any claim this program does not know is.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Self {
+        match bytes.split_first_chunk::<4>() {
+            Some((features, claim)) => Self {
+                features: Features::from_bytes(*features),
+                claim: Claim::decode(claim),
+            },
+            None => Self {
+                features: Features::NONE,
+                claim: Claim::OwnSave,
+            },
+        }
+    }
+}
 
 /// What a server asks of whoever joins its session of one game.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

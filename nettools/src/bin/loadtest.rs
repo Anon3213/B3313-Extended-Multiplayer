@@ -143,15 +143,15 @@ fn simulate_client(
             // From the run's beginning, which every client shares, so that each sees the
             // others' objects where their owners have them.
             let seconds = now.saturating_duration_since(epoch).as_secs_f32();
-            connection.send_state(moving_state(area, lane, seconds))?;
+            connection.send_state(moving_state(area, lane, seconds));
             if let Some(objects) = &mut objects {
-                objects.send(&mut connection, seconds, now)?;
+                objects.send(&mut connection, seconds, now);
             }
         }
         if !has_world && world_offers.is_due(now) {
-            connection.offer_world(&[0; WORLD_INPUTS_SIZE])?;
+            connection.offer_world(&[0; WORLD_INPUTS_SIZE]);
         }
-        connection.ping_if_due(now)?;
+        connection.ping_if_due(now);
         if frames.is_due(now) && observe {
             motion.frame(now, &interpolator.sample(now));
         }
@@ -165,7 +165,7 @@ fn simulate_client(
         if received.world.is_some() && !has_world {
             has_world = true;
             if observe {
-                connection.send_progress(&one_star())?;
+                connection.send_progress(&one_star());
             }
         }
         if let Some(report) = connection.report_if_due(now) {

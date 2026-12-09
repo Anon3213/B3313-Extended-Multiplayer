@@ -13,8 +13,8 @@ use crate::race;
 use crate::{Event, HitRejection};
 
 use b3313_protocol::{
-    Coin, Hit, Hurt, Interaction, Packet, PlayerState, Progress, Rule, Sighting, StarNews, Stream,
-    UNCOUNTED_COIN, Whereabouts,
+    Coin, Features, Hit, Hurt, Interaction, Packet, PlayerState, Progress, Rule, Sighting,
+    StarNews, Stream, UNCOUNTED_COIN, Whereabouts,
 };
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -28,12 +28,34 @@ impl Session {
         if let Some(player) = known.and_then(|index| self.players.get_mut(index)?.as_mut()) {
             player.last_heard = now;
         }
+        // A message of a feature its sender did not list, which a program sends only to one
+        // that did, is no message of theirs to take; nor is one sent them in answer.
+        if !self.may_be_sent(from, &packet) {
+            return None;
+        }
+        let reply = self.answer(from, packet, known, now);
+        reply.filter(|reply| self.may_be_sent(from, reply))
+    }
+
+    /// Takes one packet from `from`, whose player is at `known` if they are in, and returns the
+    /// answer to it, if any.
+    fn answer(
+        &mut self,
+        from: SocketAddr,
+        packet: Packet,
+        known: Option<usize>,
+        now: Instant,
+    ) -> Option<Packet> {
         match (packet, known) {
             // A repeat means the Welcome was lost, so it is sent again.
             (Packet::Hello { .. }, Some(index)) => {
                 let player = Self::id(index)?;
                 let token = self.people.token_of(player)?;
-                Some(Packet::Welcome { player, token })
+                Some(Packet::Welcome {
+                    player,
+                    token,
+                    features: Features::OURS,
+                })
             }
             (Packet::Hello { game, .. }, None) => self.admit(from, game, now),
             (Packet::State { sequence, state }, Some(index)) => {

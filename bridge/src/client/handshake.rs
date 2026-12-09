@@ -6,7 +6,9 @@ use super::{
     is_wrong_password,
 };
 use b3313_protocol::secure::{Binding, Channel, Initiator, Key, PublicKey, Salt, derive_key};
-use b3313_protocol::{DecodeError, MAX_DATAGRAM_SIZE, PROTOCOL_VERSION, Packet, RejectReason};
+use b3313_protocol::{
+    DecodeError, Features, MAX_DATAGRAM_SIZE, Opening, PROTOCOL_VERSION, Packet, RejectReason,
+};
 use std::collections::VecDeque;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -96,8 +98,12 @@ impl FirstMessages {
             cookie,
             game: playing.game,
         };
+        let opening = Opening {
+            features: Features::OURS,
+            claim: playing.claim,
+        };
         let (initiator, message) =
-            Initiator::start(&key, binding, &playing.claim.encode()).map_err(io::Error::other)?;
+            Initiator::start(&key, binding, &opening.encode()).map_err(io::Error::other)?;
         if self.made.len() >= FIRST_MESSAGES_KEPT {
             self.made.pop_front();
         }

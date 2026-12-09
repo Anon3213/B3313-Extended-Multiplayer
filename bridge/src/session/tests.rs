@@ -428,7 +428,7 @@ fn other_players_are_not_written_to_a_game_that_is_not_the_multiplayer_one() -> 
         while Instant::now() < deadline {
             let now = Instant::now();
             if now >= next_state {
-                other.send_state([1; PLAYER_STATE_SIZE])?;
+                other.send_state([1; PLAYER_STATE_SIZE]);
                 next_state = now + TICK_INTERVAL;
             }
             other.poll(now)?;

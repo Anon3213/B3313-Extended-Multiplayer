@@ -57,8 +57,9 @@ pub const SETTINGS: [Setting; 17] = [
     },
     Setting {
         key: "packets_per_second",
-        help: "Packets per second taken from each player; more are dropped (40-1000). A game in \
-               play sends about 60, so under 100 drops some of an ordinary player's.",
+        help: "Messages per second taken from each player, however few packets carry them; more \
+               are dropped (40-1000). A game in play sends about 60, so under 100 drops some of \
+               an ordinary player's.",
     },
     Setting {
         key: "joins_per_second",
@@ -278,9 +279,10 @@ pub struct Config {
     pub jump_distance: f32,
     /// Jumps a player may make in a minute; more are logged and not passed on.
     pub jumps_per_minute: u32,
-    /// Packets per second taken from each player, counting only those sealed under the
-    /// player's own channel; more are dropped before the session reads them. Senders that have
-    /// proved nothing share a fixed allowance of their own (`limits`).
+    /// Messages per second taken from each player, counting only those sealed under the
+    /// player's own channel, each message of a bundle as one; a datagram that would go over is
+    /// dropped whole before the session reads it. Senders that have proved nothing share a
+    /// fixed allowance of their own (`limits`).
     pub packets_per_second: u32,
     /// Join attempts per second taken from all strangers together.
     pub joins_per_second: u32,

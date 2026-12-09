@@ -405,9 +405,9 @@ mod tests {
     fn a_player_with_the_hosts_password_is_the_host() -> Result<(), String> {
         let host = Host::start("127.0.0.1:0", Config::default())?;
         let mut bridge = Connection::join(host.address(), "", 0).map_err(|e| e.to_string())?;
-        bridge
-            .introduce(None, None, host.host_password())
-            .map_err(|e| e.to_string())?;
+        bridge.introduce(None, None, host.host_password());
+        // Sent as a poll begins, with whatever else the send slot sent.
+        bridge.poll(Instant::now()).map_err(|e| e.to_string())?;
         let role = wait_for(&host, |event| match event {
             Event::RoleChanged(_, role) => Some(*role),
             _ => None,

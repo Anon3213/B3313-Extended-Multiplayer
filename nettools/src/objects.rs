@@ -22,7 +22,6 @@ use b3313_protocol::objects::object_id;
 use b3313_protocol::{OBJECT_STATE_SIZE, ObjectSet, ObjectState, ObjectUpdate, PlayerId};
 use std::collections::HashMap;
 use std::fmt;
-use std::io;
 use std::time::{Duration, Instant};
 
 /// How far apart along x one player's objects are.
@@ -85,15 +84,7 @@ impl ObjectPlay {
 
     /// Reports the objects this player's game owns, as they are `seconds` into the run, as a
     /// bridge does in each send slot after its player's state.
-    ///
-    /// # Errors
-    /// Fails if the socket fails.
-    pub fn send(
-        &mut self,
-        connection: &mut Connection,
-        seconds: f32,
-        now: Instant,
-    ) -> io::Result<()> {
+    pub fn send(&mut self, connection: &mut Connection, seconds: f32, now: Instant) {
         let per_player = self.per_player;
         let states = self
             .lanes
@@ -109,7 +100,7 @@ impl ObjectPlay {
             states,
         };
         let picked = self.sender.pick(&out, now);
-        connection.send_objects(&out, picked, Vec::new())
+        connection.send_objects(&out, picked, Vec::new());
     }
 
     /// Takes what the server said about the objects here: what this player owns, and others'
