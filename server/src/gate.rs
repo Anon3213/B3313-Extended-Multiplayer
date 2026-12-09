@@ -851,6 +851,59 @@ mod tests {
         Ok(())
     }
 
+    /// Each message of a bundle costs what a datagram of its own would: a bundle of more than
+    /// the player's allowance holds is dropped whole, and one within it is taken whole.
+    #[test]
+    fn a_bundle_costs_its_sender_a_packet_for_each_message() -> TestResult {
+        let now = Instant::now();
+        // In bursts of half a second's worth: 20 at most at once.
+        let config = Config {
+            packets_per_second: 40,
+            ..Config::default()
+        };
+        let mut gate = Gate::new(&config, now)?;
+        let mut session = Session::new();
+        let (_, mut channel) = join(&mut gate, &mut session, client(1), "", now)
+            .map_err(|reply| format!("refused: {reply:?}"))?;
+        let mut pings = |count: u32| -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
+            let messages: Vec<_> = (1..=count).map(|id| Packet::Ping { id }).collect();
+            let (nonce, sealed) = channel.seal(&b3313_protocol::bundle(&messages).concat())?;
+            let datagram = Packet::Sealed { nonce, sealed }.encode();
+            Ok(gate.receive(&mut session, client(1), &datagram, now))
+        };
+        assert_eq!(pings(21)?, Vec::<Vec<u8>>::new(), "over the allowance");
+        assert_eq!(pings(20)?.len(), 1, "within it, answered in one datagram");
+        assert_eq!(pings(1)?, Vec::<Vec<u8>>::new(), "nothing left of it");
+        Ok(())
+    }
+
+    /// The handshake's own messages travel only outside a seal, so a bundle that holds one is
+    /// refused whole, the rest of it with it.
+    #[test]
+    fn a_bundle_holding_a_message_of_the_handshake_is_refused_whole() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let mut session = Session::new();
+        let (_, mut channel) = join(&mut gate, &mut session, client(1), "", now)
+            .map_err(|reply| format!("refused: {reply:?}"))?;
+        let welcome = Packet::Welcome {
+            player: PlayerId::new(5).ok_or("no player 5")?,
+            token: b3313_protocol::secure::Token::generate()?,
+            features: Features::NONE,
+        }
+        .encode();
+        // Without the magic and the version, as a message is written in a bundle.
+        let message = welcome.get(5..).ok_or("too short")?;
+        let length = u16::try_from(message.len())?.to_be_bytes();
+        let ping = b3313_protocol::bundle(&[Packet::Ping { id: 1 }]).concat();
+        let smuggled = [ping.as_slice(), &length, message].concat();
+        let (nonce, sealed) = channel.seal(&smuggled)?;
+        let datagram = Packet::Sealed { nonce, sealed }.encode();
+        let answer = gate.receive(&mut session, client(1), &datagram, now);
+        assert_eq!(answer, Vec::<Vec<u8>>::new());
+        Ok(())
+    }
+
     #[test]
     fn a_wrong_password_is_refused_and_repeated_guesses_are_locked_out() -> TestResult {
         let start = Instant::now();

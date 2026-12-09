@@ -1176,7 +1176,9 @@ pub fn bundle(messages: &[Packet]) -> Vec<Vec<u8>> {
         let Ok(length) = u16::try_from(message.len()) else {
             continue;
         };
-        if current.len() + MESSAGE_LENGTH_SIZE + message.len() > MAX_BUNDLE_SIZE {
+        if !current.is_empty()
+            && current.len() + MESSAGE_LENGTH_SIZE + message.len() > MAX_BUNDLE_SIZE
+        {
             bundles.push(std::mem::take(&mut current));
         }
         current.extend_from_slice(&length.to_be_bytes());
