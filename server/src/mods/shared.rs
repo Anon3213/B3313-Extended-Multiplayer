@@ -18,13 +18,12 @@ pub const TABLE_BYTES_MOST: usize = 128 * 1024;
 /// and is sent its tables whole, as a joiner is; the messages are lost to it alone.
 pub const WAITING_BYTES_MOST: usize = 32 * 1024;
 /// The most bytes of one game's messages waiting for another. Past it, the sender's messages
-/// wait in its lane until that game has applied more, so that no one game can put another
-/// far behind, which would have it join again; several sending at once still may.
+/// wait in its lane until that game has applied more: the flow control that keeps one game
+/// sending at its allowance from putting another, halted a moment as by a level loading, far
+/// enough behind to join again and lose them; several sending at once still may.
 const WAITING_FROM_ONE_MOST: usize = WAITING_BYTES_MOST / 4;
 /// The most `ModIn`s sent a game for one mod and not yet answered by its `ModApplied`.
 const IN_FLIGHT_MOST: usize = 16;
-/// The most `ModIn`s sent a game for one mod in a tick.
-const SENT_PER_TICK: usize = 4;
 /// How long the server waits for a game to say it has applied more before it sends again from
 /// what the game last said: a lost datagram is resent after this.
 const RESEND_AFTER: Duration = Duration::from_millis(300);
@@ -33,8 +32,9 @@ const ENTRY_OVERHEAD: usize = 16;
 /// How long a game may have news of the mod waiting and apply none of it before it joins the
 /// mod anew: a game that never says where it is would otherwise keep every nil for good.
 pub const STUCK_AFTER: Duration = Duration::from_secs(10);
-/// How long the authority has to give the global table it was asked for before the authority
-/// passes to the next game, so that no game can keep a mod's global table from everyone.
+/// How long the authority has, once another game is in, to give the global table it was asked
+/// for before the server gives an empty one, so that no game can keep everyone's global
+/// writes refused.
 pub(super) const SEED_WITHIN: Duration = Duration::from_secs(5);
 /// What a game's messages may cost the others, in bytes each receiver is queued, a second and
 /// at once: past it, its messages wait in its lane, where its mod is refused more.
@@ -122,9 +122,6 @@ pub struct SharedMod {
     seeded: bool,
     /// When the authority was first seen not to have given the seed it was asked for.
     seed_awaited: Option<Instant>,
-    /// Games that were the authority and gave no seed in time: the authority passes to them
-    /// again only when no other game is in.
-    passed_over: Vec<PlayerId>,
 }
 
 impl SharedMod {
@@ -139,7 +136,6 @@ impl SharedMod {
             authority: None,
             seeded: false,
             seed_awaited: None,
-            passed_over: Vec::new(),
         }
     }
 
@@ -214,7 +210,6 @@ impl SharedMod {
         }
         let left = self.next();
         self.departed.push((left, player));
-        self.passed_over.retain(|&passed| passed != player);
         self.remove_under(Table::Player(player), &[]);
         if self
             .authority
@@ -225,17 +220,15 @@ impl SharedMod {
         }
     }
 
-    /// Names the game longest in the authority, but for those passed over while another is
-    /// in, and asks it for the global table if none was given.
+    /// Names the game longest in the authority, and asks it for the global table if none was
+    /// given.
     fn name_authority(&mut self) {
-        let longest_in = |passed_over: bool| {
-            self.members
-                .iter()
-                .filter(|(player, _)| self.passed_over.contains(player) == passed_over)
-                .min_by_key(|(_, member)| member.joined)
-                .map(|(&player, _)| player)
-        };
-        let Some(player) = longest_in(false).or_else(|| longest_in(true)) else {
+        let longest_in = self
+            .members
+            .iter()
+            .min_by_key(|(_, member)| member.joined)
+            .map(|(&player, _)| player);
+        let Some(player) = longest_in else {
             return;
         };
         let named = self.next();
@@ -249,9 +242,9 @@ impl SharedMod {
         }
     }
 
-    /// Passes the authority on if it was asked for the global table and gave none within
-    /// `SEED_WITHIN` of another game being in to take it: one game cannot keep everyone's
-    /// global writes refused.
+    /// Gives the global table empty if the authority was asked for it and gave none within
+    /// `SEED_WITHIN` of another game being in: one game cannot keep everyone's global writes
+    /// refused. Its seed, if it comes later, is refused as any after the first is.
     pub fn see_to_seed(&mut self, now: Instant) {
         let Some((authority, _)) = self
             .authority
@@ -267,17 +260,14 @@ impl SharedMod {
         if let Some(member) = self.members.get_mut(&authority) {
             member.seed_asked = None;
         }
-        // Once every other game was passed over too, they are each asked in turn again.
-        let all_passed = self
-            .members
-            .keys()
-            .all(|player| *player == authority || self.passed_over.contains(player));
-        if all_passed {
-            self.passed_over.clear();
-        }
-        self.passed_over.push(authority);
-        self.authority = None;
-        self.name_authority();
+        self.give_global();
+    }
+
+    /// The global table is given, empty until written: games may write it from now on.
+    fn give_global(&mut self) {
+        self.set(Table::Global, Vec::new(), Value::Table);
+        self.seeded = true;
+        self.seed_awaited = None;
     }
 
     fn is_authority(&self, player: PlayerId) -> bool {
@@ -371,9 +361,7 @@ impl SharedMod {
             return;
         }
         if table == Table::Global {
-            self.set(table, Vec::new(), Value::Table);
-            self.seeded = true;
-            self.passed_over.clear();
+            self.give_global();
             if let Some(member) = self.members.get_mut(&player) {
                 member.seed_asked = None;
             }
@@ -588,7 +576,7 @@ impl SharedMod {
         let mut items = self.items_after(player, from);
         let mut sends = Vec::new();
         let mut start = from;
-        while sends.len() < SENT_PER_TICK.min(most) && start < counter {
+        while sends.len() < most && start < counter {
             let fitting = ins_that_fit(&items);
             let rest = items.split_off(fitting);
             let to = if rest.is_empty() {

@@ -574,8 +574,8 @@ fn a_quiet_mod_has_no_game_stuck_and_a_message_to_nobody_is_no_news() {
     assert_eq!(world.game(two).applied, applied, "no news");
 }
 
-/// A game alone in a mod that gives no seed keeps the authority until another game is in, and
-/// then has `SEED_WITHIN` from then to give it.
+/// A game alone in a mod that gives no seed is waited on until another game is in, and then
+/// has `SEED_WITHIN` from then to give it.
 #[test]
 fn the_seeds_wait_begins_once_another_game_is_in() {
     let (one, two) = (player(1), player(2));
@@ -586,11 +586,13 @@ fn the_seeds_wait_begins_once_another_game_is_in() {
     }
     world.run(two, &["tag"]);
     world.settle();
-    assert_eq!(world.game(two).authority, Some(one), "one has its time yet");
+    assert!(world.game(one).asked_for_seed, "one has its time yet");
+    assert_eq!(kept(&world), 0, "no global table yet");
     for _ in 0..ticks_in(SEED_WITHIN) {
         world.tick(&mut |_| false);
     }
-    assert_eq!(world.game(two).authority, Some(two));
+    world.settle();
+    assert_eq!(kept(&world), 1, "the global table, given empty");
 }
 
 #[test]
@@ -777,10 +779,10 @@ fn an_answer_lost_after_the_last_change_is_given_again() {
     assert_eq!(kept(&world), 1, "the global table emptied, and no nil");
 }
 
-/// An authority that never gives the global table it was asked for has the authority taken
-/// from it, and its seed is refused after.
+/// An authority that never gives the global table it was asked for has the server give it
+/// empty, which every game may then write, and the late seed is refused.
 #[test]
-fn an_authority_that_gives_no_seed_passes_the_authority_on() {
+fn an_authority_that_gives_no_seed_has_the_global_table_given_empty() {
     let (one, two) = (player(1), player(2));
     let mut world = World::new();
     world.run(one, &["tag"]);
@@ -790,19 +792,23 @@ fn an_authority_that_gives_no_seed_passes_the_authority_on() {
     for _ in 0..ticks_in(SEED_WITHIN) {
         world.tick(&mut |_| false);
     }
-    assert_eq!(world.game(one).authority, Some(two));
-    assert!(world.game(two).asked_for_seed);
-    world.seed_global(
-        two,
-        vec![field(Table::Global, &["from"], Value::Integer(2))],
+    world.settle();
+    assert_eq!(
+        world.game(two).authority,
+        Some(one),
+        "one is the authority still"
     );
     world.seed_global(
         one,
         vec![field(Table::Global, &["from"], Value::Integer(1))],
     );
+    world.write(two, vec![field(Table::Global, &["x"], Value::Integer(2))]);
     world.settle();
     let from = (Table::Global, vec![Key::Text(b"from".to_vec())]);
-    assert_eq!(world.server_view().get(&from), Some(&Value::Integer(2)));
+    let x = (Table::Global, vec![Key::Text(b"x".to_vec())]);
+    let view = world.server_view();
+    assert_eq!(view.get(&from), None, "the late seed refused");
+    assert_eq!(view.get(&x), Some(&Value::Integer(2)));
     assert!(world.agrees());
 }
 
