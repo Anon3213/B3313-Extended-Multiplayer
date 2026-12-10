@@ -17,6 +17,10 @@ pub const TABLE_BYTES_MOST: usize = 128 * 1024;
 /// The most bytes of messages waiting for one game. A game this far behind joins the mod again
 /// and is sent its tables whole, as a joiner is; the messages are lost to it alone.
 pub const WAITING_BYTES_MOST: usize = 32 * 1024;
+/// The most bytes of one game's messages waiting for another. Past it, the sender's messages
+/// wait in its lane until that game has applied more, so that no one game can put another
+/// far behind, which would have it join again; several sending at once still may.
+const WAITING_FROM_ONE_MOST: usize = WAITING_BYTES_MOST / 4;
 /// The most `ModIn`s sent a game for one mod and not yet answered by its `ModApplied`.
 const IN_FLIGHT_MOST: usize = 16;
 /// The most `ModIn`s sent a game for one mod in a tick.
@@ -59,7 +63,8 @@ struct Member {
     in_flight: Vec<u32>,
     /// When `applied` last moved on, or the first of `in_flight` went.
     waiting_since: Instant,
-    /// When `applied` last moved on, or the game joined.
+    /// When `applied` last moved on, or the game last had nothing to apply, as `stuck` sees
+    /// each tick: since when news has waited for it unapplied, at most.
     progressed: Instant,
     /// What its messages may still cost the others, and when that was last reckoned.
     allowance: (usize, Instant),
@@ -70,6 +75,8 @@ struct Member {
     /// Messages for it, by number, sender and payload.
     waiting: VecDeque<(u32, PlayerId, Vec<u8>)>,
     waiting_bytes: usize,
+    /// The bytes of `waiting` from each sender.
+    waiting_from: BTreeMap<PlayerId, usize>,
 }
 
 impl Member {
@@ -191,6 +198,7 @@ impl SharedMod {
                 seed_asked: None,
                 waiting: VecDeque::new(),
                 waiting_bytes: 0,
+                waiting_from: BTreeMap::new(),
             },
         );
         if self.authority.is_none() {
@@ -242,15 +250,18 @@ impl SharedMod {
     }
 
     /// Passes the authority on if it was asked for the global table and gave none within
-    /// `SEED_WITHIN`, while another game is in to take it: one game cannot keep everyone's
+    /// `SEED_WITHIN` of another game being in to take it: one game cannot keep everyone's
     /// global writes refused.
     pub fn see_to_seed(&mut self, now: Instant) {
-        let Some((authority, _)) = self.authority.filter(|_| !self.seeded) else {
+        let Some((authority, _)) = self
+            .authority
+            .filter(|_| !self.seeded && self.members.len() >= 2)
+        else {
             self.seed_awaited = None;
             return;
         };
         let since = *self.seed_awaited.get_or_insert(now);
-        if now.saturating_duration_since(since) < SEED_WITHIN || self.members.len() < 2 {
+        if now.saturating_duration_since(since) < SEED_WITHIN {
             return;
         }
         if let Some(member) = self.members.get_mut(&authority) {
@@ -299,8 +310,12 @@ impl SharedMod {
                 break;
             }
             if let Out::Message { to, payload } = &item {
-                let receivers = self.receivers(player, *to).len();
-                let cost = (payload.len() + ENTRY_OVERHEAD).saturating_mul(receivers);
+                let each = payload.len() + ENTRY_OVERHEAD;
+                let receivers = self.receivers(player, *to);
+                if !self.has_room_from(player, &receivers, each) {
+                    break;
+                }
+                let cost = each.saturating_mul(receivers.len());
                 let afforded = self
                     .members
                     .get_mut(&player)
@@ -447,18 +462,34 @@ impl SharedMod {
         }
     }
 
+    /// Whether each of `receivers` has room for `each` more bytes of `from`'s messages.
+    fn has_room_from(&self, from: PlayerId, receivers: &[PlayerId], each: usize) -> bool {
+        receivers.iter().all(|player| {
+            self.members.get(player).is_none_or(|member| {
+                let waiting = member.waiting_from.get(&from).copied().unwrap_or(0);
+                waiting + each <= WAITING_FROM_ONE_MOST
+            })
+        })
+    }
+
     /// Sends a message to every other game in the mod, or to `to`'s, and returns the games
-    /// it put too far behind.
+    /// it put too far behind. One nobody is to have takes no number, which would send every
+    /// game news of nothing.
     fn message(&mut self, from: PlayerId, to: Option<PlayerId>, payload: &[u8]) -> Vec<PlayerId> {
+        let receivers = self.receivers(from, to);
+        if receivers.is_empty() {
+            return Vec::new();
+        }
         let number = self.next();
         let cost = payload.len() + ENTRY_OVERHEAD;
         let mut behind = Vec::new();
-        for player in self.receivers(from, to) {
+        for player in receivers {
             let Some(member) = self.members.get_mut(&player) else {
                 continue;
             };
             member.waiting.push_back((number, from, payload.to_vec()));
             member.waiting_bytes += cost;
+            *member.waiting_from.entry(from).or_insert(0) += cost;
             if member.waiting_bytes > WAITING_BYTES_MOST {
                 behind.push(player);
             }
@@ -516,10 +547,15 @@ impl SharedMod {
             .front()
             .is_some_and(|&(number, _, _)| number <= applied)
         {
-            if let Some((_, _, payload)) = member.waiting.pop_front() {
-                member.waiting_bytes = member
-                    .waiting_bytes
-                    .saturating_sub(payload.len() + ENTRY_OVERHEAD);
+            if let Some((_, from, payload)) = member.waiting.pop_front() {
+                let cost = payload.len() + ENTRY_OVERHEAD;
+                member.waiting_bytes = member.waiting_bytes.saturating_sub(cost);
+                if let Some(bytes) = member.waiting_from.get_mut(&from) {
+                    *bytes = bytes.saturating_sub(cost);
+                    if *bytes == 0 {
+                        member.waiting_from.remove(&from);
+                    }
+                }
             }
         }
     }
@@ -655,15 +691,19 @@ impl SharedMod {
 
     /// The games that had news of the mod waiting and applied none of it for `STUCK_AFTER`,
     /// as one that never says where it is: each is to join anew, so that it holds up nothing.
-    pub fn stuck(&self, now: Instant) -> Vec<PlayerId> {
-        self.members
-            .iter()
-            .filter(|(_, member)| {
-                member.applied < self.counter
-                    && now.saturating_duration_since(member.progressed) >= STUCK_AFTER
-            })
-            .map(|(&player, _)| player)
-            .collect()
+    /// Called each tick, it notes the games with nothing waiting, whose wait begins only with
+    /// the next news: a mod long quiet has no game stuck at its next change.
+    pub fn stuck(&mut self, now: Instant) -> Vec<PlayerId> {
+        let counter = self.counter;
+        let mut stuck = Vec::new();
+        for (&player, member) in &mut self.members {
+            if member.applied >= counter {
+                member.progressed = now;
+            } else if now.saturating_duration_since(member.progressed) >= STUCK_AFTER {
+                stuck.push(player);
+            }
+        }
+        stuck
     }
 }
 

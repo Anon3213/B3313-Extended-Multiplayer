@@ -481,21 +481,116 @@ fn messages_reach_every_other_game_or_one_and_a_game_far_behind_joins_anew() {
         world.game(three).heard,
         [(one, b"all".to_vec()), (one, b"you".to_vec())]
     );
-    // Game three hears nothing while game one sends it more than may be kept waiting.
+    // Game three hears nothing while the others send it more than may be kept waiting, more
+    // than any one of them may.
+    let senders = [one, two, player(4), player(5), player(6)];
+    for &who in &senders[2..] {
+        world.run(who, &["tag"]);
+    }
+    world.settle();
     let round = world.game(three).round;
-    for _ in 0..40 {
-        world.game_mut(one).send(Out::Message {
-            to: Some(three),
-            payload: vec![0; 1000],
-        });
+    for who in senders {
+        for _ in 0..10 {
+            world.game_mut(who).send(Out::Message {
+                to: Some(three),
+                payload: vec![0; 1000],
+            });
+        }
     }
     for _ in 0..30 {
         world.tick(&mut |who| who == three);
     }
     world.settle();
     assert_ne!(world.game(three).round, round, "joined again");
-    assert!(world.game(one).lane.is_empty(), "every message was taken");
+    for who in senders {
+        assert_eq!(world.game(who).lane, [], "every message was taken");
+    }
     assert!(world.agrees());
+}
+
+/// One game sending another more than may wait for it has its messages wait in its lane, and
+/// the other is not put behind for it: each arrives once it hears again.
+#[test]
+fn one_game_alone_cannot_put_another_behind() {
+    let (one, two) = (player(1), player(2));
+    let mut world = World::new();
+    for who in [one, two] {
+        world.run(who, &["tag"]);
+    }
+    world.settle();
+    let round = world.game(two).round;
+    let sent: Vec<Vec<u8>> = (0..40_u8).map(|n| vec![n; 1000]).collect();
+    for payload in &sent {
+        world.game_mut(one).send(Out::Message {
+            to: Some(two),
+            payload: payload.clone(),
+        });
+    }
+    for _ in 0..30 {
+        world.tick(&mut |who| who == two);
+    }
+    assert!(world.game(one).lane.len() > 30, "held in the lane");
+    for _ in 0..4 {
+        world.settle();
+    }
+    assert_eq!(world.game(two).round, round, "not joined again");
+    let heard: Vec<Vec<u8>> = world
+        .game(two)
+        .heard
+        .iter()
+        .map(|(_, payload)| payload.clone())
+        .collect();
+    assert_eq!(heard, sent);
+    assert_eq!(world.game(one).lane, []);
+}
+
+/// A mod long quiet has no game stuck at its next change, and a message nobody is to have
+/// sends nobody news.
+#[test]
+fn a_quiet_mod_has_no_game_stuck_and_a_message_to_nobody_is_no_news() {
+    let (one, two) = (player(1), player(2));
+    let mut world = World::new();
+    world.run(one, &["tag"]);
+    world.settle();
+    world.seed_global(one, Vec::new());
+    world.run(two, &["tag"]);
+    world.settle();
+    let rounds = [world.game(one).round, world.game(two).round];
+    for _ in 0..ticks_in(STUCK_AFTER * 2) {
+        world.tick(&mut |_| false);
+    }
+    world.write(one, vec![field(Table::Global, &["x"], Value::Integer(1))]);
+    world.settle();
+    assert_eq!([world.game(one).round, world.game(two).round], rounds);
+    assert!(world.agrees());
+
+    let applied = world.game(two).applied;
+    world.game_mut(one).send(Out::Message {
+        to: Some(player(9)),
+        payload: b"nobody".to_vec(),
+    });
+    world.settle();
+    assert_eq!(world.game(one).lane, [], "taken");
+    assert_eq!(world.game(two).applied, applied, "no news");
+}
+
+/// A game alone in a mod that gives no seed keeps the authority until another game is in, and
+/// then has `SEED_WITHIN` from then to give it.
+#[test]
+fn the_seeds_wait_begins_once_another_game_is_in() {
+    let (one, two) = (player(1), player(2));
+    let mut world = World::new();
+    world.run(one, &["tag"]);
+    for _ in 0..ticks_in(SEED_WITHIN * 2) {
+        world.tick(&mut |_| false);
+    }
+    world.run(two, &["tag"]);
+    world.settle();
+    assert_eq!(world.game(two).authority, Some(one), "one has its time yet");
+    for _ in 0..ticks_in(SEED_WITHIN) {
+        world.tick(&mut |_| false);
+    }
+    assert_eq!(world.game(two).authority, Some(two));
 }
 
 #[test]
