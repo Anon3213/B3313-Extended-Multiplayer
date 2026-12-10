@@ -31,7 +31,7 @@
 
 use crate::client::Connection;
 use b3313_protocol::mods::{
-    ITEMS_BYTES_MOST, MODS_PER_MESSAGE, ModId, ModMessage, Out, Share, outs_that_fit,
+    ITEMS_BYTES_MOST, MODS_PER_MESSAGE, Mario, ModId, ModMessage, Out, Share, outs_that_fit,
 };
 use b3313_protocol::secure::random_bytes;
 use b3313_protocol::{MAX_BUNDLE_SIZE, PlayerId};
@@ -86,6 +86,9 @@ const MESSAGES_AT_ONCE: u32 = 8;
 /// The most messages sent once (`ModCast`) kept for the pace: they go before anything else, and
 /// past these the oldest is lost, as the network may lose it anyway.
 const CASTS_HELD: usize = 8;
+/// How often the game's Mario goes to the server at most: what mods read of other players is
+/// seen at this rate, and the newest replaces one not yet sent.
+const MARIO_EVERY: Duration = Duration::from_millis(100);
 
 /// Where the server's messages go: the session's connection, or a test's.
 pub trait ToServer {
@@ -394,6 +397,9 @@ pub struct ModLink {
     applied_sent: Option<Instant>,
     /// The game's messages sent once, waiting for the pace.
     casts: VecDeque<ModMessage>,
+    /// The game's newest Mario not yet sent, and when the last went.
+    mario: Option<Mario>,
+    mario_sent: Option<Instant>,
     pace: Pace,
     /// Turns taken, which lane goes first goes by.
     turns: usize,
@@ -415,6 +421,8 @@ impl ModLink {
             applied: BTreeMap::new(),
             applied_sent: None,
             casts: VecDeque::new(),
+            mario: None,
+            mario_sent: None,
             pace: Pace {
                 allowed: MESSAGES_AT_ONCE,
                 at: now,
@@ -432,6 +440,7 @@ impl ModLink {
         self.lanes.clear();
         self.applied.clear();
         self.casts.clear();
+        self.mario = None;
         let list = self.list.take();
         let games_list = self
             .next_list
@@ -528,6 +537,7 @@ impl ModLink {
         self.lanes.clear();
         self.applied.clear();
         self.casts.clear();
+        self.mario = None;
         self.next_list = None;
         if self.list.as_ref().is_some_and(|list| list.games.is_some()) {
             self.say(Vec::new(), None);
@@ -541,6 +551,7 @@ impl ModLink {
         self.lanes.clear();
         self.applied.clear();
         self.casts.clear();
+        self.mario = None;
         self.next_list = None;
         if self.list.as_ref().is_some_and(|list| list.games.is_some()) {
             self.say(Vec::new(), None);
@@ -667,10 +678,12 @@ impl ModLink {
                 }
                 self.casts.push_back(message);
             }
+            ModMessage::MarioOut(mario) => self.mario = Some(mario),
             // What the server alone sends.
             ModMessage::ModsShared { .. }
             | ModMessage::ModTaken { .. }
-            | ModMessage::ModIn { .. } => {}
+            | ModMessage::ModIn { .. }
+            | ModMessage::Marios(_) => {}
         }
         Ok(())
     }
@@ -749,11 +762,14 @@ impl ModLink {
                     }
                     message
                 }
-                ModMessage::ModIn { .. } | ModMessage::ModCast { .. } => message,
+                ModMessage::ModIn { .. } | ModMessage::ModCast { .. } | ModMessage::Marios(_) => {
+                    message
+                }
                 // What games alone send.
                 ModMessage::ModsRun { .. }
                 | ModMessage::ModOut { .. }
-                | ModMessage::ModApplied { .. } => continue,
+                | ModMessage::ModApplied { .. }
+                | ModMessage::MarioOut(_) => continue,
             };
             self.pass_to_game(&forward);
         }
@@ -790,6 +806,24 @@ impl ModLink {
             if let Some(cast) = self.casts.pop_front() {
                 server.send_mod(cast);
             }
+        }
+        // The Mario only while the game is in a shared mod, as the server takes it of no other.
+        let mario_due = self
+            .mario_sent
+            .is_none_or(|sent| now.saturating_duration_since(sent) >= MARIO_EVERY);
+        let in_a_mod = self
+            .list
+            .as_ref()
+            .and_then(|list| list.shares.as_ref())
+            .is_some_and(|shares| shares.iter().any(Option::is_some));
+        if mario_due
+            && in_a_mod
+            && self.mario.is_some()
+            && self.pace.take(now)
+            && let Some(mario) = self.mario.take()
+        {
+            server.send_mod(ModMessage::MarioOut(mario));
+            self.mario_sent = Some(now);
         }
         // Before the lanes, which a lane sent again and again would otherwise hold up: the
         // server sends the game again what it has until told otherwise.

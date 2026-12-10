@@ -36,8 +36,19 @@ const KIND_MOD_TAKEN: u8 = 42;
 const KIND_MOD_IN: u8 = 43;
 const KIND_MOD_APPLIED: u8 = 44;
 const KIND_MOD_CAST: u8 = 45;
+const KIND_MARIO_OUT: u8 = 46;
+const KIND_MARIOS: u8 = 47;
 /// The kinds of the messages of this module, which `Packet` hands to `ModMessage`.
-pub(crate) const KINDS: std::ops::RangeInclusive<u8> = KIND_MODS_RUN..=KIND_MOD_CAST;
+pub(crate) const KINDS: std::ops::RangeInclusive<u8> = KIND_MODS_RUN..=KIND_MARIOS;
+
+/// The bytes of what a game tells the others of its Mario beyond the state every game sends:
+/// his action, velocity and the like, which mods read of other players. Only the games read
+/// them; the server passes them on as they came.
+pub const MARIO_BYTES: usize = 48;
+/// A game's Mario, as `MARIO_BYTES` carry him.
+pub type Mario = [u8; MARIO_BYTES];
+/// The most other players' Marios one `Marios` carries: every other player of a session.
+pub const MARIOS_MOST: usize = 15;
 
 /// In place of a player number: the global table, or no player.
 const NOBODY: u8 = u8::MAX;
@@ -208,6 +219,12 @@ pub enum ModMessage {
         peer: Option<PlayerId>,
         payload: Vec<u8>,
     },
+    /// The game's Mario now, sent about ten times a second while it is in a shared mod, and
+    /// lost as it may be: the next one says it again.
+    MarioOut(Mario),
+    /// The newest Marios of the players the game sees and has not been sent since, each with
+    /// whose he is, at most `MARIOS_MOST`.
+    Marios(Vec<(PlayerId, Mario)>),
 }
 
 // The largest message by itself fits a bundle, so every one can be sent.
@@ -227,6 +244,7 @@ const LARGEST_ITEM: usize =
 /// items and the items, of which the first may be past the room.
 const LARGEST_MESSAGE: usize = 12 + larger(LARGEST_ITEM, ITEMS_BYTES_MOST);
 const _: () = assert!(4 + MODS_PER_MESSAGE * (2 + MOD_NAME_MOST + 32) <= LARGEST_MESSAGE);
+const _: () = assert!(2 + MARIOS_MOST * (1 + MARIO_BYTES) <= LARGEST_MESSAGE);
 
 impl ModMessage {
     /// The message as a link between a bridge and its game carries it: its kind and fields, as
@@ -334,6 +352,18 @@ impl ModMessage {
                 out.extend_from_slice(&[KIND_MOD_CAST, *number, player_byte(*peer)]);
                 put_payload(out, payload);
             }
+            Self::MarioOut(mario) => {
+                out.push(KIND_MARIO_OUT);
+                out.extend_from_slice(mario);
+            }
+            Self::Marios(marios) => {
+                let marios = marios.get(..MARIOS_MOST).unwrap_or(marios);
+                out.extend_from_slice(&[KIND_MARIOS, count_byte(marios.len())]);
+                for (player, mario) in marios {
+                    out.push(player.get());
+                    out.extend_from_slice(mario);
+                }
+            }
         }
     }
 
@@ -416,6 +446,19 @@ impl ModMessage {
                 peer: read_peer(reader)?,
                 payload: read_payload(reader)?,
             },
+            KIND_MARIO_OUT => Self::MarioOut(reader.array()?),
+            KIND_MARIOS => {
+                let count = usize::from(reader.byte()?);
+                if count > MARIOS_MOST {
+                    return Err(DecodeError::Malformed);
+                }
+                let mut marios = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let player = read_peer(reader)?.ok_or(DecodeError::Malformed)?;
+                    marios.push((player, reader.array()?));
+                }
+                Self::Marios(marios)
+            }
             _ => return Err(DecodeError::Malformed),
         })
     }
@@ -754,8 +797,9 @@ fn read_in(reader: &mut Reader<'_>) -> Result<In, DecodeError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        Field, ITEMS_BYTES_MOST, In, Key, ModId, ModMessage, Out, PATH_MOST, PAYLOAD_MOST, Share,
-        TEXT_MOST, Table, Value, fields_that_fit, ins_that_fit, outs_that_fit,
+        Field, ITEMS_BYTES_MOST, In, Key, MARIO_BYTES, MARIOS_MOST, ModId, ModMessage, NOBODY, Out,
+        PATH_MOST, PAYLOAD_MOST, Share, TEXT_MOST, Table, Value, fields_that_fit, ins_that_fit,
+        outs_that_fit,
     };
     use crate::{DecodeError, Packet, PlayerId, bundle, unbundle};
 
@@ -932,13 +976,21 @@ pub(crate) mod tests {
                 peer: Some(one),
                 payload: vec![1; PAYLOAD_MOST],
             },
+            ModMessage::MarioOut([7; MARIO_BYTES]),
+            ModMessage::Marios(Vec::new()),
+            ModMessage::Marios(
+                (1..=u8::try_from(MARIOS_MOST).unwrap_or(u8::MAX))
+                    .filter_map(PlayerId::new)
+                    .map(|player| (player, [player.get(); MARIO_BYTES]))
+                    .collect(),
+            ),
         ]
     }
 
     #[test]
     fn every_message_reads_back_as_written() {
         let messages = every_mod_message();
-        assert_eq!(messages.len(), 9);
+        assert_eq!(messages.len(), 12);
         for message in messages {
             assert_eq!(round_trip(message.clone()), Ok(message.clone()));
             // As a link to a game carries it, whole and nothing more.
@@ -1021,6 +1073,28 @@ pub(crate) mod tests {
         length.copy_from_slice(&too_long.to_be_bytes());
         assert_eq!(Packet::decode(&wire), Err(DecodeError::Malformed));
         Ok(())
+    }
+
+    #[test]
+    fn marios_past_a_session_or_of_nobody_are_refused() {
+        let one = PlayerId::new(1).unwrap_or_else(|| unreachable!("a player's number"));
+        let marios = ModMessage::Marios(vec![(one, [0; MARIO_BYTES])]).to_bytes();
+        // More than a session's others.
+        let mut many = marios.clone();
+        if let Some(count) = many.get_mut(1) {
+            *count = u8::try_from(MARIOS_MOST + 1).unwrap_or(u8::MAX);
+        }
+        assert_eq!(ModMessage::from_bytes(&many), Err(DecodeError::Malformed));
+        // Nobody's.
+        let mut nobody = marios;
+        if let Some(player) = nobody.get_mut(2) {
+            *player = NOBODY;
+        }
+        assert_eq!(ModMessage::from_bytes(&nobody), Err(DecodeError::Malformed));
+        // A Mario cut short.
+        let short = ModMessage::MarioOut([0; MARIO_BYTES]).to_bytes();
+        let cut = short.get(..short.len() - 1).unwrap_or_default();
+        assert_eq!(ModMessage::from_bytes(cut), Err(DecodeError::Malformed));
     }
 
     #[test]

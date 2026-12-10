@@ -187,6 +187,18 @@ impl Mods {
         Some(number)
     }
 
+    /// Whether `player`'s game is in any mod shared now: only such a game sends its Mario's
+    /// motion and is sent the others'.
+    #[must_use]
+    pub fn shares_any(&self, player: PlayerId) -> bool {
+        !self.forbidden
+            && self
+                .shared
+                .iter()
+                .flatten()
+                .any(|shared| shared.round_of(player).is_some())
+    }
+
     fn shared_mod(&self, number: u8) -> Option<&SharedMod> {
         self.shared.get(usize::from(number))?.as_ref()
     }

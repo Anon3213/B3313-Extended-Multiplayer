@@ -4,11 +4,11 @@
 
 use super::{
     ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_HELLO, KIND_SESSION,
-    LANE_BYTES_HELD, MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener, OUT_AGAIN_AFTER,
-    PENDING_MOST, Pace, RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
+    LANE_BYTES_HELD, MARIO_EVERY, MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener,
+    OUT_AGAIN_AFTER, PENDING_MOST, Pace, RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
 };
 use b3313_protocol::PlayerId;
-use b3313_protocol::mods::{Field, Key, ModId, ModMessage, Out, Share, Table, Value};
+use b3313_protocol::mods::{Field, Key, MARIO_BYTES, ModId, ModMessage, Out, Share, Table, Value};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -611,6 +611,48 @@ fn a_message_sent_once_goes_before_the_lanes() -> io::Result<()> {
         server.take(),
         [cast(1), cast(2)],
         "the oldest lost, the next first"
+    );
+    Ok(())
+}
+
+/// The game's newest Mario goes, ten times a second at most, and the others' come back.
+#[test]
+fn the_newest_mario_goes_at_its_rate_and_the_others_come_back() -> io::Result<()> {
+    let now = Instant::now();
+    let (mut link, mut server, mut game) = linked(1, now)?;
+    let mario = |marker: u8| ModMessage::MarioOut([marker; MARIO_BYTES]);
+    link.pace = Pace {
+        allowed: 0,
+        at: now,
+    };
+    game.send(&mario(1))?;
+    game.send(&mario(2))?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.mario == Some([2; MARIO_BYTES])
+    }));
+    link.pace = Pace {
+        allowed: MESSAGES_AT_ONCE,
+        at: now,
+    };
+    link.turn(&mut server, Vec::new(), now);
+    assert_eq!(server.take(), [mario(2)], "the newest alone");
+    game.send(&mario(3))?;
+    turns(&mut link, &mut server, now);
+    assert_eq!(server.take(), [], "not again so soon");
+    turns(&mut link, &mut server, now + MARIO_EVERY);
+    assert_eq!(server.take(), [mario(3)]);
+    let marios = ModMessage::Marios(vec![(player(2), [9; MARIO_BYTES])]);
+    link.turn(&mut server, vec![marios.clone()], now + MARIO_EVERY);
+    assert_eq!(game.message(), Some(marios));
+    // Out of every mod, it is the server's to drop; the link keeps it back.
+    let (mut link, mut server, mut game) = linked(0, now)?;
+    game.send(&mario(4))?;
+    turns(&mut link, &mut server, now);
+    assert!(
+        !server
+            .take()
+            .iter()
+            .any(|message| matches!(message, ModMessage::MarioOut(_)))
     );
     Ok(())
 }

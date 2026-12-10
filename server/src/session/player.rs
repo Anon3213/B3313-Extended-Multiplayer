@@ -9,6 +9,7 @@ use crate::progress::Allowance;
 use crate::rules::Told;
 
 use b3313_protocol::metrics::{LinkMeter, LinkReport};
+use b3313_protocol::mods::Mario;
 use b3313_protocol::{
     Ack, Coin, Features, Hurt, Inbox, Outbox, Packet, Ping, PlayerState, SESSION_SIZE, Stream,
 };
@@ -97,6 +98,9 @@ pub(super) struct Player {
     /// dropped; and keep its stars refused from filling the log.
     pub(super) stars_taken: Inbox,
     pub(super) star_refusals: LogLimit,
+    /// The newest of what this player's game said of its Mario for mods, and whether it came
+    /// since the others were last sent theirs.
+    pub(super) mario: Option<(Mario, bool)>,
 }
 
 impl Player {

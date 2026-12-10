@@ -2,10 +2,10 @@
 //! each tick's news of them sent out. The rules of sharing are `crate::mods`; the session adds
 //! who is who and the session's rules.
 
-use super::Session;
+use super::{Session, place_of};
 
-use b3313_protocol::mods::ModMessage;
-use b3313_protocol::{Feature, Packet, Rule};
+use b3313_protocol::mods::{MARIOS_MOST, Mario, ModMessage};
+use b3313_protocol::{Feature, Packet, PlayerId, Rule};
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -54,10 +54,18 @@ impl Session {
                 peer,
                 payload,
             } => self.mods.cast(player, number, peer, &payload, now),
+            ModMessage::MarioOut(mario) => {
+                if self.mods.shares_any(player)
+                    && let Some(joined) = self.players.get_mut(index)?.as_mut()
+                {
+                    joined.mario = Some((mario, true));
+                }
+            }
             // What the server alone sends.
             ModMessage::ModsShared { .. }
             | ModMessage::ModTaken { .. }
-            | ModMessage::ModIn { .. } => {}
+            | ModMessage::ModIn { .. }
+            | ModMessage::Marios(_) => {}
         }
         None
     }
@@ -65,7 +73,8 @@ impl Session {
     /// What goes to each player's game of the mods now, as the session's rules allow them.
     pub(super) fn mods_turn(&mut self, now: Instant) -> Vec<(SocketAddr, Packet)> {
         self.mods.forbid(!self.rules.get().allows(Rule::Mods), now);
-        self.mods
+        let mut outgoing: Vec<(SocketAddr, Packet)> = self
+            .mods
             .tick(now)
             .into_iter()
             .filter_map(|(player, message)| {
@@ -76,6 +85,53 @@ impl Session {
                     .address;
                 Some((address, Packet::Mods(message)))
             })
+            .collect();
+        outgoing.extend(self.marios_turn());
+        outgoing
+    }
+
+    /// The Marios come since the last turn, each to the games in a shared mod that would be
+    /// shown that player in full: in their level and area, as the game played allows. Each is
+    /// sent once, as the next says it again.
+    fn marios_turn(&mut self) -> Vec<(SocketAddr, Packet)> {
+        let new: Vec<(PlayerId, (i16, u8), Mario)> = (self.players.iter().enumerate())
+            .filter_map(|(index, slot)| {
+                let player = slot.as_ref()?;
+                let (mario, true) = player.mario? else {
+                    return None;
+                };
+                let (_, state) = player.latest?;
+                Some((Self::id(index)?, place_of(&state), mario))
+            })
+            .filter(|&(id, _, _)| self.mods.shares_any(id))
+            .collect();
+        for slot in self.players.iter_mut().flatten() {
+            if let Some((_, new)) = &mut slot.mario {
+                *new = false;
+            }
+        }
+        if new.is_empty() {
+            return Vec::new();
+        }
+        (self.players.iter().enumerate())
+            .filter_map(|(index, slot)| {
+                let me = Self::id(index)?;
+                let player = slot.as_ref()?;
+                let (_, state) = player.latest?;
+                if !self.mods.shares_any(me) {
+                    return None;
+                }
+                let here = place_of(&state);
+                let marios: Vec<(PlayerId, Mario)> = (new.iter())
+                    .filter(|&&(other, place, _)| {
+                        other != me && place == here && self.mode.shows(me, other, true)
+                    })
+                    .map(|&(other, _, mario)| (other, mario))
+                    .take(MARIOS_MOST)
+                    .collect();
+                (!marios.is_empty())
+                    .then_some((player.address, Packet::Mods(ModMessage::Marios(marios))))
+            })
             .collect()
     }
 }
@@ -83,8 +139,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::Session;
-    use b3313_protocol::mods::{In, ModId, ModMessage, Share};
-    use b3313_protocol::{Features, Packet, Rule};
+    use b3313_protocol::mods::{In, MARIO_BYTES, ModId, ModMessage, Share};
+    use b3313_protocol::{Features, PLAYER_STATE_SIZE, Packet, Rule};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
 
@@ -217,5 +273,45 @@ mod tests {
         assert!(!shared_now(&mut session));
         assert_eq!(session.set_rule(Rule::Mods, true, None), Ok(()));
         assert!(shared_now(&mut session));
+    }
+
+    /// A state in area 1 of `level`.
+    fn state_in(level: u8) -> Packet {
+        let mut state = [0; PLAYER_STATE_SIZE];
+        state[..4].copy_from_slice(&[1, 1, 0, level]);
+        Packet::State { sequence: 1, state }
+    }
+
+    #[test]
+    fn a_mario_goes_once_to_the_games_in_a_mod_that_see_him() {
+        let mut now = Instant::now();
+        // The first three run the mod, the fourth none; the third is in another level.
+        let mut session = session_of(&[1, 2, 3, 4], Features::OURS, now);
+        for (port, level) in [(1, 16), (2, 16), (3, 17), (4, 16)] {
+            session.receive(client(port), state_in(level), now);
+            if port != 4 {
+                session.receive(client(port), runs_tag(1), now);
+            }
+        }
+        mods_sent(&mut session, &mut now, 3);
+        let mario = |marker| Packet::Mods(ModMessage::MarioOut([marker; MARIO_BYTES]));
+        session.receive(client(1), mario(9), now);
+        session.receive(client(4), mario(4), now);
+        let marios = |sent: Vec<(u16, ModMessage)>| -> Vec<(u16, Vec<u8>)> {
+            sent.into_iter()
+                .filter_map(|(to, message)| match message {
+                    ModMessage::Marios(marios) => Some((to, marios)),
+                    _ => None,
+                })
+                .flat_map(|(to, marios)| marios.into_iter().map(move |(_, m)| (to, m.to_vec())))
+                .collect()
+        };
+        let sent = marios(mods_sent(&mut session, &mut now, 1));
+        assert_eq!(sent, vec![(2, vec![9; MARIO_BYTES])]);
+        assert_eq!(marios(mods_sent(&mut session, &mut now, 3)), Vec::new());
+        // Forbidden, none goes.
+        assert_eq!(session.set_rule(Rule::Mods, false, None), Ok(()));
+        session.receive(client(1), mario(10), now);
+        assert_eq!(marios(mods_sent(&mut session, &mut now, 3)), Vec::new());
     }
 }

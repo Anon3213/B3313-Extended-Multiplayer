@@ -92,6 +92,7 @@ impl Session {
                 timer_told: Told::default(),
                 stars_taken: Inbox::default(),
                 star_refusals: LogLimit::default(),
+                mario: None,
             });
             self.joins += 1;
         }
