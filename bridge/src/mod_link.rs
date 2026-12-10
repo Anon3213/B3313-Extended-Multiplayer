@@ -13,20 +13,25 @@
 //!
 //! A frame is its length in two bytes, high byte first, then a message:
 //! - `Hello`, the game's first: kind 1, then the secret's 16 bytes. Anything else first, or a
-//!   wrong secret, closes the connection.
-//! - `Session`, to the game: kind 2, then this player's number in the session. Each one begins
-//!   anew: the game plays its mods alone until the server shares them again, as after the
-//!   bridge joined again, when it is told whatever the number. A game whose link closes plays
-//!   them alone from then on.
+//!   wrong secret, closes the connection. A few connections may wait to prove themselves at
+//!   once, so that another program connecting cannot keep the game out; the first to prove
+//!   itself is the game's, and the rest are closed.
+//! - `Session`, to the game: kind 2, then this player's number in the session, before anything
+//!   else is passed to it. Each one begins anew: the game plays its mods alone until the server
+//!   shares them again, as after the bridge joined again, when it is told whatever the number.
+//!   A game whose link closes plays them alone from then on.
 //! - Every other frame is a `ModMessage` as `to_bytes` writes it. A game gives its whole list
 //!   of mods as `ModsRun` parts one after another; the bridge says it to the server under a
-//!   number of its own, and tells the game the server's `ModsShared` under the game's. A game
-//!   sends each lane item once, numbered from 1 in each round, keeps at most
-//!   `LANE_BYTES_MOST` of a lane not yet taken (`network_send` is refused past it), and says
-//!   `ModApplied` after each `ModIn` it applied.
+//!   number of its own, and tells the game the server's `ModsShared` under the game's. The same
+//!   list given again is the same request: the answer it had is passed on again. A game sends
+//!   each lane item of a share the server gave once, numbered from 1 in each round, with none
+//!   missing (one missing closes the link), keeps at most `LANE_BYTES_MOST` of a lane not yet
+//!   taken (`network_send` is refused past it), and says `ModApplied` after each `ModIn`.
 
 use crate::client::Connection;
-use b3313_protocol::mods::{MODS_PER_MESSAGE, ModId, ModMessage, Out, outs_that_fit};
+use b3313_protocol::mods::{
+    ITEMS_BYTES_MOST, MODS_PER_MESSAGE, ModId, ModMessage, Out, Share, outs_that_fit,
+};
 use b3313_protocol::secure::random_bytes;
 use b3313_protocol::{MAX_BUNDLE_SIZE, PlayerId};
 use std::collections::{BTreeMap, VecDeque};
@@ -53,8 +58,10 @@ const FRAME_MOST: usize = MAX_BUNDLE_SIZE;
 pub const LANE_BYTES_MOST: usize = 16 * 1024;
 /// The most the bridge keeps of a lane before it closes the link: twice what the game keeps,
 /// so that a game counting a little otherwise is not cut off for it, and the bridge's memory
-/// is bounded all the same.
+/// is bounded all the same, as a lane is kept only for one of the game's shares.
 const LANE_BYTES_HELD: usize = 2 * LANE_BYTES_MOST;
+/// The most items looked at to fill one `ModOut`: each takes at least a byte of its room.
+const ITEMS_LOOKED_AT: usize = ITEMS_BYTES_MOST;
 /// The most waiting to be written to the game: one that reads none of it is lost.
 const TO_GAME_MOST: usize = 1 << 20;
 /// The most read from the game in one turn, so that a game sending fast cannot hold the
@@ -62,10 +69,12 @@ const TO_GAME_MOST: usize = 1 << 20;
 const FROM_GAME_PER_TURN: usize = 64 * 1024;
 /// How long a connection has to say its `Hello`.
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
+/// The most connections waiting to say their `Hello` at once; one more is closed.
+const PENDING_MOST: usize = 4;
 /// How long the list is waited on before it is said again.
 const RUN_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// How long a lane's oldest item sent is waited on before the lane is sent again from it, as
-/// the server sends its own again (`RESEND_AFTER` there).
+/// the server sends its own again (`RESEND_AFTER` there); twice the round trip if longer.
 const OUT_AGAIN_AFTER: Duration = Duration::from_millis(300);
 /// How often how far the game has applied each mod is passed on.
 const APPLIED_EVERY: Duration = Duration::from_millis(100);
@@ -78,12 +87,18 @@ const MESSAGES_AT_ONCE: u32 = 8;
 pub trait ToServer {
     /// This player's number in the session.
     fn player(&self) -> PlayerId;
+    /// The round trip to the server as last measured, if it was.
+    fn round_trip(&self) -> Option<Duration>;
     fn send_mod(&mut self, message: ModMessage);
 }
 
 impl ToServer for Connection {
     fn player(&self) -> PlayerId {
         Self::player(self)
+    }
+
+    fn round_trip(&self) -> Option<Duration> {
+        Self::round_trip(self)
     }
 
     fn send_mod(&mut self, message: ModMessage) {
@@ -149,11 +164,10 @@ impl ModListener {
     }
 }
 
-/// The game's connection.
+/// A connection to the link: the game's, or one yet to prove it is.
 #[derive(Debug)]
 struct GameLink {
     stream: TcpStream,
-    proven: bool,
     opened: Instant,
     incoming: Vec<u8>,
     outgoing: Vec<u8>,
@@ -167,7 +181,6 @@ impl GameLink {
         stream.set_nodelay(true)?;
         Ok(Self {
             stream,
-            proven: false,
             opened: now,
             incoming: Vec::new(),
             outgoing: Vec::new(),
@@ -220,6 +233,20 @@ impl GameLink {
         Ok(frame)
     }
 
+    /// Whether the connection proved itself the game's by its first frame; none until that
+    /// has come whole.
+    ///
+    /// # Errors
+    /// Fails if the connection did.
+    fn proves(&mut self, listener: &ModListener) -> io::Result<Option<bool>> {
+        self.read()?;
+        let first = self.next_frame()?;
+        Ok(first.map(|frame| {
+            frame.first() == Some(&KIND_HELLO)
+                && listener.is_secret(frame.get(1..).unwrap_or_default())
+        }))
+    }
+
     /// Queues `frame` for the game.
     ///
     /// # Errors
@@ -254,6 +281,14 @@ impl GameLink {
     }
 }
 
+/// Whether `shares` hold the share of the mod numbered `number` in `round`.
+fn holds(shares: &[Option<Share>], (number, round): (u8, u8)) -> bool {
+    shares
+        .iter()
+        .flatten()
+        .any(|share| share.number == number && share.round == round)
+}
+
 /// The game's list of mods as the server is told it.
 #[derive(Debug)]
 struct RunList {
@@ -263,6 +298,17 @@ struct RunList {
     /// gone, so that the server lets it leave every mod.
     games: Option<u16>,
     mods: Vec<ModId>,
+    /// The server's answer, the game's share in each mod; none until it came.
+    shares: Option<Vec<Option<Share>>>,
+}
+
+impl RunList {
+    /// Whether the server's answer gave the game the share of the mod `number` in `round`.
+    fn has_share(&self, share: (u8, u8)) -> bool {
+        self.shares
+            .as_ref()
+            .is_some_and(|shares| holds(shares, share))
+    }
 }
 
 /// A lane's items the server has not yet taken, oldest first.
@@ -328,18 +374,23 @@ impl Pace {
 pub struct ModLink {
     listener: ModListener,
     game: Option<GameLink>,
+    /// Connections yet to say their `Hello`, while no game holds the link.
+    pending: Vec<GameLink>,
     /// The number the game was last told is its own; none until it is told.
     told: Option<PlayerId>,
     list: Option<RunList>,
+    /// The game's list, and its number for it, waiting until the server has answered the
+    /// empty list said for a game before it.
+    next_list: Option<(Vec<ModId>, u16)>,
     /// The last number a list was said under.
     numbers: u16,
-    /// Whether the server answered the list.
-    answered: bool,
     list_sent: Option<Instant>,
     lanes: BTreeMap<(u8, u8), Lane>,
     applied: BTreeMap<(u8, u8), u32>,
     applied_sent: Option<Instant>,
     pace: Pace,
+    /// Turns taken, which lane goes first goes by.
+    turns: usize,
 }
 
 impl ModLink {
@@ -348,10 +399,11 @@ impl ModLink {
         Self {
             listener,
             game: None,
+            pending: Vec::new(),
             told: None,
             list: None,
+            next_list: None,
             numbers: 0,
-            answered: false,
             list_sent: None,
             lanes: BTreeMap::new(),
             applied: BTreeMap::new(),
@@ -360,18 +412,25 @@ impl ModLink {
                 allowed: MESSAGES_AT_ONCE,
                 at: now,
             },
+            turns: 0,
         }
     }
 
     /// The bridge joined the session again, as another player perhaps, whom the server knows
-    /// in no mod: the game begins anew, and its list is said again.
+    /// in no mod: the game begins anew, and its list is said again. A server joined again has
+    /// no game of this bridge's in any mod, so no empty list is said for one gone.
     #[must_use]
     pub fn joined_again(mut self) -> Self {
         self.told = None;
         self.lanes.clear();
         self.applied.clear();
-        if let Some(list) = self.list.take() {
-            self.say_list(list.mods, list.games);
+        let list = self.list.take();
+        let games_list = self
+            .next_list
+            .take()
+            .or_else(|| list.and_then(|list| Some((list.mods, list.games?))));
+        if let Some((mods, games)) = games_list {
+            self.say(mods, Some(games));
         }
         self
     }
@@ -380,10 +439,11 @@ impl ModLink {
     /// (`from_server`), and sends what is due.
     pub fn turn(&mut self, server: &mut impl ToServer, from_server: Vec<ModMessage>, now: Instant) {
         self.accept(now);
+        self.hear_pending();
+        self.tell_number(server.player());
         if let Err(_lost) = self.hear_game(server, now) {
             self.lose_game();
         }
-        self.tell_number(server.player());
         self.hear_server(from_server, now);
         self.send_due(server, now);
         let written = self.game.as_mut().map_or(Ok(()), GameLink::write);
@@ -392,25 +452,46 @@ impl ModLink {
         }
     }
 
-    /// Takes a game that connects, unless one has proven itself already, and lets go of one
-    /// that has not said its `Hello` in time.
+    /// Takes connections to prove themselves while no game holds the link, a few at once, and
+    /// lets go of those that have not said their `Hello` in time.
     fn accept(&mut self, now: Instant) {
         loop {
             match self.listener.listener.accept() {
                 Ok((stream, _)) => {
-                    if self.game.as_ref().is_some_and(|game| game.proven) {
-                        continue;
+                    // Dropped, and so closed, while a game holds the link or enough wait.
+                    if self.game.is_none()
+                        && self.pending.len() < PENDING_MOST
+                        && let Ok(link) = GameLink::new(stream, now)
+                    {
+                        self.pending.push(link);
                     }
-                    self.game = GameLink::new(stream, now).ok();
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-        if self.game.as_ref().is_some_and(|game| {
-            !game.proven && now.saturating_duration_since(game.opened) >= HELLO_WITHIN
-        }) {
-            self.game = None;
+        self.pending
+            .retain(|link| now.saturating_duration_since(link.opened) < HELLO_WITHIN);
+    }
+
+    /// Reads the connections yet to prove themselves: the first that proves itself is the
+    /// game's, and the others are let go, as is any that says anything else first.
+    fn hear_pending(&mut self) {
+        let mut index = 0;
+        while let Some(link) = self.pending.get_mut(index) {
+            match link.proves(&self.listener) {
+                Ok(None) => index += 1,
+                Ok(Some(true)) => {
+                    let game = self.pending.swap_remove(index);
+                    self.pending.clear();
+                    self.game = Some(game);
+                    self.game_proven();
+                    return;
+                }
+                Ok(Some(false)) | Err(_) => {
+                    self.pending.swap_remove(index);
+                }
+            }
         }
     }
 
@@ -426,30 +507,21 @@ impl ModLink {
         while let Some(game) = &mut self.game
             && let Some(frame) = game.next_frame()?
         {
-            if game.proven {
-                let message = ModMessage::from_bytes(&frame).map_err(io::Error::other)?;
-                self.take_from_game(message, server, now)?;
-            } else if frame.first() == Some(&KIND_HELLO)
-                && self.listener.is_secret(frame.get(1..).unwrap_or_default())
-            {
-                game.proven = true;
-                self.game_proven();
-            } else {
-                return Err(io::Error::other(
-                    "a connection to the mods' link not proven",
-                ));
-            }
+            let message = ModMessage::from_bytes(&frame).map_err(io::Error::other)?;
+            self.take_from_game(message, server, now)?;
         }
         Ok(())
     }
 
-    /// A game proved itself: it is told its number, and whatever an earlier one ran is left.
+    /// A game proved itself: it is told its number, and whatever an earlier one ran is left
+    /// first, so that this one begins in new rounds.
     fn game_proven(&mut self) {
         self.told = None;
         self.lanes.clear();
         self.applied.clear();
-        if self.list.as_ref().is_some_and(|list| !list.mods.is_empty()) {
-            self.say_list(Vec::new(), None);
+        self.next_list = None;
+        if self.list.as_ref().is_some_and(|list| list.games.is_some()) {
+            self.say(Vec::new(), None);
         }
     }
 
@@ -459,27 +531,66 @@ impl ModLink {
         self.told = None;
         self.lanes.clear();
         self.applied.clear();
-        if self.list.as_ref().is_some_and(|list| !list.mods.is_empty()) {
-            self.say_list(Vec::new(), None);
+        self.next_list = None;
+        if self.list.as_ref().is_some_and(|list| list.games.is_some()) {
+            self.say(Vec::new(), None);
         }
     }
 
     /// Says `mods` to the server, as the game's list numbered `games`, under the next number.
-    fn say_list(&mut self, mods: Vec<ModId>, games: Option<u16>) {
+    fn say(&mut self, mods: Vec<ModId>, games: Option<u16>) {
         self.numbers = self.numbers.wrapping_add(1);
         self.list = Some(RunList {
             number: self.numbers,
             games,
             mods,
+            shares: None,
         });
-        self.answered = false;
         self.list_sent = None;
+    }
+
+    /// Takes the game's whole list, numbered `games`. The same list given again keeps its
+    /// number, and the answer it had is passed on under the game's new one. Another is said at
+    /// once, or once the server has answered the empty list said for a game gone, which must
+    /// be out of every mod first: this game would be taken for it, and kept in its rounds.
+    fn game_list(&mut self, mods: Vec<ModId>, games: u16) {
+        if let Some(next) = self
+            .next_list
+            .as_mut()
+            .filter(|(waiting, _)| *waiting == mods)
+        {
+            next.1 = games;
+            return;
+        }
+        let same = self
+            .list
+            .as_mut()
+            .filter(|list| list.games.is_some() && list.mods == mods);
+        if let Some(list) = same {
+            list.games = Some(games);
+            if let Some(shares) = list.shares.clone() {
+                self.pass_to_game(&ModMessage::ModsShared {
+                    list: games,
+                    shares,
+                });
+            }
+            return;
+        }
+        let gone_unanswered = self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.games.is_none() && list.shares.is_none());
+        if gone_unanswered {
+            self.next_list = Some((mods, games));
+        } else {
+            self.say(mods, Some(games));
+        }
     }
 
     /// Takes one message of the game's.
     ///
     /// # Errors
-    /// Fails if the game kept more of a lane than it may.
+    /// Fails if the game kept more of a lane than it may, or left an item of one out.
     fn take_from_game(
         &mut self,
         message: ModMessage,
@@ -498,11 +609,24 @@ impl ModLink {
                 round,
                 items,
             } => {
+                // A lane only of a share the server gave: one of a share gone is of a round
+                // over, which the server would pass over too.
+                if !self
+                    .list
+                    .as_ref()
+                    .is_some_and(|list| list.has_share((number, round)))
+                {
+                    return Ok(());
+                }
                 let lane = self.lanes.entry((number, round)).or_default();
                 for (id, item) in items {
                     // The first of a lane is numbered 1, and each after the one before.
-                    if id != lane.next.max(1) {
+                    let expected = lane.next.max(1);
+                    if id < expected {
                         continue;
+                    }
+                    if id > expected {
+                        return Err(io::Error::other("a mod's lane with an item left out"));
                     }
                     let size = ModMessage::ModOut {
                         number,
@@ -524,7 +648,13 @@ impl ModLink {
                 round,
                 applied,
             } => {
-                self.applied.insert((number, round), applied);
+                if self
+                    .list
+                    .as_ref()
+                    .is_some_and(|list| list.has_share((number, round)))
+                {
+                    self.applied.insert((number, round), applied);
+                }
             }
             ModMessage::ModCast { .. } => {
                 // Sent once, and lost past the allowance, as the network may lose it anyway.
@@ -540,7 +670,7 @@ impl ModLink {
         Ok(())
     }
 
-    /// Takes a part of the game's list, which is said to the server once whole.
+    /// Takes a part of the game's list, which is taken whole once all its parts came.
     fn take_list_part(&mut self, list: u16, (first, total): (u8, u8), mods: Vec<ModId>) {
         let Some(game) = &mut self.game else {
             return;
@@ -562,13 +692,13 @@ impl ModLink {
             }
         };
         if whole && let Some((number, _, mods)) = game.part.take() {
-            self.say_list(mods, Some(number));
+            self.game_list(mods, number);
         }
     }
 
     /// Tells the game its number in the session, if it was not told it.
     fn tell_number(&mut self, player: PlayerId) {
-        let Some(game) = self.game.as_mut().filter(|game| game.proven) else {
+        let Some(game) = self.game.as_mut() else {
             return;
         };
         if self.told == Some(player) {
@@ -586,19 +716,19 @@ impl ModLink {
         for message in messages {
             let forward = match message {
                 ModMessage::ModsShared { list, shares } => {
-                    let Some(ours) = self.list.as_ref().filter(|ours| ours.number == list) else {
+                    let Some(ours) = self.list.as_mut().filter(|ours| ours.number == list) else {
                         continue;
                     };
-                    self.answered = true;
-                    let shared = |&(number, round): &(u8, u8)| {
-                        shares
-                            .iter()
-                            .flatten()
-                            .any(|share| share.number == number && share.round == round)
-                    };
-                    self.lanes.retain(|key, _| shared(key));
-                    self.applied.retain(|key, _| shared(key));
-                    let Some(games) = ours.games else {
+                    ours.shares = Some(shares.clone());
+                    let games = ours.games;
+                    self.lanes.retain(|&share, _| holds(&shares, share));
+                    self.applied.retain(|&share, _| holds(&shares, share));
+                    let Some(games) = games else {
+                        // The game gone is out of every mod: the list of the one after it is
+                        // said now.
+                        if let Some((mods, games)) = self.next_list.take() {
+                            self.say(mods, Some(games));
+                        }
                         continue;
                     };
                     ModMessage::ModsShared {
@@ -624,9 +754,9 @@ impl ModLink {
         }
     }
 
-    /// Passes `message` on to the game, if one has proven itself and been told its number.
+    /// Passes `message` on to the game, if one holds the link and has been told its number.
     fn pass_to_game(&mut self, message: &ModMessage) {
-        let Some(game) = self.game.as_mut().filter(|game| game.proven) else {
+        let Some(game) = self.game.as_mut() else {
             return;
         };
         if self.told.is_some() && game.queue(&message.to_bytes()).is_err() {
@@ -640,16 +770,21 @@ impl ModLink {
         let list_due = self
             .list_sent
             .is_none_or(|sent| now.saturating_duration_since(sent) >= RUN_AGAIN_AFTER);
-        if let Some(list) = self.list.as_ref().filter(|_| !self.answered && list_due) {
+        if let Some(list) = self
+            .list
+            .as_ref()
+            .filter(|list| list.shares.is_none() && list_due)
+        {
             // Not paced: a few parts a second at most.
             send_list(server, list);
             self.list_sent = Some(now);
         }
+        // Before the lanes, which a lane sent again and again would otherwise hold up: the
+        // server sends the game again what it has until told otherwise.
         let applied_due = self
             .applied_sent
             .is_none_or(|sent| now.saturating_duration_since(sent) >= APPLIED_EVERY);
         if applied_due && !self.applied.is_empty() {
-            self.applied_sent = Some(now);
             while let Some(entry) = self.applied.first_entry() {
                 if !self.pace.take(now) {
                     break;
@@ -661,9 +796,33 @@ impl ModLink {
                     applied,
                 });
             }
+            // Only once all went: what the pace held back goes at the next turn.
+            if self.applied.is_empty() {
+                self.applied_sent = Some(now);
+            }
         }
-        for (&(number, round), lane) in &mut self.lanes {
-            send_lane(server, (number, round), lane, &mut self.pace, now);
+        self.send_lanes(server, now);
+    }
+
+    /// Sends the lanes' items, a message of each lane in turn, a different lane first each
+    /// turn, as long as the pace allows.
+    fn send_lanes(&mut self, server: &mut impl ToServer, now: Instant) {
+        self.turns = self.turns.wrapping_add(1);
+        let round_trip = server.round_trip().unwrap_or_default();
+        let again_after = OUT_AGAIN_AFTER.max(round_trip.saturating_mul(2));
+        let keys: Vec<(u8, u8)> = self.lanes.keys().copied().collect();
+        let first = self.turns % keys.len().max(1);
+        loop {
+            let mut sent = false;
+            for share in keys.iter().cycle().skip(first).take(keys.len()) {
+                if let Some(lane) = self.lanes.get_mut(share) {
+                    let timing = (again_after, now);
+                    sent |= send_lane(server, *share, lane, &mut self.pace, timing);
+                }
+            }
+            if !sent {
+                break;
+            }
         }
     }
 }
@@ -692,44 +851,45 @@ fn send_list(server: &mut impl ToServer, list: &RunList) {
     }
 }
 
-/// Sends a lane's items not yet sent, or all again from its oldest if that has waited too
-/// long, as many as the allowance lets.
+/// Sends one message of a lane's items not yet sent, or of all again from its oldest if that
+/// has waited `again_after`, if the pace allows; whether it sent one.
 fn send_lane(
     server: &mut impl ToServer,
     (number, round): (u8, u8),
     lane: &mut Lane,
     pace: &mut Pace,
-    now: Instant,
-) {
+    (again_after, now): (Duration, Instant),
+) -> bool {
     let Some(first) = lane.first() else {
-        return;
+        return false;
     };
     if lane
         .waiting_since
-        .is_some_and(|since| now.saturating_duration_since(since) >= OUT_AGAIN_AFTER)
+        .is_some_and(|since| now.saturating_duration_since(since) >= again_after)
     {
         lane.sent_to = first.wrapping_sub(1);
         lane.waiting_since = None;
     }
-    let unsent: Vec<(u32, Out)> = lane
+    let mut unsent: Vec<(u32, Out)> = lane
         .items
         .iter()
         .filter(|&&(id, _, _)| id > lane.sent_to)
+        .take(ITEMS_LOOKED_AT)
         .map(|(id, item, _)| (*id, item.clone()))
         .collect();
-    let mut rest = unsent.as_slice();
-    while !rest.is_empty() && pace.take(now) {
-        let count = outs_that_fit(rest).max(1);
-        let (these, after) = rest.split_at(count.min(rest.len()));
-        rest = after;
-        if let Some(&(last, _)) = these.last() {
-            lane.sent_to = last;
-        }
-        lane.waiting_since.get_or_insert(now);
-        server.send_mod(ModMessage::ModOut {
-            number,
-            round,
-            items: these.to_vec(),
-        });
+    if unsent.is_empty() || !pace.take(now) {
+        return false;
     }
+    let count = outs_that_fit(&unsent).clamp(1, unsent.len());
+    unsent.truncate(count);
+    if let Some(&(last, _)) = unsent.last() {
+        lane.sent_to = last;
+    }
+    lane.waiting_since.get_or_insert(now);
+    server.send_mod(ModMessage::ModOut {
+        number,
+        round,
+        items: unsent,
+    });
+    true
 }

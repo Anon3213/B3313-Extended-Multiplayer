@@ -3,8 +3,9 @@
 //! for.
 
 use super::{
-    ADDRESS_VARIABLE, HELLO_WITHIN, KIND_HELLO, KIND_SESSION, LANE_BYTES_HELD, ModLink,
-    ModListener, OUT_AGAIN_AFTER, RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
+    ADDRESS_VARIABLE, APPLIED_EVERY, HELLO_WITHIN, KIND_HELLO, KIND_SESSION, LANE_BYTES_HELD,
+    MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener, OUT_AGAIN_AFTER, PENDING_MOST, Pace,
+    RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
 };
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, Key, ModId, ModMessage, Out, Share, Table, Value};
@@ -16,15 +17,21 @@ fn player(number: u8) -> PlayerId {
     PlayerId::new(number).unwrap_or_else(|| unreachable!())
 }
 
-/// The session's connection: this player's number, and what the link sent the server.
+/// The session's connection: this player's number, the round trip, and what the link sent the
+/// server.
 struct Server {
     me: PlayerId,
+    round_trip: Option<Duration>,
     sent: Vec<ModMessage>,
 }
 
 impl ToServer for Server {
     fn player(&self) -> PlayerId {
         self.me
+    }
+
+    fn round_trip(&self) -> Option<Duration> {
+        self.round_trip
     }
 
     fn send_mod(&mut self, message: ModMessage) {
@@ -36,6 +43,7 @@ impl Server {
     fn new() -> Self {
         Self {
             me: player(3),
+            round_trip: None,
             sent: Vec::new(),
         }
     }
@@ -119,8 +127,16 @@ fn turn_until(
     false
 }
 
+/// Turns the link a moment with the clock at `now`, for what crosses the connection to cross.
+fn turns(link: &mut ModLink, server: &mut Server, now: Instant) {
+    for _ in 0..20 {
+        link.turn(server, Vec::new(), now);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn is_proven(link: &ModLink, _: &Server) -> bool {
-    link.game.as_ref().is_some_and(|game| game.proven)
+    link.game.is_some()
 }
 
 fn mod_id(number: u8) -> ModId {
@@ -138,36 +154,64 @@ fn writes(value: i64) -> Out {
     }])
 }
 
-/// A link with a game proven and told its number, whose list of `mods` the server answered
-/// with a share in round 1 of each, numbered from 0.
-fn linked(mods: u8, now: Instant) -> io::Result<(ModLink, Server, Game)> {
-    let listener = ModListener::open()?;
-    let secret = listener.secret;
-    let mut link = ModLink::new(listener.clone(), now);
-    let mut server = Server::new();
-    let mut game = Game::connect(&listener)?;
-    game.hello(&secret)?;
-    assert!(turn_until(&mut link, &mut server, now, is_proven));
-    assert_eq!(game.frame(), Some(vec![KIND_SESSION, 3]));
-    let list: Vec<ModId> = (0..mods).map(mod_id).collect();
-    game.send(&ModMessage::ModsRun {
-        list: 40,
+/// An item that fills a `ModOut` by itself.
+fn large() -> Out {
+    Out::Message {
+        to: None,
+        payload: vec![0; 1000],
+    }
+}
+
+fn list_of(mods: u8, list: u16) -> ModMessage {
+    ModMessage::ModsRun {
+        list,
         first: 0,
         total: mods,
-        mods: list,
-    })?;
+        mods: (0..mods).map(mod_id).collect(),
+    }
+}
+
+fn no_list(list: u16) -> ModMessage {
+    ModMessage::ModsRun {
+        list,
+        first: 0,
+        total: 0,
+        mods: Vec::new(),
+    }
+}
+
+/// A share in round 1 of each of `mods` mods, numbered from 0.
+fn shares_of(mods: u8) -> Vec<Option<Share>> {
+    (0..mods)
+        .map(|number| Some(Share { number, round: 1 }))
+        .collect()
+}
+
+/// A game that connects to `link` and proves itself, told its number.
+fn proven(link: &mut ModLink, server: &mut Server, now: Instant) -> io::Result<Game> {
+    let mut game = Game::connect(&link.listener.clone())?;
+    game.hello(&link.listener.secret)?;
+    assert!(turn_until(link, server, now, is_proven));
+    assert_eq!(game.frame(), Some(vec![KIND_SESSION, server.me.get()]));
+    Ok(game)
+}
+
+/// A link with a game proven and told its number, whose list of `mods` (its number 40, the
+/// bridge's 1) the server answered with a share in round 1 of each.
+fn linked(mods: u8, now: Instant) -> io::Result<(ModLink, Server, Game)> {
+    let mut link = ModLink::new(ModListener::open()?, now);
+    let mut server = Server::new();
+    let mut game = proven(&mut link, &mut server, now)?;
+    game.send(&list_of(mods, 40))?;
     assert!(turn_until(&mut link, &mut server, now, |_, server| {
         !server.sent.is_empty()
     }));
     server.take();
-    let shares = (0..mods)
-        .map(|number| Some(Share { number, round: 1 }))
-        .collect();
-    link.turn(
-        &mut server,
-        vec![ModMessage::ModsShared { list: 1, shares }],
-        now,
-    );
+    let answer = ModMessage::ModsShared {
+        list: 1,
+        shares: shares_of(mods),
+    };
+    link.turn(&mut server, vec![answer], now);
     assert!(matches!(
         game.message(),
         Some(ModMessage::ModsShared { list: 40, .. })
@@ -176,7 +220,8 @@ fn linked(mods: u8, now: Instant) -> io::Result<(ModLink, Server, Game)> {
 }
 
 /// A connection is taken for the game only with the secret, and the game is then told its
-/// number; one that says nothing in time is let go.
+/// number; one that says nothing in time is let go, and none is taken while the game holds the
+/// link.
 #[test]
 fn a_game_proves_itself_by_the_secret_and_is_told_its_number() -> io::Result<()> {
     let now = Instant::now();
@@ -189,27 +234,46 @@ fn a_game_proves_itself_by_the_secret_and_is_told_its_number() -> io::Result<()>
     let mut wrong = secret;
     wrong[0] ^= 1;
     stranger.hello(&wrong)?;
-    turn_until(&mut link, &mut server, now, |_, _| false);
+    turns(&mut link, &mut server, now);
     assert!(stranger.is_closed());
 
     let mut silent = Game::connect(&listener)?;
     assert!(turn_until(&mut link, &mut server, now, |link, _| {
-        link.game.is_some()
+        !link.pending.is_empty()
     }));
     link.turn(&mut server, Vec::new(), now + HELLO_WITHIN);
-    assert!(link.game.is_none());
+    assert!(link.pending.is_empty());
     assert!(silent.is_closed());
 
-    let mut game = Game::connect(&listener)?;
-    game.hello(&secret)?;
-    assert!(turn_until(&mut link, &mut server, now, is_proven));
-    assert_eq!(game.frame(), Some(vec![KIND_SESSION, 3]));
-    // A second connection, while the game holds the link, is closed.
+    let _game = proven(&mut link, &mut server, now)?;
     let mut another = Game::connect(&listener)?;
-    turn_until(&mut link, &mut server, now, |_, _| false);
+    turns(&mut link, &mut server, now);
     assert!(another.is_closed());
     assert!(is_proven(&link, &server));
     assert_eq!(server.take(), Vec::new());
+    Ok(())
+}
+
+/// Connections that say nothing do not keep the game from proving itself, up to a few of
+/// them; it is the game's, and they are closed.
+#[test]
+fn connections_that_say_nothing_do_not_keep_the_game_out() -> io::Result<()> {
+    let now = Instant::now();
+    let listener = ModListener::open()?;
+    let mut link = ModLink::new(listener.clone(), now);
+    let mut server = Server::new();
+    let mut strangers = Vec::new();
+    for _ in 1..PENDING_MOST {
+        strangers.push(Game::connect(&listener)?);
+    }
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.pending.len() == PENDING_MOST - 1
+    }));
+    proven(&mut link, &mut server, now)?;
+    assert!(link.pending.is_empty());
+    for stranger in &mut strangers {
+        assert!(stranger.is_closed());
+    }
     Ok(())
 }
 
@@ -219,14 +283,9 @@ fn a_game_proves_itself_by_the_secret_and_is_told_its_number() -> io::Result<()>
 #[test]
 fn the_list_goes_whole_until_answered_and_its_answer_comes_back() -> io::Result<()> {
     let now = Instant::now();
-    let listener = ModListener::open()?;
-    let secret = listener.secret;
-    let mut link = ModLink::new(listener.clone(), now);
+    let mut link = ModLink::new(ModListener::open()?, now);
     let mut server = Server::new();
-    let mut game = Game::connect(&listener)?;
-    game.hello(&secret)?;
-    assert!(turn_until(&mut link, &mut server, now, is_proven));
-    assert_eq!(game.frame(), Some(vec![KIND_SESSION, 3]));
+    let mut game = proven(&mut link, &mut server, now)?;
 
     let mods: Vec<ModId> = (0..10).map(mod_id).collect();
     let (first, rest) = mods.split_at(8);
@@ -285,6 +344,24 @@ fn the_list_goes_whole_until_answered_and_its_answer_comes_back() -> io::Result<
     Ok(())
 }
 
+/// The same list given again is not said again: its answer comes back under the game's new
+/// number.
+#[test]
+fn the_same_list_again_has_its_answer_again() -> io::Result<()> {
+    let now = Instant::now();
+    let (mut link, mut server, mut game) = linked(2, now)?;
+    game.send(&list_of(2, 41))?;
+    turns(&mut link, &mut server, now);
+    let again = ModMessage::ModsShared {
+        list: 41,
+        shares: shares_of(2),
+    };
+    assert_eq!(game.message(), Some(again));
+    link.turn(&mut server, Vec::new(), now + RUN_AGAIN_AFTER * 2);
+    assert_eq!(server.take(), Vec::new());
+    Ok(())
+}
+
 /// A lane's items go once, in order and each once however often the game gives it, again from
 /// the oldest not taken once that has waited too long, and are let go once the server took
 /// them.
@@ -295,12 +372,12 @@ fn a_lanes_items_go_again_until_taken() -> io::Result<()> {
     game.send(&ModMessage::ModOut {
         number: 0,
         round: 1,
-        items: vec![
-            (1, writes(1)),
-            (2, writes(2)),
-            (2, writes(9)),
-            (5, writes(5)),
-        ],
+        items: vec![(1, writes(1)), (2, writes(2)), (2, writes(9))],
+    })?;
+    game.send(&ModMessage::ModOut {
+        number: 0,
+        round: 1,
+        items: vec![(1, writes(1))],
     })?;
     assert!(turn_until(&mut link, &mut server, now, |_, server| {
         !server.sent.is_empty()
@@ -336,32 +413,74 @@ fn a_lanes_items_go_again_until_taken() -> io::Result<()> {
     Ok(())
 }
 
+/// Over a long round trip, a lane is sent again only after twice that.
+#[test]
+fn a_lane_waits_twice_the_round_trip_to_go_again() -> io::Result<()> {
+    let now = Instant::now();
+    let (mut link, mut server, mut game) = linked(1, now)?;
+    server.round_trip = Some(Duration::from_millis(400));
+    game.send(&ModMessage::ModOut {
+        number: 0,
+        round: 1,
+        items: vec![(1, writes(1))],
+    })?;
+    assert!(turn_until(&mut link, &mut server, now, |_, server| {
+        !server.sent.is_empty()
+    }));
+    server.take();
+    link.turn(&mut server, Vec::new(), now + OUT_AGAIN_AFTER);
+    assert_eq!(server.take(), Vec::new());
+    link.turn(&mut server, Vec::new(), now + Duration::from_millis(800));
+    assert_eq!(server.sent.len(), 1);
+    Ok(())
+}
+
+/// Items of a share the server did not give are passed over, and a lane with an item left out
+/// closes the link, as only a broken game sends one.
+#[test]
+fn a_lane_is_kept_only_for_a_share_and_whole() -> io::Result<()> {
+    let now = Instant::now();
+    let (mut link, mut server, mut game) = linked(1, now)?;
+    game.send(&ModMessage::ModOut {
+        number: 5,
+        round: 1,
+        items: vec![(1, writes(1))],
+    })?;
+    game.send(&ModMessage::ModOut {
+        number: 0,
+        round: 1,
+        items: vec![(1, writes(1)), (3, writes(3))],
+    })?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.game.is_none()
+    }));
+    assert!(game.is_closed());
+    assert!(
+        !server
+            .sent
+            .iter()
+            .any(|message| matches!(message, ModMessage::ModOut { number: 5, .. }))
+    );
+    assert!(server.sent.contains(&no_list(2)));
+    Ok(())
+}
+
 /// A game that keeps more of a lane than the link holds is let go, and the server told it runs
 /// no mod.
 #[test]
 fn a_game_past_its_lanes_room_is_let_go_and_its_mods_left() -> io::Result<()> {
     let now = Instant::now();
     let (mut link, mut server, mut game) = linked(1, now)?;
-    let item = Out::Message {
-        to: None,
-        payload: vec![0; 1000],
-    };
     let items = LANE_BYTES_HELD / 1000 + 1;
     for id in 1..=u32::try_from(items).map_err(io::Error::other)? {
         game.send(&ModMessage::ModOut {
             number: 0,
             round: 1,
-            items: vec![(id, item.clone())],
+            items: vec![(id, large())],
         })?;
     }
-    let none = ModMessage::ModsRun {
-        list: 2,
-        first: 0,
-        total: 0,
-        mods: Vec::new(),
-    };
     assert!(turn_until(&mut link, &mut server, now, |_, server| {
-        server.sent.contains(&none)
+        server.sent.contains(&no_list(2))
     }));
     assert!(link.game.is_none());
     assert!(game.is_closed());
@@ -369,9 +488,9 @@ fn a_game_past_its_lanes_room_is_let_go_and_its_mods_left() -> io::Result<()> {
 }
 
 /// How far the game applied each mod goes to the server as its newest, at most ten times a
-/// second.
+/// second, before any lane, and a report the pace held back goes as soon as it allows.
 #[test]
-fn how_far_the_game_applied_goes_as_its_newest_ten_times_a_second() -> io::Result<()> {
+fn how_far_the_game_applied_goes_first_and_ten_times_a_second() -> io::Result<()> {
     let now = Instant::now();
     let (mut link, mut server, mut game) = linked(2, now)?;
     link.applied_sent = Some(now);
@@ -386,38 +505,119 @@ fn how_far_the_game_applied_goes_as_its_newest_ten_times_a_second() -> io::Resul
         link.applied.get(&(0, 1)) == Some(&9) && link.applied.contains_key(&(1, 1))
     }));
     assert_eq!(server.take(), Vec::new());
-    link.turn(&mut server, Vec::new(), now + super::APPLIED_EVERY);
+    let due = now + APPLIED_EVERY;
+    link.turn(&mut server, Vec::new(), due);
     let applied = |number, applied| ModMessage::ModApplied {
         number,
         round: 1,
         applied,
     };
     assert_eq!(server.take(), vec![applied(0, 9), applied(1, 2)]);
+
+    // With no message allowed, a report and a lane wait; the first allowed is the report's.
+    let later = due + APPLIED_EVERY;
+    link.pace = Pace {
+        allowed: 0,
+        at: later,
+    };
+    game.send(&ModMessage::ModOut {
+        number: 0,
+        round: 1,
+        items: vec![(1, large()), (2, large())],
+    })?;
+    game.send(&applied(1, 4))?;
+    assert!(turn_until(&mut link, &mut server, later, |link, _| {
+        link.applied.contains_key(&(1, 1)) && link.lanes.contains_key(&(0, 1))
+    }));
+    assert_eq!(server.take(), Vec::new());
+    link.turn(&mut server, Vec::new(), later + MESSAGE_EVERY);
+    assert_eq!(server.take(), vec![applied(1, 4)]);
     Ok(())
 }
 
-/// A game that leaves has its mods left; a game that comes after is told its number and
-/// begins anew.
+/// When the pace allows fewer messages than the lanes have, each lane has its turn.
 #[test]
-fn a_game_that_leaves_has_its_mods_left() -> io::Result<()> {
+fn each_lane_has_its_turn() -> io::Result<()> {
+    let now = Instant::now();
+    let (mut link, mut server, mut game) = linked(2, now)?;
+    link.pace = Pace {
+        allowed: 0,
+        at: now,
+    };
+    for number in [0, 1] {
+        game.send(&ModMessage::ModOut {
+            number,
+            round: 1,
+            items: vec![(1, large()), (2, large())],
+        })?;
+    }
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.lanes.len() == 2
+    }));
+    link.pace = Pace {
+        allowed: 2,
+        at: now,
+    };
+    link.turn(&mut server, Vec::new(), now);
+    let numbers: Vec<u8> = server
+        .take()
+        .iter()
+        .filter_map(|message| match message {
+            ModMessage::ModOut { number, .. } => Some(*number),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers.len(), 2);
+    assert!(numbers.contains(&0) && numbers.contains(&1), "{numbers:?}");
+    Ok(())
+}
+
+/// The pace allows a few messages at once, then one each `MESSAGE_EVERY`.
+#[test]
+fn the_pace_allows_a_few_at_once_then_one_at_a_time() {
+    let now = Instant::now();
+    let mut pace = Pace {
+        allowed: MESSAGES_AT_ONCE,
+        at: now,
+    };
+    for _ in 0..MESSAGES_AT_ONCE {
+        assert!(pace.take(now));
+    }
+    assert!(!pace.take(now));
+    let next = now + MESSAGE_EVERY;
+    assert!(pace.take(next));
+    assert!(!pace.take(next));
+    let rested = next + Duration::from_secs(10);
+    let allowed = (0..20).filter(|_| pace.take(rested)).count();
+    assert_eq!(allowed, usize::try_from(MESSAGES_AT_ONCE).unwrap_or(0));
+}
+
+/// A game that leaves has its mods left; the list of a game that comes after waits until the
+/// server has answered that, so that it begins in new rounds.
+#[test]
+fn a_game_that_leaves_has_its_mods_left_before_the_next_is_said() -> io::Result<()> {
     let now = Instant::now();
     let (mut link, mut server, game) = linked(1, now)?;
     drop(game);
-    let none = ModMessage::ModsRun {
-        list: 2,
-        first: 0,
-        total: 0,
-        mods: Vec::new(),
-    };
     assert!(turn_until(&mut link, &mut server, now, |_, server| {
-        server.sent.contains(&none)
+        server.sent.contains(&no_list(2))
     }));
     assert!(link.game.is_none());
+    server.take();
 
-    let mut next = Game::connect(&link.listener.clone())?;
-    next.hello(&link.listener.secret)?;
-    assert!(turn_until(&mut link, &mut server, now, is_proven));
-    assert_eq!(next.frame(), Some(vec![KIND_SESSION, 3]));
+    let mut next = proven(&mut link, &mut server, now)?;
+    next.send(&list_of(1, 50))?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.next_list.is_some()
+    }));
+    link.turn(&mut server, Vec::new(), now + RUN_AGAIN_AFTER);
+    assert_eq!(server.take(), vec![no_list(2)], "the empty list said again");
+    let answer = ModMessage::ModsShared {
+        list: 2,
+        shares: Vec::new(),
+    };
+    link.turn(&mut server, vec![answer], now + RUN_AGAIN_AFTER);
+    assert_eq!(server.take(), vec![list_of(1, 3)]);
     Ok(())
 }
 
@@ -426,8 +626,7 @@ fn a_game_that_leaves_has_its_mods_left() -> io::Result<()> {
 #[test]
 fn a_bridge_joined_again_has_the_game_begin_anew() -> io::Result<()> {
     let now = Instant::now();
-    let (link, mut server, mut game) = linked(1, now)?;
-    let mut link = link;
+    let (mut link, mut server, mut game) = linked(1, now)?;
     game.send(&ModMessage::ModOut {
         number: 0,
         round: 1,
@@ -442,16 +641,7 @@ fn a_bridge_joined_again_has_the_game_begin_anew() -> io::Result<()> {
     server.me = player(5);
     link.turn(&mut server, Vec::new(), now);
     assert_eq!(game.frame(), Some(vec![KIND_SESSION, 5]));
-    let said = server.take();
-    assert_eq!(
-        said,
-        vec![ModMessage::ModsRun {
-            list: 2,
-            first: 0,
-            total: 1,
-            mods: vec![mod_id(0)],
-        }]
-    );
+    assert_eq!(server.take(), vec![list_of(1, 2)]);
     link.turn(&mut server, Vec::new(), now + OUT_AGAIN_AFTER * 2);
     assert_eq!(server.take(), Vec::new());
     Ok(())
