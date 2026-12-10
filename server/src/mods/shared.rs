@@ -417,12 +417,19 @@ impl SharedMod {
                 .get(&(field.table, parent.to_vec()))
                 .is_some_and(|entry| entry.value == Value::Table);
         // A nil takes the place of what it removes, whose room it has: one that removes nothing
-        // changes nothing, and would only be kept.
+        // changes nothing, and would only be kept. Any other write is charged what it adds less
+        // what it replaces, as the recompiled game charges it before sending, so a value replaced
+        // by one no larger always fits.
         let room = if field.value == Value::Nil {
             self.under(field.table, &field.path)
                 .any(|(_, entry)| entry.value != Value::Nil)
         } else {
-            self.bytes + entry_size(&field.path, &field.value) <= TABLE_BYTES_MOST
+            let replaced: usize = self
+                .under(field.table, &field.path)
+                .map(|((_, path), entry)| entry_size(path, &entry.value))
+                .sum();
+            (self.bytes + entry_size(&field.path, &field.value)).saturating_sub(replaced)
+                <= TABLE_BYTES_MOST
         };
         if parent_is_table && room {
             self.set(field.table, field.path, field.value);

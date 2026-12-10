@@ -456,6 +456,31 @@ fn a_field_needs_a_table_to_lie_in_and_the_tables_room() {
     let kept = world.server_view().len();
     assert!(kept > 100 && kept < 1000, "kept {kept}");
     assert!(world.agrees());
+    // Full, a value replaced by one no larger is still taken, as the game charges a write only
+    // what it adds; a larger one is not.
+    let at = |n| (Table::Global, vec![Key::Integer(n)]);
+    let same = Value::Text(vec![b'b'; 200]);
+    let larger = Value::Text(vec![b'c'; 1000]);
+    world.write(
+        one,
+        vec![
+            Field {
+                table: Table::Global,
+                path: vec![Key::Integer(0)],
+                value: same.clone(),
+            },
+            Field {
+                table: Table::Global,
+                path: vec![Key::Integer(1)],
+                value: larger,
+            },
+        ],
+    );
+    world.settle();
+    let view = world.server_view();
+    assert_eq!(view.get(&at(0)), Some(&same));
+    assert_eq!(view.get(&at(1)), Some(&big));
+    assert!(world.agrees());
 }
 
 #[test]
