@@ -10,10 +10,10 @@ use b3313_protocol::secure::{Channel, PublicKey, Token};
 use b3313_protocol::{
     Ack, ChatLine, Claim, Coin, Features, Hit, HitKind, Hurt, Inbox, Interaction, MAX_COIN_VALUE,
     MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET, MAX_INTERACTIONS_PER_PACKET,
-    MAX_STARS_PER_PACKET, Message, Mode, Name, ObjectState, Outbox, Outfit, Packet, Ping, PlayerId,
-    PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason, RosterEntry, Rules, Sighting,
-    Star, StarNews, Stream, Terms, Timer, UNCOUNTED_COIN, WorldInputs, game, is_oversized_datagram,
-    seal_all, unbundle,
+    MAX_STARS_PER_PACKET, Message, ModMessage, Mode, Name, ObjectState, Outbox, Outfit, Packet,
+    Ping, PlayerId, PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason, RosterEntry,
+    Rules, Sighting, Star, StarNews, Stream, Terms, Timer, UNCOUNTED_COIN, WorldInputs, game,
+    is_oversized_datagram, seal_all, unbundle,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -106,6 +106,9 @@ pub struct Received {
     pub mode: Option<Option<Mode>>,
     /// The session's timer and each player's stars since it was reset, if the server sent it.
     pub timer: Option<Timer>,
+    /// What the server sent of the recompiled game's mods, in the order it arrived, for the
+    /// game's link (`crate::mod_link`) to pass on.
+    pub mods: Vec<ModMessage>,
 }
 
 #[derive(Debug)]
@@ -745,6 +748,12 @@ impl Connection {
         });
     }
 
+    /// Queues a message of the recompiled game's mods, which goes only to a server that
+    /// shares them.
+    pub fn send_mod(&mut self, message: ModMessage) {
+        self.send(Packet::Mods(message));
+    }
+
     /// Queues `packet` to go with whatever else is sent before the next `flush`, as `poll` does
     /// first: one datagram for all a send slot sends, where each message was one before. A
     /// message of a feature the server did not list is never sent.
@@ -913,6 +922,7 @@ impl Connection {
             Packet::Pinged(ping) => received.pings.push(ping),
             Packet::Mode(mode) => received.mode = Some(mode),
             Packet::Timer(timer) => received.timer = Some(timer),
+            Packet::Mods(message) => received.mods.push(message),
             Packet::ObjectUpdates {
                 level,
                 area,

@@ -1354,6 +1354,7 @@ mod tests {
                 timer: true,
                 bot_port: None,
                 save: None,
+                mod_link: None,
             };
             let mut people = People::new(&options);
             let mut connection = Connection::join(server, "", 0)?;

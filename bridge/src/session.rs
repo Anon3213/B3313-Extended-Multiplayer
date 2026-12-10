@@ -23,6 +23,7 @@ use crate::interpolation::Interpolator;
 use crate::keyboard::{Keyboard, SystemKeys};
 use crate::mailbox::{Mailbox, RemoteSlot};
 use crate::minimap_turn::Minimap;
+use crate::mod_link::ModLink;
 use crate::objects::ObjectSync;
 use crate::pacing::{FRAME_INTERVAL, SEND_INTERVAL, Schedule};
 use crate::people::People;
@@ -81,6 +82,7 @@ pub fn run(
     };
     let mut session = Session::new(Instant::now());
     session.game = game;
+    session.mods = (options.mod_link.clone()).map(|link| ModLink::new(link, Instant::now()));
     let mut people = People::new(options);
     let (mut keyboard, mut pointer) = player_devices(options);
     let mut assist = assist_for(options, &mut events);
@@ -383,6 +385,8 @@ struct Session {
     ping_told: PingTold,
     /// The local Mario's health and the deaths counted of him, which each state sent carries.
     vitals: OwnVitals,
+    /// The link to a recompiled game's Lua mods, if the session started one.
+    mods: Option<ModLink>,
 }
 
 /// The level and area `state` is in, if that is not where the player was last said to be,
@@ -423,6 +427,7 @@ impl Session {
             objects: ObjectSync::default(),
             progress: ProgressSync::default(),
             stars: StarWatch::default(),
+            mods: None,
         }
     }
 
@@ -461,11 +466,13 @@ impl Session {
     /// ready, so that one started again meanwhile is taken for that, whether the player was
     /// told it is the wrong game, what the player had before the session, which is what its
     /// progress is told apart from, which coins the game was told were collected before it
-    /// came, and the lives its Mario had, so that a death meanwhile is counted.
+    /// came, and the lives its Mario had, so that a death meanwhile is counted. The link to the
+    /// game's mods stays connected, and has them shared anew.
     fn start_again(&mut self, now: Instant) {
         let mut progress = std::mem::take(&mut self.progress);
         progress.start_again();
         *self = Self {
+            mods: self.mods.take().map(ModLink::joined_again),
             game: self.game,
             objects: self.objects.for_server_joined_again(),
             shown: std::mem::take(&mut self.shown),
@@ -742,6 +749,10 @@ impl Session {
         }
         // Waiting in `poll` paces the loop, and times pongs as they arrive.
         let mut received = connection.poll(self.sends.next().min(self.frames.next()))?;
+        // Whether or not the game is ready: the mods' link is no memory of the game's.
+        if let Some(mods) = &mut self.mods {
+            mods.turn(connection, std::mem::take(&mut received.mods), now);
+        }
         self.take_snapshots(&mut received, people);
         if ready && let Some(world) = received.world.take() {
             self.take_world(mailbox, world)?;
@@ -846,6 +857,7 @@ pub(crate) mod testing {
             timer: true,
             bot_port: None,
             save: None,
+            mod_link: None,
         }
     }
 

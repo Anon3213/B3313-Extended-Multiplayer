@@ -73,13 +73,13 @@ impl Recomp {
             .to_path_buf()
     }
 
-    /// Starts it playing `rom`, with what it prints written to `log`, and returns its process
-    /// ID.
+    /// Starts it playing `rom`, with what it prints written to `log` and the variables
+    /// `environment` set, and returns its process ID.
     ///
     /// # Errors
     /// Fails if it cannot be started, or ends at once, as it does for any ROM but the one it
     /// was made from: the error then says the last thing it printed.
-    pub fn start(&self, rom: &Path, log: &Path) -> io::Result<u32> {
+    pub fn start(&self, rom: &Path, log: &Path, environment: &[(&str, String)]) -> io::Result<u32> {
         // It runs from a folder of its own, where a path relative to this one's would lead
         // elsewhere: both are given whole.
         let program = Self::new(std::path::absolute(&self.program)?);
@@ -93,6 +93,7 @@ impl Recomp {
             .arg("--rom")
             .arg(&rom)
             .current_dir(program.folder())
+            .envs(environment.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
@@ -289,28 +290,29 @@ mod tests {
     }
 
     /// The ROM and the program are given whole, as it runs from a folder of its own, and its
-    /// log is written into a folder made for it.
+    /// log is written into a folder made for it. The variables given reach it.
     #[test]
     fn a_rom_named_from_here_is_found_from_where_it_runs() -> std::io::Result<()> {
         let folder = scratch("relative");
         std::fs::create_dir_all(folder.join("assets"))?;
-        // A program that prints the ROM it was given, and ends.
+        // A program that prints the ROM it was given and a variable, and ends.
         #[cfg(windows)]
         let program = {
             let program = folder.join("Game.bat");
-            std::fs::write(&program, "@echo %~2\r\n")?;
+            std::fs::write(&program, "@echo %~2 %B3313_TEST_LINK%\r\n")?;
             program
         };
         #[cfg(not(windows))]
         let program = {
             use std::os::unix::fs::PermissionsExt as _;
             let program = folder.join("Game");
-            std::fs::write(&program, "#!/bin/sh\necho \"$2\"\n")?;
+            std::fs::write(&program, "#!/bin/sh\necho \"$2 $B3313_TEST_LINK\"\n")?;
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
             program
         };
         let log = folder.join("not made yet").join("recomp.log");
-        let started = Recomp::new(program).start(Path::new("the-rom.z64"), &log);
+        let environment = [("B3313_TEST_LINK", "linked".to_owned())];
+        let started = Recomp::new(program).start(Path::new("the-rom.z64"), &log, &environment);
         let whole = std::env::current_dir()?.join("the-rom.z64");
         std::fs::remove_dir_all(&folder)?;
         let Err(ended) = started else {
@@ -318,7 +320,8 @@ mod tests {
         };
         let said = ended.to_string();
         assert!(said.contains("ended at once"), "{said}");
-        assert!(said.ends_with(&whole.display().to_string()), "{said}");
+        let printed = format!("{} linked", whole.display());
+        assert!(said.ends_with(&printed), "{said}");
         Ok(())
     }
 
@@ -334,7 +337,7 @@ mod tests {
         let folder = scratch("ends");
         let _ = std::fs::create_dir_all(&folder);
         let log = folder.join("recomp.log");
-        let started = Recomp::new(program).start(Path::new("the-rom.z64"), &log);
+        let started = Recomp::new(program).start(Path::new("the-rom.z64"), &log, &[]);
         assert!(
             matches!(&started, Err(error) if error.to_string().contains("ended at once")),
             "{started:?}"

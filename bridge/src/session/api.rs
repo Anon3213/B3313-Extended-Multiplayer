@@ -76,6 +76,9 @@ pub struct Options {
     /// the player's own. Said at every join, as the server lets in only a game that plays
     /// the save its session wants.
     pub save: Option<u64>,
+    /// The link a recompiled game started for the session connects to, through which its Lua
+    /// mods share their tables with the session (`crate::mod_link`); none for any other game.
+    pub mod_link: Option<crate::mod_link::ModListener>,
 }
 
 /// What the player is told of a host password the server could never be given.

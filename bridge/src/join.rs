@@ -8,6 +8,7 @@ use crate::client::{
 };
 use crate::emulator::Install;
 use crate::game_setup::{self, Built, Game};
+use crate::mod_link::ModListener;
 use crate::recomp::Recomp;
 use crate::session::{self, Event, Input, Options};
 use crate::text::ChatSize;
@@ -524,20 +525,24 @@ impl Request {
         )
     }
 
-    /// The emulator to join with: the one named, or one started now with the ROM, and
-    /// whether it was started now. `server_save` says the game is to be started with a save
-    /// of the server's, in place of the player's own.
-    fn emulator(&self, server_save: bool) -> Result<(u32, bool), String> {
+    /// The emulator to join with: the one named, or one started now with the ROM, whether it
+    /// was started now, and the link its mods share their tables through, for a recompiled
+    /// game started now. `server_save` says the game is to be started with a save of the
+    /// server's, in place of the player's own.
+    fn emulator(&self, server_save: bool) -> Result<(u32, bool, Option<ModListener>), String> {
         if let Some(pid) = self.pid {
-            return Ok((pid, false));
+            return Ok((pid, false, None));
         }
         if let Some(recomp) = self.chosen_recomp() {
             let log = crate::files::folder()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("recomp.log");
-            return recomp
-                .start(&self.rom, &log)
-                .map(|pid| (pid, true))
+            let started = || {
+                let link = ModListener::open()?;
+                let pid = recomp.start(&self.rom, &log, &link.environment()?)?;
+                Ok::<_, io::Error>((pid, true, Some(link)))
+            };
+            return started()
                 .map_err(|error| format!("Could not start the recompiled game: {error}."));
         }
         let install = Install::find().ok_or(
@@ -552,7 +557,7 @@ impl Request {
             install.start(&self.rom, typing, server_save)
         };
         started
-            .map(|pid| (pid, true))
+            .map(|pid| (pid, true, None))
             .map_err(|error| format!("Could not start the emulator: {error}."))
     }
 
@@ -668,7 +673,7 @@ impl Request {
         } else {
             headline::EMULATOR_NOT_STARTED
         };
-        let (pid, started) = self.emulator(server_save).map_err(failed(not_started))?;
+        let (pid, started, mod_link) = self.emulator(server_save).map_err(failed(not_started))?;
         // Closed when the session is over, if it holds a server's save.
         let close = (started && server_save).then_some(pid);
         if started {
@@ -705,6 +710,7 @@ impl Request {
             timer: self.timer,
             bot_port: self.bot_port,
             save: terms.save,
+            mod_link,
         };
         Ok(Ready { options, close })
     }

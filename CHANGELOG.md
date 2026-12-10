@@ -35,7 +35,9 @@ It does not play with the versions before it: its servers and players' programs 
   write only its own player's part of a mod's tables, and the mod's global table only from the
   game longest in it. The host changes them with `/forbid mods`, `/forbid modwrites` and
   `/allow`, as the other rules; the panel shows them under **Mods** on **Server settings**. The
-  recompiled game's side of it comes with a later release of B3313 Recompiled.
+  panel and `b3313-bridge play --recomp` start the recompiled game with a private link on
+  your own PC to pass its mods' data on through; the game's side of it comes with a later
+  release of B3313 Recompiled.
 - `/rules` and the console's `status` now say the rules allowed and those turned off as two
   lists, "Allowed: warps, bots and hits. Turned off: mods.", which fits a line of the chat.
 
