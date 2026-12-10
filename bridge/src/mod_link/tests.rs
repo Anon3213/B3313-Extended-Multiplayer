@@ -3,9 +3,9 @@
 //! for.
 
 use super::{
-    ADDRESS_VARIABLE, APPLIED_EVERY, HELLO_WITHIN, KIND_HELLO, KIND_SESSION, LANE_BYTES_HELD,
-    MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener, OUT_AGAIN_AFTER, PENDING_MOST, Pace,
-    RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
+    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_HELLO, KIND_SESSION,
+    LANE_BYTES_HELD, MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener, OUT_AGAIN_AFTER,
+    PENDING_MOST, Pace, RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
 };
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, Key, ModId, ModMessage, Out, Share, Table, Value};
@@ -569,6 +569,49 @@ fn each_lane_has_its_turn() -> io::Result<()> {
         .collect();
     assert_eq!(numbers.len(), 2);
     assert!(numbers.contains(&0) && numbers.contains(&1), "{numbers:?}");
+    Ok(())
+}
+
+/// A message sent once goes ahead of a lane kept full, waiting for the pace, and past
+/// `CASTS_HELD` waiting the oldest is lost.
+#[test]
+fn a_message_sent_once_goes_before_the_lanes() -> io::Result<()> {
+    let now = Instant::now();
+    let (mut link, mut server, mut game) = linked(1, now)?;
+    link.pace = Pace {
+        allowed: 0,
+        at: now,
+    };
+    game.send(&ModMessage::ModOut {
+        number: 0,
+        round: 1,
+        items: vec![(1, large()), (2, large())],
+    })?;
+    let cast = |n: u8| ModMessage::ModCast {
+        number: 0,
+        peer: None,
+        payload: vec![n],
+    };
+    for n in 0..=u8::try_from(CASTS_HELD).unwrap_or(u8::MAX) {
+        game.send(&cast(n))?;
+    }
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.casts.len() == CASTS_HELD && !link.lanes.is_empty()
+    }));
+    assert!(
+        server.take().is_empty(),
+        "nothing while the pace allows none"
+    );
+    link.pace = Pace {
+        allowed: 2,
+        at: now,
+    };
+    link.turn(&mut server, Vec::new(), now);
+    assert_eq!(
+        server.take(),
+        [cast(1), cast(2)],
+        "the oldest lost, the next first"
+    );
     Ok(())
 }
 

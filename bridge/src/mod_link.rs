@@ -9,7 +9,8 @@
 //! until the server answers it, sends the items of each lane again until the server has taken
 //! them, passes on how far the game has applied each mod at most ten times a second, and keeps
 //! within its own share of the server's limit on messages (`packets_per_second`), which the
-//! game's other messages leave about half of.
+//! game's other messages leave about half of. Of that share a message sent once (`ModCast`)
+//! goes first, as it is lost where a lane's item waits.
 //!
 //! A frame is its length in two bytes, high byte first, then a message:
 //! - `Hello`, the game's first: kind 1, then the secret's 16 bytes. Anything else first, or a
@@ -82,6 +83,9 @@ const APPLIED_EVERY: Duration = Duration::from_millis(100);
 /// the server takes 120 (`packets_per_second`) and the game's own messages are about 60.
 const MESSAGE_EVERY: Duration = Duration::from_millis(25);
 const MESSAGES_AT_ONCE: u32 = 8;
+/// The most messages sent once (`ModCast`) kept for the pace: they go before anything else, and
+/// past these the oldest is lost, as the network may lose it anyway.
+const CASTS_HELD: usize = 8;
 
 /// Where the server's messages go: the session's connection, or a test's.
 pub trait ToServer {
@@ -388,6 +392,8 @@ pub struct ModLink {
     lanes: BTreeMap<(u8, u8), Lane>,
     applied: BTreeMap<(u8, u8), u32>,
     applied_sent: Option<Instant>,
+    /// The game's messages sent once, waiting for the pace.
+    casts: VecDeque<ModMessage>,
     pace: Pace,
     /// Turns taken, which lane goes first goes by.
     turns: usize,
@@ -408,6 +414,7 @@ impl ModLink {
             lanes: BTreeMap::new(),
             applied: BTreeMap::new(),
             applied_sent: None,
+            casts: VecDeque::new(),
             pace: Pace {
                 allowed: MESSAGES_AT_ONCE,
                 at: now,
@@ -424,6 +431,7 @@ impl ModLink {
         self.told = None;
         self.lanes.clear();
         self.applied.clear();
+        self.casts.clear();
         let list = self.list.take();
         let games_list = self
             .next_list
@@ -441,7 +449,7 @@ impl ModLink {
         self.accept(now);
         self.hear_pending();
         self.tell_number(server.player());
-        if let Err(_lost) = self.hear_game(server, now) {
+        if let Err(_lost) = self.hear_game() {
             self.lose_game();
         }
         self.hear_server(from_server, now);
@@ -499,7 +507,7 @@ impl ModLink {
     ///
     /// # Errors
     /// Fails if the game broke the link's rules, or its connection failed: it is then lost.
-    fn hear_game(&mut self, server: &mut impl ToServer, now: Instant) -> io::Result<()> {
+    fn hear_game(&mut self) -> io::Result<()> {
         let Some(game) = &mut self.game else {
             return Ok(());
         };
@@ -508,7 +516,7 @@ impl ModLink {
             && let Some(frame) = game.next_frame()?
         {
             let message = ModMessage::from_bytes(&frame).map_err(io::Error::other)?;
-            self.take_from_game(message, server, now)?;
+            self.take_from_game(message)?;
         }
         Ok(())
     }
@@ -519,6 +527,7 @@ impl ModLink {
         self.told = None;
         self.lanes.clear();
         self.applied.clear();
+        self.casts.clear();
         self.next_list = None;
         if self.list.as_ref().is_some_and(|list| list.games.is_some()) {
             self.say(Vec::new(), None);
@@ -531,6 +540,7 @@ impl ModLink {
         self.told = None;
         self.lanes.clear();
         self.applied.clear();
+        self.casts.clear();
         self.next_list = None;
         if self.list.as_ref().is_some_and(|list| list.games.is_some()) {
             self.say(Vec::new(), None);
@@ -591,12 +601,7 @@ impl ModLink {
     ///
     /// # Errors
     /// Fails if the game kept more of a lane than it may, or left an item of one out.
-    fn take_from_game(
-        &mut self,
-        message: ModMessage,
-        server: &mut impl ToServer,
-        now: Instant,
-    ) -> io::Result<()> {
+    fn take_from_game(&mut self, message: ModMessage) -> io::Result<()> {
         match message {
             ModMessage::ModsRun {
                 list,
@@ -657,10 +662,10 @@ impl ModLink {
                 }
             }
             ModMessage::ModCast { .. } => {
-                // Sent once, and lost past the allowance, as the network may lose it anyway.
-                if self.pace.take(now) {
-                    server.send_mod(message);
+                if self.casts.len() >= CASTS_HELD {
+                    self.casts.pop_front();
                 }
+                self.casts.push_back(message);
             }
             // What the server alone sends.
             ModMessage::ModsShared { .. }
@@ -764,8 +769,8 @@ impl ModLink {
         }
     }
 
-    /// Sends the server what is due: the list until answered, how far the game applied each
-    /// mod, and the lanes' items, within the allowance.
+    /// Sends the server what is due: the list until answered, the messages sent once, how far
+    /// the game applied each mod, and the lanes' items, within the allowance.
     fn send_due(&mut self, server: &mut impl ToServer, now: Instant) {
         let list_due = self
             .list_sent
@@ -778,6 +783,13 @@ impl ModLink {
             // Not paced: a few parts a second at most.
             send_list(server, list);
             self.list_sent = Some(now);
+        }
+        // First of the paced: a lane's items wait and go again, and a message sent once only
+        // waits here, or is lost, as a lane kept full would otherwise have it lost every time.
+        while !self.casts.is_empty() && self.pace.take(now) {
+            if let Some(cast) = self.casts.pop_front() {
+                server.send_mod(cast);
+            }
         }
         // Before the lanes, which a lane sent again and again would otherwise hold up: the
         // server sends the game again what it has until told otherwise.
