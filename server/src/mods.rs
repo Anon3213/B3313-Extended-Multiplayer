@@ -21,6 +21,12 @@ pub const SHARED_MOST: usize = 64;
 /// Each game is told its shares again every this many ticks, once a second, so that one told
 /// a change it lost, as a game far behind is, learns it soon.
 const SHARES_RESEND_TICKS: u32 = 30;
+/// The most mods one game may be alone in, so that no player's game can take every number by
+/// mods nobody else runs.
+const ALONE_MOST: usize = 16;
+/// The most messages of the mods a game is sent in a tick, all its mods together: a mod's
+/// news never crowds out the rest of what it is sent.
+const PLAYER_SENT_PER_TICK: usize = 8;
 
 /// A game's list of the mods it runs, as it said it.
 #[derive(Debug, Default)]
@@ -134,7 +140,15 @@ impl Mods {
         self.leave_unwanted(player);
         let wanted = self.wanted(player).to_vec();
         for id in wanted {
-            let number = self.number_of(&id).or_else(|| self.open(id));
+            let number = self.number_of(&id).or_else(|| {
+                let alone_in = self
+                    .shared
+                    .iter()
+                    .flatten()
+                    .filter(|shared| shared.players() == [player])
+                    .count();
+                (alone_in < ALONE_MOST).then(|| self.open(id)).flatten()
+            });
             if let Some(number) = number
                 && self
                     .shared_mod(number)
@@ -221,7 +235,7 @@ impl Mods {
     ) -> Option<ModMessage> {
         let taken = self
             .shared_mod_mut(number)?
-            .take(player, round, items, strict)?;
+            .take(player, round, items, strict, now)?;
         for behind in taken.behind {
             self.join_again(behind, number, now);
         }
@@ -258,11 +272,18 @@ impl Mods {
     }
 
     /// Passes on a message sent once by `player`'s game to the others in the mod, or to one.
-    pub fn cast(&mut self, player: PlayerId, number: u8, peer: Option<PlayerId>, payload: &[u8]) {
-        let Some(shared) = self.shared_mod(number) else {
+    pub fn cast(
+        &mut self,
+        player: PlayerId,
+        number: u8,
+        peer: Option<PlayerId>,
+        payload: &[u8],
+        now: Instant,
+    ) {
+        let Some(shared) = self.shared_mod_mut(number) else {
             return;
         };
-        for to in shared.cast_to(player, peer) {
+        for to in shared.cast_to(player, peer, payload.len(), now) {
             let message = ModMessage::ModCast {
                 number,
                 peer: Some(player),
@@ -298,19 +319,42 @@ impl Mods {
     pub fn tick(&mut self, now: Instant) -> Vec<(PlayerId, ModMessage)> {
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks.is_multiple_of(SHARES_RESEND_TICKS) {
+            // Each game also joins what it could not before: a mod another game opened since,
+            // or a number freed in a session that had none.
             let players: Vec<PlayerId> = self.listings.keys().copied().collect();
             for player in players {
+                self.follow(player, now);
                 self.tell_shares(player);
             }
         }
-        let mut outgoing = std::mem::take(&mut self.outgoing);
+        let mut stuck = Vec::new();
         for (place, slot) in self.shared.iter_mut().enumerate() {
             let (Some(shared), Ok(number)) = (slot, u8::try_from(place)) else {
                 continue;
             };
+            shared.see_to_seed(now);
             shared.prune();
+            stuck.extend(shared.stuck(now).into_iter().map(|player| (player, number)));
+        }
+        for (player, number) in stuck {
+            self.join_again(player, number, now);
+        }
+        let mut outgoing = std::mem::take(&mut self.outgoing);
+        // Each game's budget goes to its mods in turn, a different one first each tick.
+        let mut budgets: BTreeMap<PlayerId, usize> = BTreeMap::new();
+        let count = self.shared.len();
+        let first = usize::try_from(self.ticks).unwrap_or(0);
+        for step in 0..count {
+            let place = first.wrapping_add(step) % count;
+            let (Some(Some(shared)), Ok(number)) =
+                (self.shared.get_mut(place), u8::try_from(place))
+            else {
+                continue;
+            };
             for player in shared.players() {
-                let sends = shared.sends_for(player, number, now);
+                let budget = budgets.entry(player).or_insert(PLAYER_SENT_PER_TICK);
+                let sends = shared.sends_for(player, number, *budget, now);
+                *budget = budget.saturating_sub(sends.len());
                 outgoing.extend(sends.into_iter().map(|send| (player, send)));
             }
         }

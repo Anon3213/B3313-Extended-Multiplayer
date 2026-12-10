@@ -5,7 +5,7 @@
 use super::Session;
 
 use b3313_protocol::mods::ModMessage;
-use b3313_protocol::{Packet, Rule};
+use b3313_protocol::{Feature, Packet, Rule};
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -18,6 +18,16 @@ impl Session {
         now: Instant,
     ) -> Option<Packet> {
         let player = Self::id(index)?;
+        // A program that did not say it shares mods is sent none of their news, so it would
+        // hold up every mod it took part in: it takes part in none.
+        let shares_mods = self
+            .players
+            .get(index)?
+            .as_ref()
+            .is_some_and(|joined| joined.features.has(Feature::Mods));
+        if !shares_mods {
+            return None;
+        }
         match message {
             ModMessage::ModsRun {
                 list,
@@ -43,7 +53,7 @@ impl Session {
                 number,
                 peer,
                 payload,
-            } => self.mods.cast(player, number, peer, &payload),
+            } => self.mods.cast(player, number, peer, &payload, now),
             // What the server alone sends.
             ModMessage::ModsShared { .. }
             | ModMessage::ModTaken { .. }
@@ -86,15 +96,18 @@ mod tests {
     fn session_of(ports: &[u16], features: Features, now: Instant) -> Session {
         let mut session = Session::new();
         for &port in ports {
-            let hello = Packet::Hello {
-                cookie: 0,
-                game: 0,
-                handshake: Vec::new(),
-            };
-            session.receive(client(port), hello, now);
+            session.receive(client(port), hello(), now);
             session.announced(client(port), features);
         }
         session
+    }
+
+    fn hello() -> Packet {
+        Packet::Hello {
+            cookie: 0,
+            game: 0,
+            handshake: Vec::new(),
+        }
     }
 
     fn runs_tag(list: u16) -> Packet {
@@ -173,6 +186,21 @@ mod tests {
         let mut session = session_of(&[1], Features::NONE, now);
         session.receive(client(1), runs_tag(1), now);
         assert_eq!(mods_sent(&mut session, &mut now, 40), Vec::new());
+        // Nor is it in the mod for one that shares it, as its authority holding up the
+        // global table.
+        let mut session = session_of(&[1], Features::NONE, now);
+        session.receive(client(2), hello(), now);
+        session.announced(client(2), Features::OURS);
+        for port in [1, 2] {
+            session.receive(client(port), runs_tag(1), now);
+        }
+        let sent = mods_sent(&mut session, &mut now, 3);
+        assert!(sent.iter().all(|(to, _)| *to == 2), "{sent:?}");
+        let asked_for_seed = sent.iter().any(|(_, message)| match message {
+            ModMessage::ModIn { items, .. } => items.iter().any(|(_, item)| *item == In::Seed),
+            _ => false,
+        });
+        assert!(asked_for_seed, "the game that shares it is the authority");
     }
 
     #[test]

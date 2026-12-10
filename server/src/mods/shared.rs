@@ -26,6 +26,15 @@ const SENT_PER_TICK: usize = 4;
 const RESEND_AFTER: Duration = Duration::from_millis(300);
 /// What an entry costs beyond its keys and value.
 const ENTRY_OVERHEAD: usize = 16;
+/// How long a game may have news of the mod waiting and apply none of it before it joins the
+/// mod anew: a game that never says where it is would otherwise keep every nil for good.
+pub const STUCK_AFTER: Duration = Duration::from_secs(10);
+/// How long the authority has to give the global table it was asked for before the authority
+/// passes to the next game, so that no game can keep a mod's global table from everyone.
+pub(super) const SEED_WITHIN: Duration = Duration::from_secs(5);
+/// What a game's messages may cost the others, in bytes each receiver is queued, a second and
+/// at once: past it, its messages wait in its lane, where its mod is refused more.
+const MESSAGE_BYTES_PER_SECOND: usize = 32 * 1024;
 
 /// A field's newest value and the number it was given.
 #[derive(Debug)]
@@ -44,10 +53,16 @@ struct Member {
     applied: u32,
     /// How far it has been sent.
     sent: u32,
+    /// Whether it was sent anything in this round.
+    told_any: bool,
     /// The `to` of each `ModIn` sent past `applied`.
     in_flight: Vec<u32>,
     /// When `applied` last moved on, or the first of `in_flight` went.
     waiting_since: Instant,
+    /// When `applied` last moved on, or the game joined.
+    progressed: Instant,
+    /// What its messages may still cost the others, and when that was last reckoned.
+    allowance: (usize, Instant),
     /// The last item of its lane taken.
     taken: u32,
     /// The number of the `Seed` it is asked for, until it gives it.
@@ -55,6 +70,22 @@ struct Member {
     /// Messages for it, by number, sender and payload.
     waiting: VecDeque<(u32, PlayerId, Vec<u8>)>,
     waiting_bytes: usize,
+}
+
+impl Member {
+    /// Spends `cost` of the allowance, if that much is left after what accrued since it was
+    /// last reckoned.
+    fn spend(&mut self, cost: usize, now: Instant) -> bool {
+        let (left, at) = self.allowance;
+        let micros = now.saturating_duration_since(at).as_micros();
+        let rate = u128::try_from(MESSAGE_BYTES_PER_SECOND).unwrap_or(u128::MAX);
+        let accrued = micros.saturating_mul(rate) / 1_000_000;
+        let accrued = usize::try_from(accrued).unwrap_or(usize::MAX);
+        let left = left.saturating_add(accrued).min(MESSAGE_BYTES_PER_SECOND);
+        let spent = cost <= left;
+        self.allowance = (if spent { left - cost } else { left }, now);
+        spent
+    }
 }
 
 /// What came of taking items of a game's lane.
@@ -82,6 +113,11 @@ pub struct SharedMod {
     authority: Option<(PlayerId, u32)>,
     /// Whether the global table was given by an authority's seed.
     seeded: bool,
+    /// When the authority was first seen not to have given the seed it was asked for.
+    seed_awaited: Option<Instant>,
+    /// Games that were the authority and gave no seed in time: the authority passes to them
+    /// again only when no other game is in.
+    passed_over: Vec<PlayerId>,
 }
 
 impl SharedMod {
@@ -95,6 +131,8 @@ impl SharedMod {
             departed: Vec::new(),
             authority: None,
             seeded: false,
+            seed_awaited: None,
+            passed_over: Vec::new(),
         }
     }
 
@@ -144,8 +182,11 @@ impl SharedMod {
                 joined,
                 applied: 0,
                 sent: 0,
+                told_any: false,
                 in_flight: Vec::new(),
                 waiting_since: now,
+                progressed: now,
+                allowance: (MESSAGE_BYTES_PER_SECOND, now),
                 taken: 0,
                 seed_asked: None,
                 waiting: VecDeque::new(),
@@ -165,6 +206,7 @@ impl SharedMod {
         }
         let left = self.next();
         self.departed.push((left, player));
+        self.passed_over.retain(|&passed| passed != player);
         self.remove_under(Table::Player(player), &[]);
         if self
             .authority
@@ -175,17 +217,22 @@ impl SharedMod {
         }
     }
 
+    /// Names the game longest in the authority, but for those passed over while another is
+    /// in, and asks it for the global table if none was given.
     fn name_authority(&mut self) {
-        let Some(player) = self
-            .members
-            .iter()
-            .min_by_key(|(_, member)| member.joined)
-            .map(|(&player, _)| player)
-        else {
+        let longest_in = |passed_over: bool| {
+            self.members
+                .iter()
+                .filter(|(player, _)| self.passed_over.contains(player) == passed_over)
+                .min_by_key(|(_, member)| member.joined)
+                .map(|(&player, _)| player)
+        };
+        let Some(player) = longest_in(false).or_else(|| longest_in(true)) else {
             return;
         };
         let named = self.next();
         self.authority = Some((player, named));
+        self.seed_awaited = None;
         if !self.seeded {
             let asked = self.next();
             if let Some(member) = self.members.get_mut(&player) {
@@ -194,19 +241,49 @@ impl SharedMod {
         }
     }
 
+    /// Passes the authority on if it was asked for the global table and gave none within
+    /// `SEED_WITHIN`, while another game is in to take it: one game cannot keep everyone's
+    /// global writes refused.
+    pub fn see_to_seed(&mut self, now: Instant) {
+        let Some((authority, _)) = self.authority.filter(|_| !self.seeded) else {
+            self.seed_awaited = None;
+            return;
+        };
+        let since = *self.seed_awaited.get_or_insert(now);
+        if now.saturating_duration_since(since) < SEED_WITHIN || self.members.len() < 2 {
+            return;
+        }
+        if let Some(member) = self.members.get_mut(&authority) {
+            member.seed_asked = None;
+        }
+        // Once every other game was passed over too, they are each asked in turn again.
+        let all_passed = self
+            .members
+            .keys()
+            .all(|player| *player == authority || self.passed_over.contains(player));
+        if all_passed {
+            self.passed_over.clear();
+        }
+        self.passed_over.push(authority);
+        self.authority = None;
+        self.name_authority();
+    }
+
     fn is_authority(&self, player: PlayerId) -> bool {
         self.authority
             .is_some_and(|(authority, _)| authority == player)
     }
 
     /// Takes the items of `player`'s lane in `round` that follow the last taken, in order, and
-    /// says how far it took them; none if the game is not in that round.
+    /// says how far it took them; none if the game is not in that round. A message past the
+    /// game's allowance is not taken, nor anything after it, until the allowance has grown.
     pub fn take(
         &mut self,
         player: PlayerId,
         round: u8,
         items: Vec<(u32, Out)>,
         strict: bool,
+        now: Instant,
     ) -> Option<Taken> {
         let member = self.members.get(&player)?;
         if member.round != round {
@@ -220,6 +297,17 @@ impl SharedMod {
             }
             if Some(id) != taken.checked_add(1) {
                 break;
+            }
+            if let Out::Message { to, payload } = &item {
+                let receivers = self.receivers(player, *to).len();
+                let cost = (payload.len() + ENTRY_OVERHEAD).saturating_mul(receivers);
+                let afforded = self
+                    .members
+                    .get_mut(&player)
+                    .is_some_and(|member| member.spend(cost, now));
+                if !afforded {
+                    break;
+                }
             }
             taken = id;
             match item {
@@ -248,8 +336,11 @@ impl SharedMod {
         })
     }
 
-    /// A table whole from `player`'s game, in place of what it held: its own player's, which it
-    /// gives as it joins, or the global table, which only the authority asked for it gives.
+    /// A table whole from `player`'s game: its own player's, which it gives as it joins, or the
+    /// global table, which only the authority asked for it gives, in place of what that held.
+    /// Its player's table holds only what other games wrote into it since it joined, and that
+    /// stands: a seed's field is written only where nothing lies at or under it, as a mod sets
+    /// a newcomer's fields when it connects.
     fn seed(&mut self, player: PlayerId, table: Table, fields: Vec<Field>) {
         let given = match table {
             Table::Player(owner) => owner == player,
@@ -264,18 +355,37 @@ impl SharedMod {
         if !given {
             return;
         }
-        self.set(table, Vec::new(), Value::Table);
         if table == Table::Global {
+            self.set(table, Vec::new(), Value::Table);
             self.seeded = true;
+            self.passed_over.clear();
             if let Some(member) = self.members.get_mut(&player) {
                 member.seed_asked = None;
             }
         }
         for field in fields {
-            if field.table == table && !field.path.is_empty() {
+            let others_wrote = table != Table::Global && self.holds_under(table, &field.path);
+            if field.table == table && !field.path.is_empty() && !others_wrote {
                 self.write(field);
             }
         }
+    }
+
+    /// Whether anything lies at `path` of `table`, or under it, a nil among it.
+    fn holds_under(&self, table: Table, path: &[Key]) -> bool {
+        self.under(table, path).next().is_some()
+    }
+
+    /// The entries at `path` of `table` and under it: those whose path begins with it, which
+    /// follow it in the fields' order.
+    fn under<'a>(
+        &'a self,
+        table: Table,
+        path: &'a [Key],
+    ) -> impl Iterator<Item = (&'a (Table, Vec<Key>), &'a Entry)> {
+        self.fields
+            .range((table, path.to_vec())..)
+            .take_while(move |((other, keys), _)| *other == table && keys.starts_with(path))
     }
 
     /// Whether `player`'s game may write `field`: a field, not a table itself, of the global
@@ -303,8 +413,14 @@ impl SharedMod {
                 .fields
                 .get(&(field.table, parent.to_vec()))
                 .is_some_and(|entry| entry.value == Value::Table);
-        let size = entry_size(&field.path, &field.value);
-        let room = field.value == Value::Nil || self.bytes + size <= TABLE_BYTES_MOST;
+        // A nil takes the place of what it removes, whose room it has: one that removes nothing
+        // changes nothing, and would only be kept.
+        let room = if field.value == Value::Nil {
+            self.under(field.table, &field.path)
+                .any(|(_, entry)| entry.value != Value::Nil)
+        } else {
+            self.bytes + entry_size(&field.path, &field.value) <= TABLE_BYTES_MOST
+        };
         if parent_is_table && room {
             self.set(field.table, field.path, field.value);
         }
@@ -321,9 +437,7 @@ impl SharedMod {
     /// Removes the field at `path` and every field under it.
     fn remove_under(&mut self, table: Table, path: &[Key]) {
         let under: Vec<_> = self
-            .fields
-            .range((table, path.to_vec())..)
-            .take_while(|((other, keys), _)| *other == table && keys.starts_with(path))
+            .under(table, path)
             .map(|(key, _)| key.clone())
             .collect();
         for key in under {
@@ -339,10 +453,10 @@ impl SharedMod {
         let number = self.next();
         let cost = payload.len() + ENTRY_OVERHEAD;
         let mut behind = Vec::new();
-        for (&player, member) in &mut self.members {
-            if player == from || to.is_some_and(|to| to != player) {
+        for player in self.receivers(from, to) {
+            let Some(member) = self.members.get_mut(&player) else {
                 continue;
-            }
+            };
             member.waiting.push_back((number, from, payload.to_vec()));
             member.waiting_bytes += cost;
             if member.waiting_bytes > WAITING_BYTES_MOST {
@@ -352,16 +466,35 @@ impl SharedMod {
         behind
     }
 
-    /// The games a message sent once goes to: every other game in the mod, or `to`'s.
-    pub fn cast_to(&self, from: PlayerId, to: Option<PlayerId>) -> Vec<PlayerId> {
-        if !self.members.contains_key(&from) {
-            return Vec::new();
-        }
+    /// The games a message from `from`'s goes to: every other game in the mod, or `to`'s.
+    fn receivers(&self, from: PlayerId, to: Option<PlayerId>) -> Vec<PlayerId> {
         self.members
             .keys()
             .copied()
             .filter(|&player| player != from && to.is_none_or(|to| to == player))
             .collect()
+    }
+
+    /// The games a message of `size` bytes sent once by `from`'s game goes to; none if it is
+    /// not in the mod, or the message is past its allowance, which it is charged as a reliable
+    /// message is.
+    pub fn cast_to(
+        &mut self,
+        from: PlayerId,
+        to: Option<PlayerId>,
+        size: usize,
+        now: Instant,
+    ) -> Vec<PlayerId> {
+        let receivers = self.receivers(from, to);
+        let cost = (size + ENTRY_OVERHEAD).saturating_mul(receivers.len());
+        let Some(member) = self.members.get_mut(&from) else {
+            return Vec::new();
+        };
+        if member.spend(cost, now) {
+            receivers
+        } else {
+            Vec::new()
+        }
     }
 
     /// `player`'s game in `round` has applied the mod as far as `applied`.
@@ -377,6 +510,7 @@ impl SharedMod {
         member.sent = member.sent.max(applied);
         member.in_flight.retain(|&to| to > applied);
         member.waiting_since = now;
+        member.progressed = now;
         while member
             .waiting
             .front()
@@ -390,10 +524,16 @@ impl SharedMod {
         }
     }
 
-    /// What `player`'s game is sent now: what changed past where it was sent, in as many
-    /// messages as fit and its window allows, or from where it applied to if what was sent
-    /// seems lost.
-    pub fn sends_for(&mut self, player: PlayerId, number: u8, now: Instant) -> Vec<ModMessage> {
+    /// What `player`'s game is sent now, at most `most` messages: what changed past where it
+    /// was sent, as many as fit and its window allows, or from where it applied to if what was
+    /// sent seems lost.
+    pub fn sends_for(
+        &mut self,
+        player: PlayerId,
+        number: u8,
+        most: usize,
+        now: Instant,
+    ) -> Vec<ModMessage> {
         let counter = self.counter;
         let Some(member) = self.members.get_mut(&player) else {
             return Vec::new();
@@ -405,14 +545,14 @@ impl SharedMod {
             member.in_flight.clear();
             member.waiting_since = now;
         }
-        if member.sent >= counter || member.in_flight.len() >= IN_FLIGHT_MOST {
+        if most == 0 || member.sent >= counter || member.in_flight.len() >= IN_FLIGHT_MOST {
             return Vec::new();
         }
         let (round, from) = (member.round, member.sent);
         let mut items = self.items_after(player, from);
         let mut sends = Vec::new();
         let mut start = from;
-        while sends.len() < SENT_PER_TICK && start < counter {
+        while sends.len() < SENT_PER_TICK.min(most) && start < counter {
             let fitting = ins_that_fit(&items);
             let rest = items.split_off(fitting);
             let to = if rest.is_empty() {
@@ -434,6 +574,7 @@ impl SharedMod {
             if member.in_flight.is_empty() {
                 member.waiting_since = now;
             }
+            member.told_any |= !sends.is_empty();
             member.sent = start;
             member
                 .in_flight
@@ -495,14 +636,34 @@ impl SharedMod {
         items
     }
 
-    /// Forgets the nils and departures every game has applied past.
+    /// Forgets the nils and departures no game needs: those numbered before where a game has
+    /// applied to. A game starts each round empty, and is only ever told the newest of each
+    /// field, so it needs none numbered before its round began, and none at all before it was
+    /// told anything.
     pub fn prune(&mut self) {
-        let Some(least) = self.members.values().map(|member| member.applied).min() else {
-            return;
-        };
+        let least = self
+            .members
+            .values()
+            .filter(|member| member.told_any)
+            .map(|member| member.applied.max(member.joined))
+            .min()
+            .unwrap_or(self.counter);
         self.fields
             .retain(|_, entry| entry.value != Value::Nil || entry.number > least);
         self.departed.retain(|&(left, _)| left > least);
+    }
+
+    /// The games that had news of the mod waiting and applied none of it for `STUCK_AFTER`,
+    /// as one that never says where it is: each is to join anew, so that it holds up nothing.
+    pub fn stuck(&self, now: Instant) -> Vec<PlayerId> {
+        self.members
+            .iter()
+            .filter(|(_, member)| {
+                member.applied < self.counter
+                    && now.saturating_duration_since(member.progressed) >= STUCK_AFTER
+            })
+            .map(|(&player, _)| player)
+            .collect()
     }
 }
 

@@ -196,7 +196,10 @@ pub enum ModMessage {
         to: u32,
         items: Vec<(u32, In)>,
     },
-    /// The game in the round has applied the mod as far as number `applied`.
+    /// The game in the round has applied the mod as far as number `applied`. Said after every
+    /// `ModIn` of its round, one passed over too: the server sends again from what it was last
+    /// told until told more, and a game that answered only what it applied would never be
+    /// heard again once its answer to the last change was lost.
     ModApplied { number: u8, round: u8, applied: u32 },
     /// A message sent once, which may be lost: to the server, `peer` is whom it is for (none
     /// for every other game running the mod); from it, whose game sent it.
@@ -226,6 +229,34 @@ const LARGEST_MESSAGE: usize = 12 + larger(LARGEST_ITEM, ITEMS_BYTES_MOST);
 const _: () = assert!(4 + MODS_PER_MESSAGE * (2 + MOD_NAME_MOST + 32) <= LARGEST_MESSAGE);
 
 impl ModMessage {
+    /// The message as a link between a bridge and its game carries it: its kind and fields, as
+    /// a bundle does.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.encode(&mut out);
+        out
+    }
+
+    /// Reads a message as `to_bytes` wrote it, accepting it only if every byte is accounted
+    /// for.
+    ///
+    /// # Errors
+    /// Fails for anything else, a message of another kind than the mods' among it.
+    pub fn from_bytes(data: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader(data);
+        let kind = reader.byte()?;
+        if !KINDS.contains(&kind) {
+            return Err(DecodeError::Malformed);
+        }
+        let message = Self::decode(kind, &mut reader)?;
+        if reader.rest().is_empty() {
+            Ok(message)
+        } else {
+            Err(DecodeError::Malformed)
+        }
+    }
+
     /// Writes the message, its kind first. Of a list of items, those past `ITEMS_BYTES_MOST`
     /// are left out: a sender sends only what `items_that_fit` says fits.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
@@ -909,8 +940,19 @@ pub(crate) mod tests {
         let messages = every_mod_message();
         assert_eq!(messages.len(), 9);
         for message in messages {
-            assert_eq!(round_trip(message.clone()), Ok(message));
+            assert_eq!(round_trip(message.clone()), Ok(message.clone()));
+            // As a link to a game carries it, whole and nothing more.
+            let bytes = message.to_bytes();
+            assert_eq!(ModMessage::from_bytes(&bytes), Ok(message));
+            let mut longer = bytes.clone();
+            longer.push(0);
+            assert_eq!(ModMessage::from_bytes(&longer), Err(DecodeError::Malformed));
+            let mut shorter = bytes;
+            shorter.pop();
+            assert!(ModMessage::from_bytes(&shorter).is_err());
         }
+        // A message of another kind than the mods' is none of theirs.
+        assert_eq!(ModMessage::from_bytes(&[1, 0]), Err(DecodeError::Malformed));
     }
 
     #[test]

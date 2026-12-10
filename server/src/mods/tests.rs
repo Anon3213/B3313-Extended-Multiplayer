@@ -2,8 +2,8 @@
 //! tables, applied from what it is sent by the protocol's rules: every copy must end as the
 //! server's, whatever was lost on the way.
 
-use super::shared::SharedMod;
-use super::{Mods, SHARED_MOST};
+use super::shared::{SEED_WITHIN, STUCK_AFTER, SharedMod};
+use super::{ALONE_MOST, Mods, PLAYER_SENT_PER_TICK, SHARED_MOST};
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, In, Key, ModId, ModMessage, Out, Share, Table, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +48,8 @@ struct Game {
     /// The lane: the items not yet taken, and the next number.
     lane: Vec<(u32, Out)>,
     next_out: u32,
+    /// What it seeds its own table with, as each round begins.
+    seed: Vec<Field>,
 }
 
 impl Game {
@@ -64,12 +66,13 @@ impl Game {
             me: self.me,
             round,
             next_out: 1,
+            seed: std::mem::take(&mut self.seed),
             ..Self::default()
         };
         if let (Some(_), Some(me)) = (round, self.me) {
             self.send(Out::Seed {
                 table: Table::Player(me),
-                fields: Vec::new(),
+                fields: self.seed.clone(),
             });
         }
     }
@@ -95,8 +98,13 @@ impl Game {
                 if newer && from == 0 {
                     self.start(Some(round));
                 }
-                if Some(round) != self.round || from > self.applied || self.applied >= to {
+                if Some(round) != self.round {
                     return None;
+                }
+                // One it passes over is answered all the same, as the answer that would have
+                // stopped it coming may have been lost.
+                if from > self.applied || self.applied >= to {
+                    return Some(self.applied);
                 }
                 for (number, item) in items {
                     if number > self.applied {
@@ -153,6 +161,8 @@ struct World {
     now: Instant,
     strict: bool,
     lists: u16,
+    /// Games whose answers of how far they applied are lost, and only those.
+    answers_lost: BTreeSet<PlayerId>,
 }
 
 impl World {
@@ -163,6 +173,7 @@ impl World {
             now: Instant::now(),
             strict: false,
             lists: 0,
+            answers_lost: BTreeSet::new(),
         }
     }
 
@@ -207,7 +218,7 @@ impl World {
             }
         }
         for (who, applied) in answers {
-            if lose(who) {
+            if lose(who) || self.answers_lost.contains(&who) {
                 continue;
             }
             if let Some(round) = self.games.get(&who).and_then(|game| game.round) {
@@ -425,8 +436,8 @@ fn a_field_needs_a_table_to_lie_in_and_the_tables_room() {
     world.settle();
     assert_eq!(
         world.server_view().len(),
-        3,
-        "two tables emptied, and one field"
+        2,
+        "the global table emptied, and one field"
     );
     let big = Value::Text(vec![b'a'; 200]);
     let fields: Vec<Field> = (0..1000)
@@ -495,8 +506,8 @@ fn a_message_sent_once_goes_to_the_games_in_the_mod_alone() {
     world.run(two, &["tag"]);
     world.run(three, &["other"]);
     world.settle();
-    world.mods.cast(one, 0, None, b"boo");
-    world.mods.cast(three, 0, None, b"not in it");
+    world.mods.cast(one, 0, None, b"boo", world.now);
+    world.mods.cast(three, 0, None, b"not in it", world.now);
     world.settle();
     assert_eq!(world.game(two).cast, [(one, b"boo".to_vec())]);
     assert_eq!(world.game(three).cast, []);
@@ -549,8 +560,9 @@ fn forbidden_no_mod_is_shared_and_allowed_again_each_is() {
 fn a_session_shares_so_many_mods_and_no_more() {
     let mut mods = Mods::default();
     let now = Instant::now();
-    // Three games, each running 32 mods of its own: more than a session shares.
-    for game in 1..=3_u8 {
+    // Five games, each running 32 mods of its own: each is alone in as many as it may be,
+    // and the last finds every number taken.
+    for game in 1..=5_u8 {
         let names: Vec<String> = (0..32).map(|n| format!("mod {game}.{n}")).collect();
         for (part, chunk) in names.chunks(8).enumerate() {
             let first = u8::try_from(part * 8).unwrap_or(0);
@@ -559,6 +571,20 @@ fn a_session_shares_so_many_mods_and_no_more() {
         }
     }
     assert_eq!(mods.shared.iter().flatten().count(), SHARED_MOST);
+    for game in 1..=5_u8 {
+        let alone_in = mods
+            .shared
+            .iter()
+            .flatten()
+            .filter(|shared| shared.players() == [player(game)])
+            .count();
+        assert_eq!(alone_in, if game < 5 { ALONE_MOST } else { 0 });
+    }
+    // A game alone in all it may be still joins a mod another runs.
+    mods.run(player(6), 1, (0, 1), vec![named("mod 1.0")], now);
+    assert_eq!(mods.number_of(&named("mod 1.0")), Some(0));
+    let in_it = mods.shared_mod(0).map(SharedMod::players);
+    assert_eq!(in_it, Some(vec![player(1), player(6)]));
     let unshared: usize = mods
         .tick(now)
         .iter()
@@ -569,7 +595,7 @@ fn a_session_shares_so_many_mods_and_no_more() {
             _ => None,
         })
         .sum();
-    assert_eq!(unshared, 3 * 32 - SHARED_MOST);
+    assert_eq!(unshared, 5 * 32 - SHARED_MOST);
 }
 
 #[test]
@@ -582,7 +608,211 @@ fn nils_are_forgotten_once_every_game_applied_past_them() {
     world.settle();
     world.write(one, vec![field(Table::Global, &["x"], Value::Nil)]);
     world.settle();
-    let kept = world.mods.shared_mod(0).map_or(0, SharedMod::kept);
-    assert_eq!(kept, 2, "the two tables emptied, and no nil");
+    assert_eq!(kept(&world), 1, "the global table emptied, and no nil");
     assert!(world.agrees());
+}
+
+fn kept(world: &World) -> usize {
+    world.mods.shared_mod(0).map_or(0, SharedMod::kept)
+}
+
+fn ticks_in(time: Duration) -> u128 {
+    time.as_millis() / 33 + 2
+}
+
+/// A nil where nothing is changes nothing and is not kept. A game that never says how far it
+/// applied joins the mod anew after `STUCK_AFTER`, so the nils it holds up are forgotten.
+#[test]
+fn a_nil_of_nothing_is_not_kept_and_a_game_that_never_answers_holds_up_none() {
+    let (one, two) = (player(1), player(2));
+    let mut world = World::new();
+    world.run(one, &["tag"]);
+    world.settle();
+    world.seed_global(one, Vec::new());
+    world.run(two, &["tag"]);
+    world.settle();
+    let before = kept(&world);
+    let nils = (0..200)
+        .map(|n| field(Table::Global, &[&format!("never {n}")], Value::Nil))
+        .collect();
+    world.write(one, nils);
+    world.settle();
+    assert_eq!(kept(&world), before);
+    // Two hears nothing and says nothing while one sets fields and clears them.
+    let first_round = world.mods.shared_mod(0).and_then(|m| m.round_of(two));
+    let mut deaf = |who: PlayerId| who == two;
+    for n in 0..20 {
+        let key = format!("brief {n}");
+        world.write(one, vec![field(Table::Global, &[&key], Value::Integer(1))]);
+        world.tick(&mut deaf);
+        world.write(one, vec![field(Table::Global, &[&key], Value::Nil)]);
+        world.tick(&mut deaf);
+    }
+    assert!(kept(&world) > before, "the nils are kept for two");
+    for _ in 0..ticks_in(STUCK_AFTER) {
+        world.tick(&mut deaf);
+    }
+    let round = world.mods.shared_mod(0).and_then(|m| m.round_of(two));
+    assert_ne!(round, first_round, "two joined anew");
+    assert_eq!(kept(&world), before, "and holds up no nil");
+    world.settle();
+    assert!(world.agrees());
+}
+
+/// The answer to the last change is lost, and nothing changes after it: the game answers the
+/// news sent again, which it has, and the nil is forgotten.
+#[test]
+fn an_answer_lost_after_the_last_change_is_given_again() {
+    let (one, two) = (player(1), player(2));
+    let mut world = World::new();
+    world.run(one, &["tag"]);
+    world.settle();
+    world.seed_global(one, vec![field(Table::Global, &["x"], Value::Integer(1))]);
+    world.run(two, &["tag"]);
+    world.settle();
+    world.write(one, vec![field(Table::Global, &["x"], Value::Nil)]);
+    world.answers_lost.insert(two);
+    for _ in 0..3 {
+        world.tick(&mut |_| false);
+    }
+    assert!(world.agrees(), "two has the nil");
+    assert_eq!(kept(&world), 2, "kept until two says so");
+    world.answers_lost.clear();
+    world.settle();
+    assert_eq!(kept(&world), 1, "the global table emptied, and no nil");
+}
+
+/// An authority that never gives the global table it was asked for has the authority taken
+/// from it, and its seed is refused after.
+#[test]
+fn an_authority_that_gives_no_seed_passes_the_authority_on() {
+    let (one, two) = (player(1), player(2));
+    let mut world = World::new();
+    world.run(one, &["tag"]);
+    world.run(two, &["tag"]);
+    world.settle();
+    assert_eq!(world.game(two).authority, Some(one));
+    for _ in 0..ticks_in(SEED_WITHIN) {
+        world.tick(&mut |_| false);
+    }
+    assert_eq!(world.game(one).authority, Some(two));
+    assert!(world.game(two).asked_for_seed);
+    world.seed_global(
+        two,
+        vec![field(Table::Global, &["from"], Value::Integer(2))],
+    );
+    world.seed_global(
+        one,
+        vec![field(Table::Global, &["from"], Value::Integer(1))],
+    );
+    world.settle();
+    let from = (Table::Global, vec![Key::Text(b"from".to_vec())]);
+    assert_eq!(world.server_view().get(&from), Some(&Value::Integer(2)));
+    assert!(world.agrees());
+}
+
+/// A mod sets a newcomer's fields as it connects, before the newcomer's seed is taken: what
+/// the others wrote stands, and the seed fills in the rest.
+#[test]
+fn others_writes_into_a_newcomers_table_stand_over_its_seed() {
+    let (one, two) = (player(1), player(2));
+    let mut world = World::new();
+    world.run(one, &["tag"]);
+    world.settle();
+    world.run(two, &["tag"]);
+    world.game_mut(two).seed = vec![
+        field(Table::Player(two), &["seeking"], Value::Boolean(false)),
+        field(Table::Player(two), &["score"], Value::Integer(0)),
+    ];
+    world.write(
+        one,
+        vec![field(
+            Table::Player(two),
+            &["seeking"],
+            Value::Boolean(true),
+        )],
+    );
+    world.settle();
+    let view = world.server_view();
+    let key = |name: &str| {
+        (
+            Table::Player(two),
+            vec![Key::Text(name.as_bytes().to_vec())],
+        )
+    };
+    assert_eq!(view.get(&key("seeking")), Some(&Value::Boolean(true)));
+    assert_eq!(view.get(&key("score")), Some(&Value::Integer(0)));
+    assert!(world.agrees());
+}
+
+/// A game sending messages past its allowance has them wait in its lane, and every one comes,
+/// in its order.
+#[test]
+fn messages_past_the_allowance_wait_and_none_is_lost() {
+    let (one, two, three) = (player(1), player(2), player(3));
+    let mut world = World::new();
+    for who in [one, two, three] {
+        world.run(who, &["tag"]);
+    }
+    world.settle();
+    let sent: Vec<Vec<u8>> = (0..100_u8).map(|n| vec![n; 1000]).collect();
+    for payload in &sent {
+        world.game_mut(one).send(Out::Message {
+            to: None,
+            payload: payload.clone(),
+        });
+    }
+    world.tick(&mut |_| false);
+    world.tick(&mut |_| false);
+    assert!(world.game(two).heard.len() < 40, "held back");
+    for _ in 0..8 {
+        world.settle();
+    }
+    let heard: Vec<Vec<u8>> = world
+        .game(two)
+        .heard
+        .iter()
+        .map(|(_, payload)| payload.clone())
+        .collect();
+    assert_eq!(heard, sent);
+    assert_eq!(world.game(one).lane, []);
+}
+
+/// A game in many mods is sent so many messages a tick of them all, each mod first in turn.
+/// The first game is alone in as many as it may be, and joins the rest once the second game
+/// opened them.
+#[test]
+fn a_game_is_sent_so_many_mod_messages_a_tick_and_every_mod_its_turn() {
+    let mut mods = Mods::default();
+    let mut now = Instant::now();
+    let names: Vec<String> = (0..20).map(|n| format!("mod {n}")).collect();
+    for game in [1, 2] {
+        for (part, chunk) in names.chunks(8).enumerate() {
+            let first = u8::try_from(part * 8).unwrap_or(0);
+            let ids = chunk.iter().map(|name| named(name)).collect();
+            mods.run(player(game), 1, (first, 20), ids, now);
+        }
+    }
+    let mut told = BTreeSet::new();
+    for _ in 0..40 {
+        now += Duration::from_millis(33);
+        let news: Vec<u8> = mods
+            .tick(now)
+            .into_iter()
+            .filter_map(|(to, message)| match message {
+                ModMessage::ModIn { number, .. } if to == player(1) => Some(number),
+                _ => None,
+            })
+            .collect();
+        assert!(news.len() <= PLAYER_SENT_PER_TICK, "{news:?}");
+        told.extend(news);
+    }
+    assert_eq!(told.len(), 20, "every mod's news went");
+    let first_in: Vec<_> = mods
+        .shared
+        .iter()
+        .flatten()
+        .filter(|shared| shared.players().contains(&player(1)))
+        .collect();
+    assert_eq!(first_in.len(), 20);
 }
