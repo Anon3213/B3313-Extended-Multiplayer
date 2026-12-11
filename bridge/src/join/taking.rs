@@ -102,6 +102,7 @@ impl Request {
                 kept.push(listing.clone());
                 continue;
             }
+            let done_before = done;
             loop {
                 let mut progress = |bytes: usize| {
                     done += bytes;
@@ -116,6 +117,8 @@ impl Request {
                     // player chooses: it is asked anew, once.
                     Err(error) if error.kind() == io::ErrorKind::TimedOut && !asked_again => {
                         asked_again = true;
+                        // Fetched again from its start, as a new asking holds nothing of it.
+                        done = done_before;
                         match self.ask(asked.0, asked.1, stop) {
                             Ok((_, Some(again))) => {
                                 link = again;

@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The cache of mods taken, in the panel's folder.
@@ -121,16 +122,19 @@ pub fn decide(offered: Vec<OfferedMod>, taking: Taking, choices: &Choices) -> De
 
 /// The mods the server offers, `count` of them as its terms said, asked for over `link`.
 ///
+/// Those listed when the server goes quiet before listing them all are all there are: it may
+/// have stopped offering one since its terms were told.
+///
 /// # Errors
 /// Fails if the socket does, as `Interrupted` if `go_on` says to stop, or as `TimedOut` if
-/// the server does not list them all.
+/// the server lists none.
 pub fn list(
     link: &mut OfferLink,
     count: u8,
     go_on: &mut dyn FnMut() -> bool,
 ) -> io::Result<Vec<Listing>> {
     let count = usize::from(count).min(OFFERS_MOST);
-    let started = Instant::now();
+    let mut heard = Instant::now();
     let mut asked: Option<Instant> = None;
     let mut listings: Vec<Listing> = Vec::new();
     while listings.len() < count {
@@ -138,7 +142,10 @@ pub fn list(
             return Err(io::ErrorKind::Interrupted.into());
         }
         let now = Instant::now();
-        if now.saturating_duration_since(started) > UNANSWERED {
+        if now.saturating_duration_since(heard) > UNANSWERED {
+            if !listings.is_empty() {
+                break;
+            }
             let said = "the server did not list the mods it offers";
             return Err(io::Error::new(io::ErrorKind::TimedOut, said));
         }
@@ -153,6 +160,7 @@ pub fn list(
                     .any(|known| known.hash == listing.hash || known.id == listing.id)
             {
                 listings.push(listing);
+                heard = Instant::now();
             }
         }
     }
@@ -244,10 +252,19 @@ pub fn fetch(
     }
     fs::create_dir_all(cache)?;
     let place = cached_at(cache, &listing.hash);
-    let part = place.with_extension("part");
-    fs::write(&part, &bytes)?;
-    fs::rename(&part, &place)
+    // A part file of this fetch's own, as another program, or another thread, may be fetching
+    // the same mod into the same cache.
+    let fetch = FETCHES.fetch_add(1, Ordering::Relaxed);
+    let part = place.with_extension(format!("{}-{fetch}.part", std::process::id()));
+    let written = fs::write(&part, &bytes).and_then(|()| fs::rename(&part, &place));
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    written
 }
+
+/// The fetches this program began, which name each its own part file.
+static FETCHES: AtomicU64 = AtomicU64::new(0);
 
 /// A mod being fetched: what has arrived of it, and when each run of pieces was asked for.
 struct Download {
