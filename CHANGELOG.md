@@ -30,7 +30,9 @@ It does not play with the versions before it: its servers and players' programs 
   to what is sent and still play with this one.
 - **The server shares the recompiled game's mods.** Servers now keep and pass on what each
   sm64coopdx mod shares (its sync tables, and the messages it sends) between the games that run
-  the same mod, in one order for everyone, so no game sees a state the others never saw. Two
+  the same mod, in one order for everyone, so no game sees a state the others never saw, and
+  what mods read of the other players' Mario (his action and speed) to the games that see him.
+  A mod's tables hold 128 KB on the server. Two
   rules decide it: `allow_mods` turns the sharing off, and `allow_modwrites = no` lets a game
   write only its own player's part of a mod's tables, and the mod's global table only from the
   game longest in it. The host changes them with `/forbid mods`, `/forbid modwrites` and
