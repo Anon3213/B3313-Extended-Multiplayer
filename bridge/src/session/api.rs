@@ -116,7 +116,10 @@ impl Options {
     pub(super) const fn playing(&self, game: u8) -> Playing {
         Playing {
             game,
-            claim: Claim::of(Terms { save: self.save }),
+            claim: Claim::of(Terms {
+                save: self.save,
+                mods: 0,
+            }),
         }
     }
 }

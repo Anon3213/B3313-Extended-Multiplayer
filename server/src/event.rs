@@ -4,6 +4,7 @@
 use crate::health::{self, Health};
 use crate::limits::holder_of;
 use crate::movement::{MovementReport, Verdict};
+use crate::offered::OfferNews;
 use b3313_protocol::metrics::{LinkReport, Timings};
 use b3313_protocol::{HitKind, Message, Name, PlayerId, Role, Rule, Rules, game};
 use std::fmt;
@@ -175,6 +176,9 @@ pub enum Event {
     /// Of one game's session, its players were told and it begins afresh with whoever joins
     /// next; of the whole server's, the server stops after this.
     Ended,
+    /// The server starts with these mods to offer to players who lack them, read from its
+    /// `mods_folder`. Boxed: it is far larger than the others.
+    ModsOffered(Box<OfferNews>),
     /// A game's session begins with this much progress, kept from before in its save.
     ProgressKept(u32),
     /// A game's save, though it was to be kept, could not be: or, once more, it could.
@@ -351,6 +355,7 @@ impl fmt::Display for Event {
             Self::Game(line) => write!(f, "Game: {line}"),
             Self::Timer(line) => write!(f, "Timer: {line}"),
             Self::Ended => write!(f, "The session was ended"),
+            Self::ModsOffered(news) => write!(f, "{news}"),
             Self::ProgressKept(_)
             | Self::ProgressNotKept(_)
             | Self::ProgressReset

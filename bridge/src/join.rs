@@ -916,7 +916,10 @@ mod tests {
     #[test]
     fn a_servers_save_is_played_only_by_a_game_started_for_it() {
         let own = Terms::default();
-        let servers = Terms { save: Some(7) };
+        let servers = Terms {
+            save: Some(7),
+            mods: 0,
+        };
         // Where players play their own, a game is joined with as it is, running or not.
         assert_eq!(plays_servers_save(own, None), Ok(false));
         assert_eq!(plays_servers_save(own, Some(41)), Ok(false));

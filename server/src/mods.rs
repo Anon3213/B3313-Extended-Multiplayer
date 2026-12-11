@@ -7,6 +7,7 @@
 //! a round, another each time it joins, and what it sent or was sent in an earlier round is never
 //! taken in this one.
 
+pub mod offered;
 mod shared;
 
 use b3313_protocol::PlayerId;

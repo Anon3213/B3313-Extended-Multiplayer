@@ -336,6 +336,7 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::Status(_)
         | Event::Bans(_)
         | Event::CommandFailed(_)
+        | Event::ModsOffered(_)
         // A game's lines, and the timer's, name players by name, as the chat does.
         | Event::Game(_)
         | Event::Timer(_)
@@ -469,6 +470,7 @@ impl Dashboard {
             | Event::StarsNotKept(_)
             | Event::ProgressReset
             | Event::RulesChanged { .. }
+            | Event::ModsOffered(_)
             | Event::Game(_)
             | Event::Timer(_) => {}
         }

@@ -4,6 +4,7 @@
 
 use crate::gate::Gate;
 use crate::limits::holder_of;
+use crate::offered;
 use crate::sessions::Sessions;
 use crate::{Command, Config, Event, Order, Report, TICK_INTERVAL};
 use b3313_protocol::{MAX_DATAGRAM_SIZE, Packet, PlayerId, RemoveReason, is_oversized_datagram};
@@ -420,7 +421,19 @@ pub fn serve_with_console(
     mut log: impl FnMut(Report),
 ) -> io::Result<Stopped> {
     let started = Instant::now();
-    let gate = Gate::new(&config, started).map_err(io::Error::other)?;
+    let mut gate = Gate::new(&config, started).map_err(io::Error::other)?;
+    if let Some(folder) = &config.mods_folder {
+        match offered::read(folder) {
+            Ok(offered) => {
+                let news = Box::new(offered.news());
+                log(Report::of_server(Event::ModsOffered(news)));
+                gate.offer(offered);
+            }
+            Err(error) => log(Report::of_server(Event::CommandFailed(format!(
+                "No mod is offered to players: the mods folder cannot be read ({error})"
+            )))),
+        }
+    }
     let mut server = Server {
         socket,
         sessions: Sessions::new(config),

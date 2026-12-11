@@ -333,6 +333,7 @@ impl Sessions {
         // the server's owner has been told.
         Terms {
             save: kept.map(|kept| kept.number),
+            ..Terms::default()
         }
     }
 

@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 b3313-protocol = { path = "../protocol", version = "0.1.0" }
+# The hash a mod it offers is known by, as the game hashes it.
+sha2 = "0.11"
 
 # Only the program uses these: to end a session in order when the server is stopped from
 # outside (Ctrl+C in its console on Windows, a signal elsewhere), and for the local time its log

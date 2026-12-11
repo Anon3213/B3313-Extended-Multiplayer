@@ -534,6 +534,7 @@ version = "0.1.0"
 dependencies = [
  "b3313-protocol",
  "libc",
+ "sha2 0.11.3",
  "windows-sys 0.61.2",
 ]
 

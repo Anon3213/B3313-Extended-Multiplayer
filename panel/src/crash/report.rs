@@ -470,6 +470,10 @@ impl Noted {
                 "The session's status was given: {} of {} players",
                 status.players, status.max_players
             ),
+            // The ids are the server owner's own folder's.
+            Event::ModsOffered(news) => {
+                format!("Mods were offered to players: {}", news.offered.len())
+            }
             Event::ProgressNotKept(trouble) => not_kept("The session's progress", trouble),
             Event::StarsNotKept(trouble) => not_kept("The stars found", trouble),
             Event::Joined(..)

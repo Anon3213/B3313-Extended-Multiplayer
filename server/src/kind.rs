@@ -140,6 +140,7 @@ impl Kind {
             // Nothing is wrong but the version of the game they chose.
             | Event::WrongGame { .. }
             | Event::Ended
+            | Event::ModsOffered(_)
             | Event::ProgressKept(_)
             | Event::SaveNotPlayed { .. } => Self::Session,
             Event::ProgressNotKept(trouble) | Event::StarsNotKept(trouble)

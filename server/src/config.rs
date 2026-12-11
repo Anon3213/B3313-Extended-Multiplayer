@@ -21,7 +21,7 @@ pub struct Setting {
 
 /// Every setting, in the order `Config::format` writes them. A rule of `b3313_protocol::Rule`
 /// is set by `allow_` and its word.
-pub const SETTINGS: [Setting; 19] = [
+pub const SETTINGS: [Setting; 20] = [
     Setting {
         key: "max_players",
         help: "Players admitted at once (1-16).",
@@ -147,6 +147,15 @@ pub const SETTINGS: [Setting; 19] = [
                global table only from the game that\nis the mod's authority, the one longest \
                in it: no game can then change another's state. The host\nchanges it for a \
                session with /allow modwrites and /forbid modwrites.",
+    },
+    Setting {
+        key: "mods_folder",
+        help: "A folder of the recompiled game's Lua mods to offer to players who lack them, \
+               read as the server\nstarts and restarts: each mod there as the game finds \
+               them, less those its disabled.txt names,\nso naming your game's own lua-mods \
+               offers the mods switched on in it. Lua mods alone are offered,\nat most 1 MB \
+               each and 4 MB in all. Each player chooses which to take, for the games they \
+               start\nto play here; their own mods are never changed. Empty offers none.",
     },
 ];
 
@@ -328,6 +337,9 @@ pub struct Config {
     pub progress_folder: Option<PathBuf>,
     /// What each session allows at first, until its host or the server's owner changes it.
     pub rules: Rules,
+    /// The folder of mods offered to players who lack them, read as the server starts
+    /// (`offered::read`). None offers none.
+    pub mods_folder: Option<PathBuf>,
     /// What only `b3313-server` reads.
     pub standalone: Standalone,
 }
@@ -362,6 +374,7 @@ impl Default for Config {
             progress: Keeping::Forget,
             progress_folder: None,
             rules: Rules::ALLOWED,
+            mods_folder: None,
             standalone: Standalone::default(),
         }
     }
@@ -487,6 +500,10 @@ impl Config {
                 .as_ref()
                 .map_or_default(|path| path.display().to_string()),
             "progress" => self.progress.word().to_owned(),
+            "mods_folder" => self
+                .mods_folder
+                .as_ref()
+                .map_or_default(|path| path.display().to_string()),
             "listen" => self.standalone.listen.to_string(),
             "invite_address" => self.standalone.invite_address.clone(),
             "open_port" => yes_no(self.standalone.open_port).to_owned(),
@@ -548,6 +565,8 @@ impl Config {
             "key_file" if !value.is_empty() => self.key_file = Some(PathBuf::from(value)),
             "key_file" => self.key_file = None,
             "progress" => self.progress = Keeping::parse(value)?,
+            "mods_folder" if !value.is_empty() => self.mods_folder = Some(PathBuf::from(value)),
+            "mods_folder" => self.mods_folder = None,
             "listen" => {
                 self.standalone.listen = value.parse().map_err(|_| {
                     format!("listen is an address and port, such as 0.0.0.0:41313, not {value}")
@@ -646,6 +665,7 @@ mod tests {
                 .with(Rule::Warps, false)
                 .with(Rule::Bots, false)
                 .with(Rule::Hits, false),
+            mods_folder: Some("my mods".into()),
             standalone: Standalone {
                 listen: "[::]:5000".parse().unwrap_or(super::DEFAULT_LISTEN),
                 invite_address: "home.example:6000".to_owned(),

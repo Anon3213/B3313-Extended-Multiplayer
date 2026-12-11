@@ -49,24 +49,32 @@ pub struct Terms {
     /// number, which is another once the server's owner has emptied the save. None where
     /// players play their own saves. Never 0, which on the wire is none.
     pub save: Option<u64>,
+    /// How many mods the server offers to players who lack them (`offers`). With any, the
+    /// server keeps the channel of this asking, to ask it for them over.
+    pub mods: u8,
 }
 
 impl Terms {
-    /// The terms as a packet of kind `kind` carries them, after its header: the kind, and
-    /// the save's number, or 0, which is no save's, where none is the server's.
-    pub(crate) fn encode(self, kind: u8) -> [u8; 9] {
-        let mut bytes = [kind; 9];
-        if let Some((_, number)) = bytes.split_first_mut() {
+    /// The terms as a packet of kind `kind` carries them, after its header: the kind, the
+    /// save's number, or 0, which is no save's, where none is the server's, and the mods
+    /// offered.
+    pub(crate) fn encode(self, kind: u8) -> [u8; 10] {
+        let mut bytes = [kind; 10];
+        if let Some(number) = bytes.get_mut(1..9) {
             number.copy_from_slice(&self.save.unwrap_or(0).to_be_bytes());
+        }
+        if let Some(mods) = bytes.last_mut() {
+            *mods = self.mods;
         }
         bytes
     }
 
-    /// Reads the save's number as `encode` wrote it.
-    pub(crate) const fn decode(number: [u8; 8]) -> Self {
+    /// Reads the save's number and the mods offered as `encode` wrote them.
+    pub(crate) const fn decode(number: [u8; 8], mods: u8) -> Self {
         let save = u64::from_be_bytes(number);
         Self {
             save: if save == 0 { None } else { Some(save) },
+            mods,
         }
     }
 }
@@ -151,8 +159,14 @@ impl Claim {
 mod tests {
     use super::{Claim, Standing, Terms};
 
-    const OWN: Terms = Terms { save: None };
-    const SERVERS: Terms = Terms { save: Some(7) };
+    const OWN: Terms = Terms {
+        save: None,
+        mods: 0,
+    };
+    const SERVERS: Terms = Terms {
+        save: Some(7),
+        mods: 3,
+    };
 
     #[test]
     fn a_claim_reads_back() {

@@ -7,7 +7,8 @@
 
 use crate::Session;
 use crate::config::Config;
-use crate::limits::{Limits, holder_of};
+use crate::limits::{Bucket, Limits, holder_of};
+use crate::offered::Offered;
 use b3313_protocol::secure::{
     Binding, Channel, Key, MacKey, Responder, Salt, SecureError, ServerKey, derive_key,
     random_bytes,
@@ -85,6 +86,24 @@ struct Peer {
     accept: Vec<u8>,
 }
 
+/// A player's program that asked the terms while mods are offered: the channel of that asking,
+/// kept for it to ask for them over (`offers`), and when it was last heard.
+#[derive(Debug)]
+struct Fetcher {
+    channel: Channel,
+    accept: Vec<u8>,
+    last_heard: Instant,
+}
+
+/// The most programs kept fetching mods at once; one more lets go of the one heard longest ago.
+const FETCHERS_MOST: usize = 8;
+/// A fetcher unheard this long is let go: its program asks again if it wants more.
+const FETCHER_IDLE: Duration = Duration::from_secs(60);
+/// The bytes of mods sent a second to every fetcher together, and at once: a joiner's download
+/// never crowds out the players' states.
+const OFFER_BYTES_PER_SECOND: f64 = 2_097_152.0;
+const OFFER_BYTES_BURST: f64 = 262_144.0;
+
 #[derive(Clone, Copy, Debug)]
 struct Failures {
     count: u32,
@@ -108,6 +127,10 @@ pub struct Gate {
     /// Banned IP addresses, as they were banned, which get no answer at all; an IPv6 one with
     /// its network (`is_banned`).
     bans: HashSet<IpAddr>,
+    /// The mods offered to players who lack them, and the programs fetching them.
+    offered: Offered,
+    fetchers: HashMap<SocketAddr, Fetcher>,
+    offer_bytes: Bucket,
 }
 
 impl Gate {
@@ -135,7 +158,15 @@ impl Gate {
             failures: HashMap::new(),
             rate_limited: 0,
             bans: config.bans.iter().map(IpAddr::to_canonical).collect(),
+            offered: Offered::default(),
+            fetchers: HashMap::new(),
+            offer_bytes: Bucket::full(OFFER_BYTES_BURST, now),
         })
+    }
+
+    /// Offers `offered` to players who lack them, from now on.
+    pub fn offer(&mut self, offered: Offered) {
+        self.offered = offered;
     }
 
     /// Handles one datagram from `from`, and returns the datagrams to send back, if any.
@@ -178,6 +209,9 @@ impl Gate {
         size: usize,
         now: Instant,
     ) -> Vec<Vec<u8>> {
+        if self.fetchers.contains_key(&from) {
+            return self.receive_fetching(from, (nonce, sealed), now);
+        }
         // A datagram sealed under a player's channel proves it is theirs, and spends their
         // allowance, a packet's worth for each message it holds, as each was a datagram of its
         // own before bundles. Nothing else does, even one that claims a player's address: a
@@ -203,6 +237,74 @@ impl Gate {
             .filter_map(|message| session.receive(from, message, now))
             .collect();
         self.seal_all(from, &replies)
+    }
+
+    /// Handles a sealed datagram from a program fetching mods: what it asks of them is answered
+    /// here, and never reaches a session, which it is not in.
+    fn receive_fetching(
+        &mut self,
+        from: SocketAddr,
+        (nonce, sealed): (u64, &[u8]),
+        now: Instant,
+    ) -> Vec<Vec<u8>> {
+        let Self {
+            fetchers,
+            offered,
+            offer_bytes,
+            limits,
+            rate_limited,
+            ..
+        } = self;
+        let Some(fetcher) = fetchers.get_mut(&from) else {
+            return Vec::new();
+        };
+        let Some(opened) = fetcher.channel.open(nonce, sealed) else {
+            return Vec::new();
+        };
+        fetcher.last_heard = now;
+        let messages = unbundle(&opened).unwrap_or_default();
+        let count = u32::try_from(messages.len()).unwrap_or(u32::MAX).max(1);
+        if !limits.allow_packets(from, count, now) {
+            *rate_limited += 1;
+            return Vec::new();
+        }
+        let mut allow = |bytes: usize| {
+            let cost = f64::from(u32::try_from(bytes).unwrap_or(u32::MAX));
+            offer_bytes.take(cost, OFFER_BYTES_PER_SECOND, OFFER_BYTES_BURST, now)
+        };
+        let replies: Vec<Packet> = messages
+            .iter()
+            .filter_map(|message| match message {
+                Packet::Offers(asked) => Some(offered.answer(asked, &mut allow)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        seal_all(&mut fetcher.channel, &replies).unwrap_or_default()
+    }
+
+    /// Keeps the channel of a program that asked the terms while mods are offered, to fetch
+    /// them over: letting go of those unheard too long, and of the one heard longest ago if
+    /// there are still too many.
+    fn keep_fetcher(&mut self, from: SocketAddr, channel: Channel, accept: Vec<u8>, now: Instant) {
+        self.fetchers
+            .retain(|_, fetcher| now.saturating_duration_since(fetcher.last_heard) < FETCHER_IDLE);
+        if self.fetchers.len() >= FETCHERS_MOST {
+            let oldest = self
+                .fetchers
+                .iter()
+                .min_by_key(|(_, fetcher)| fetcher.last_heard)
+                .map(|(address, _)| *address);
+            if let Some(oldest) = oldest {
+                self.fetchers.remove(&oldest);
+            }
+        }
+        let fetcher = Fetcher {
+            channel,
+            accept,
+            last_heard: now,
+        };
+        self.fetchers.insert(from, fetcher);
     }
 
     /// Tells a sender of another protocol version so, within what strangers may send, and only
@@ -250,8 +352,10 @@ impl Gate {
         }
         // A repeat means the reply was lost. Only to a Hello with its cookie: the reply is
         // larger than a Hello, which may have been forged under the player's address.
-        if let Some(peer) = self.peers.get(&from) {
-            let handshake = peer.accept.clone();
+        let kept = self.peers.get(&from).map(|peer| &peer.accept);
+        let kept = kept.or_else(|| self.fetchers.get(&from).map(|fetcher| &fetcher.accept));
+        if let Some(accept) = kept {
+            let handshake = accept.clone();
             return Some(Packet::Accept { handshake }.encode());
         }
         // By who holds the address, which for IPv6 is a network: a guesser with one would
@@ -281,7 +385,10 @@ impl Gate {
         // What the session of their game asks of the save a game plays, and how they stand
         // with it by what they say of theirs.
         let Opening { features, claim } = Opening::decode(&said);
-        let terms = session.terms(game);
+        let terms = Terms {
+            mods: u8::try_from(self.offered.mods.len()).unwrap_or(u8::MAX),
+            ..session.terms(game)
+        };
         let admission = match claim.standing(terms) {
             // Not joining yet: told the terms, to start their game by them, and not let in.
             _ if claim == Claim::Ask => Packet::Terms(terms),
@@ -309,6 +416,8 @@ impl Gate {
                 accept: accept.clone(),
             };
             self.peers.insert(from, peer);
+        } else if matches!(admission, Packet::Terms(told) if told.mods > 0) {
+            self.keep_fetcher(from, channel, accept.clone(), now);
         }
         Some(Packet::Accept { handshake: accept }.encode())
     }
@@ -353,6 +462,8 @@ impl Gate {
         let holder = holder_of(ip);
         self.peers
             .retain(|address, _| holder_of(address.ip()) != holder);
+        self.fetchers
+            .retain(|address, _| holder_of(address.ip()) != holder);
     }
 
     /// Lets `ip` join again, returning whether it was banned: any address of a banned IPv6
@@ -374,6 +485,8 @@ impl Gate {
     /// Drops the channels of players the session no longer has, and anything else gone stale.
     pub fn forget_departed(&mut self, session: &impl Door, now: Instant) {
         self.peers.retain(|address, _| session.is_player(*address));
+        self.fetchers
+            .retain(|_, fetcher| now.saturating_duration_since(fetcher.last_heard) < FETCHER_IDLE);
         self.limits.forget_idle(now);
         self.failures
             .retain(|_, failures| now.saturating_duration_since(failures.last) < LOCKOUT);
@@ -455,11 +568,13 @@ mod tests {
     use super::{COOKIE_PERIOD, Door, Gate, LOCKOUT, MAX_FAILURES};
     use crate::config::Keeping;
     use crate::limits::STRANGERS_PER_SECOND;
+    use crate::offered::{Offer, Offered};
     use crate::sessions::Sessions;
     use crate::{Config, Event, Session};
     use b3313_protocol::secure::{Binding, Channel, Initiator, PublicKey, ServerKey, derive_key};
     use b3313_protocol::{
-        Claim, Features, Opening, PLAYER_STATE_SIZE, Packet, PlayerId, RejectReason, Terms,
+        Claim, Features, OfferMessage, Opening, PLAYER_STATE_SIZE, Packet, PlayerId, RejectReason,
+        Terms,
     };
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
@@ -650,6 +765,80 @@ mod tests {
         let told = join_saying(&mut gate, &mut session, client(4), asking, now);
         assert!(matches!(told, Ok((Packet::Terms(none), ..)) if none == Terms::default()));
         assert!(!session.is_player(client(4)));
+        Ok(())
+    }
+
+    /// What the gate's sealed replies to `channel` hold, in order.
+    fn opened(channel: &mut Channel, replies: Vec<Vec<u8>>) -> Result<Vec<Packet>, String> {
+        let mut told = Vec::new();
+        for reply in replies {
+            let Ok(Packet::Sealed { nonce, sealed }) = Packet::decode(&reply) else {
+                return Err(format!("not sealed: {reply:?}"));
+            };
+            let opened = channel.open(nonce, &sealed).ok_or("not sealed for us")?;
+            told.extend(b3313_protocol::unbundle(&opened).map_err(|error| format!("{error:?}"))?);
+        }
+        Ok(told)
+    }
+
+    #[test]
+    fn one_who_asks_while_mods_are_offered_may_fetch_them_until_unheard_too_long() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let bundle: Vec<u8> = (0..2500_u32)
+            .map(|index| u8::try_from(index % 251).unwrap_or(0))
+            .collect();
+        let offer = Offer {
+            id: "tag".to_owned(),
+            hash: [5; 32],
+            name: "Tag".to_owned(),
+            description: "Catch them.".to_owned(),
+            bundle: bundle.clone(),
+        };
+        let listing = offer.listing();
+        gate.offer(Offered {
+            mods: vec![offer],
+            passed_over: Vec::new(),
+        });
+        let mut session = Session::new();
+        let asking = ("", (2, Claim::Ask));
+        let told = join_saying(&mut gate, &mut session, client(1), asking, now);
+        let Ok((Packet::Terms(terms), mut channel, _)) = told else {
+            return Err(format!("not told the terms: {told:?}").into());
+        };
+        assert_eq!(terms.mods, 1);
+
+        let wanted = Packet::Offers(OfferMessage::OffersWanted);
+        let asked = sealed(&mut channel, &wanted)?;
+        let replies = gate.receive(&mut session, client(1), &asked, now);
+        let list = opened(&mut channel, replies)?;
+        assert_eq!(list, [Packet::Offers(OfferMessage::Offer(listing))]);
+
+        // Sixteen asked for, and the three there are come: 1,024, 1,024 and 452 bytes.
+        let pieces = Packet::Offers(OfferMessage::PieceWanted {
+            hash: [5; 32],
+            offset: 0,
+            count: 16,
+        });
+        let asked = sealed(&mut channel, &pieces)?;
+        let replies = gate.receive(&mut session, client(1), &asked, now);
+        let mut fetched = Vec::new();
+        for told in opened(&mut channel, replies)? {
+            let Packet::Offers(OfferMessage::Piece { offset, bytes, .. }) = told else {
+                return Err(format!("not a piece: {told:?}").into());
+            };
+            assert_eq!(usize::try_from(offset)?, fetched.len());
+            fetched.extend(bytes);
+        }
+        assert_eq!(fetched, bundle);
+        assert!(!session.is_player(client(1)), "fetching joins nothing");
+
+        // Unheard for a minute, it is let go, and what it asks then goes unanswered.
+        gate.forget_departed(&session, now + super::FETCHER_IDLE);
+        let later = now + super::FETCHER_IDLE;
+        let asked = sealed(&mut channel, &wanted)?;
+        let replies = gate.receive(&mut session, client(1), &asked, later);
+        assert_eq!(replies, Vec::<Vec<u8>>::new());
         Ok(())
     }
 

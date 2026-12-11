@@ -17,6 +17,7 @@ pub mod metrics;
 pub mod mode;
 pub mod mods;
 pub mod objects;
+pub mod offers;
 pub mod ping;
 pub mod progress;
 pub mod reliable;
@@ -36,6 +37,7 @@ pub use mode::{
     TagPhase, WhereAmI,
 };
 pub use mods::ModMessage;
+pub use offers::OfferMessage;
 pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
 pub use rules::{Rule, Rules};
@@ -129,7 +131,7 @@ pub fn is_oversized_datagram(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(MESSAGE_TOO_LONG)
 }
 
-// Each kind of packet's byte. A new message takes an unused number (39 and on, or 21), a
+// Each kind of packet's byte. A new message takes an unused number (52 and on, or 21), a
 // `Packet` variant, an arm in `encode` (or the group it
 // belongs to), in `decode` and in `feature`, and a place in the tests' `every_packet`; a message a
 // player's bridge sends travels sealed, so `is_unsealed_kind` stays as it is. A message of a
@@ -773,6 +775,9 @@ pub enum Packet {
     /// What the recompiled game's mods share, between a player's program and the server only if
     /// both listed `Feature::Mods` (`mods`).
     Mods(ModMessage),
+    /// Of the mods a server offers, only between it and a player's program that asked its
+    /// terms, over the channel of that asking (`offers`).
+    Offers(OfferMessage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -900,6 +905,7 @@ impl Packet {
                 timer::encode(out, timer);
             }
             Self::Mods(message) => message.encode(out),
+            Self::Offers(message) => message.encode(out),
         }
     }
 
@@ -944,7 +950,8 @@ impl Packet {
             | Self::Mode(_)
             | Self::Stars(_)
             | Self::Reached { .. }
-            | Self::Timer(_) => None,
+            | Self::Timer(_)
+            | Self::Offers(_) => None,
             Self::Mods(_) => Some(Feature::Mods),
         }
     }
@@ -1090,7 +1097,7 @@ impl Packet {
                 features: Features::from_bytes(reader.array()?),
             },
             KIND_REJECTED => Self::Rejected(reader.reject_reason()?),
-            KIND_TERMS => Self::Terms(Terms::decode(reader.array()?)),
+            KIND_TERMS => Self::Terms(Terms::decode(reader.array()?, reader.byte()?)),
             KIND_STATE => Self::State {
                 sequence: u32::from_be_bytes(reader.array()?),
                 state: reader.array()?,
@@ -1159,6 +1166,9 @@ impl Packet {
             KIND_TIMER => Self::Timer(reader.timer()?),
             kind if mods::KINDS.contains(&kind) => {
                 Self::Mods(ModMessage::decode(kind, &mut reader)?)
+            }
+            kind if offers::KINDS.contains(&kind) => {
+                Self::Offers(OfferMessage::decode(kind, &mut reader)?)
             }
             _ => return Err(DecodeError::Malformed),
         };
@@ -2123,6 +2133,8 @@ mod tests {
         packets.extend(mode_packets());
         let mods = crate::mods::tests::every_mod_message();
         packets.extend(mods.into_iter().map(Packet::Mods));
+        let offers = crate::offers::tests::every_offer_message();
+        packets.extend(offers.into_iter().map(Packet::Offers));
         packets
     }
 
@@ -2776,11 +2788,17 @@ mod tests {
     #[test]
     fn a_servers_terms_read_back_with_a_save_of_its_own_or_none() {
         for save in [None, Some(1), Some(0x0102_0304_0506_0708), Some(u64::MAX)] {
-            let terms = Packet::Terms(Terms { save });
-            assert_eq!(Packet::decode(&terms.encode()), Ok(terms));
+            for mods in [0, 1, u8::MAX] {
+                let terms = Packet::Terms(Terms { save, mods });
+                assert_eq!(Packet::decode(&terms.encode()), Ok(terms));
+            }
         }
         // Cut short, they are no packet.
-        let whole = Packet::Terms(Terms { save: Some(7) }).encode();
+        let whole = Packet::Terms(Terms {
+            save: Some(7),
+            mods: 2,
+        })
+        .encode();
         let short = whole.get(..whole.len() - 1).unwrap_or_default();
         assert_eq!(Packet::decode(short), Err(DecodeError::Malformed));
     }
