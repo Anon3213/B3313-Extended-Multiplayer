@@ -46,6 +46,7 @@ pub mod recomp;
 #[cfg(windows)]
 pub mod recomp_download;
 #[cfg(any(windows, target_os = "linux"))]
+pub mod server_mods;
 pub mod session;
 pub mod shown;
 #[cfg(any(windows, target_os = "linux"))]

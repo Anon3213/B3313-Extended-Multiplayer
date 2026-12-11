@@ -3,6 +3,7 @@
 //! panel would. The panel writes the file (`panel/src/preferences.rs`), and a test of the
 //! panel's checks that this reads what it writes.
 
+use crate::server_mods::{Choices, Taking, from_hex};
 use crate::text::ChatSize;
 use crate::typing::{
     DEFAULT_CHAT_KEY, DEFAULT_CHAT_LINES, DEFAULT_CHAT_SECONDS, DEFAULT_MAP_KEY, chat_key,
@@ -61,6 +62,10 @@ pub struct PlayerSettings {
     pub health: bool,
     pub timer: bool,
     pub bot_port: Option<u16>,
+    /// What they do with the Lua mods a server offers, and what they chose of those offered
+    /// before: `server_mods`, and a `mod_taken` or `mod_refused` line for each mod's hash.
+    pub server_mods: Taking,
+    pub mod_choices: Choices,
     pub last_server: Option<LastServer>,
 }
 
@@ -82,6 +87,8 @@ impl Default for PlayerSettings {
             health: true,
             timer: true,
             bot_port: None,
+            server_mods: Taking::default(),
+            mod_choices: Choices::new(),
             last_server: None,
         }
     }
@@ -125,6 +132,14 @@ impl PlayerSettings {
                 "health" => settings.health = flag(value, settings.health),
                 "timer" => settings.timer = flag(value, settings.timer),
                 "bot_port" => settings.bot_port = value.parse().ok().filter(|&port| port != 0),
+                "server_mods" => {
+                    settings.server_mods = Taking::from_word(value).unwrap_or_default();
+                }
+                "mod_taken" | "mod_refused" => {
+                    if let Some(hash) = from_hex(value) {
+                        settings.mod_choices.insert(hash, key == "mod_taken");
+                    }
+                }
                 // The first is the last joined; the passwords are of the server before them.
                 "server" if !value.is_empty() && settings.last_server.is_none() => {
                     settings.last_server = Some(LastServer {
@@ -163,6 +178,7 @@ impl PlayerSettings {
 #[cfg(test)]
 mod tests {
     use super::{LastServer, PlayerSettings};
+    use crate::server_mods::{Choices, Taking};
     use b3313_protocol::secure::ServerKey;
 
     #[test]
@@ -210,5 +226,20 @@ mod tests {
         assert_eq!(settings.chat_key, None);
         assert_eq!(settings.bot_port, None);
         assert_eq!(settings.sources, None, "a patch is needed too");
+    }
+
+    #[test]
+    fn the_mods_offered_are_taken_as_the_player_chose_each_last() {
+        let taken = "ab".repeat(32);
+        let refused = "cd".repeat(32);
+        let settings = PlayerSettings::parse(&format!(
+            "server_mods = take\nmod_taken = {taken}\nmod_refused = {refused}\n\
+             mod_taken = not a hash\nmod_refused = {taken}\n"
+        ));
+        assert_eq!(settings.server_mods, Taking::Take);
+        let chosen = Choices::from([([0xAB; 32], false), ([0xCD; 32], false)]);
+        assert_eq!(settings.mod_choices, chosen);
+        let unknown = PlayerSettings::parse("server_mods = always\n");
+        assert_eq!(unknown.server_mods, Taking::Ask);
     }
 }

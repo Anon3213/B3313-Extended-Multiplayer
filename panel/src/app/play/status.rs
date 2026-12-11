@@ -27,6 +27,7 @@ impl Panel {
             .p_5()
             .gap_4()
             .child(self.play_state(theme, cx))
+            .children(self.render_mods_offer(theme, cx))
             .children(self.render_link(theme))
             .children(self.render_play_events(theme))
             .child(

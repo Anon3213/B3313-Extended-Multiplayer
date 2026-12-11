@@ -35,6 +35,8 @@ Options for play and host, each also an environment variable, and else the panel
   --rom <file>            the multiplayer game (B3313_ROM); else the panel's, or the one built
   --pid <number>          the emulator running it; else the only RetroArch running, or a new one
   --recomp <program>      start the recompiled game, not RetroArch, unless --pid (B3313_RECOMP)
+  --server-mods <take|ask|never>  the Lua mods a server offers, for the recompiled game
+                          (B3313_SERVER_MODS); ask takes those chosen in the panel before
   --invite <file>         an invite's text, with the server's address and password
   --name <name>           the name others see (B3313_NAME)
   --color <colors>        your outfit, as /color lists them (B3313_COLOR)
@@ -93,6 +95,7 @@ pub struct Flags {
     pub rom: Option<PathBuf>,
     pub pid: Option<u32>,
     pub recomp: Option<PathBuf>,
+    pub server_mods: Option<String>,
     pub invite: Option<PathBuf>,
     pub name: Option<String>,
     pub color: Option<String>,
@@ -165,6 +168,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Flags), 
                 flags.pid = Some(pid);
             }
             "invite" => flags.invite = Some(path()?.into()),
+            "server-mods" => flags.server_mods = Some(text(path()?)?),
             "name" => flags.name = Some(text(path()?)?),
             "color" => flags.color = Some(text(path()?)?),
             "chat-key" => flags.chat_key = Some(text(path()?)?),
@@ -193,6 +197,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Flags), 
             other => return Err(format!("--{other} is no option; --help lists them")),
         }
     }
+    Ok((mode_of(&words)?, flags))
+}
+
+/// What the words of the command line, those that are no options, ask for.
+fn mode_of(words: &[OsString]) -> Result<Mode, String> {
     // Matched as text, the paths taken from `words` as they were given.
     let shown: Vec<String> = words
         .iter()
@@ -229,7 +238,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(Mode, Flags), 
         },
         _ => return Err(format!("b3313-bridge cannot read that.\n\n{USAGE}")),
     };
-    Ok((mode, flags))
+    Ok(mode)
 }
 
 #[cfg(test)]

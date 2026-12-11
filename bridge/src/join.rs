@@ -3,15 +3,19 @@
 //!
 //! The caller reads back what the session reports; neither side waits on the other.
 
+mod taking;
+
 use crate::client::{
-    Connection, JOIN_TIMEOUT, WrongServer, is_wrong_password, resolve, wrong_server,
+    Connection, JOIN_TIMEOUT, OfferLink, WrongServer, is_wrong_password, resolve, wrong_server,
 };
 use crate::emulator::Install;
 use crate::game_setup::{self, Built, Game};
 use crate::mod_link::ModListener;
 use crate::recomp::Recomp;
+use crate::server_mods::{Choices, OfferedMod, Taking};
 use crate::session::{self, Event, Input, Options};
 use crate::text::ChatSize;
+use b3313_protocol::offers::Listing;
 use b3313_protocol::secure::{PublicKey, split_join_code};
 use b3313_protocol::{Outfit, Terms};
 use std::io;
@@ -39,6 +43,19 @@ pub enum Notice {
     /// The server keeps the save its players play: the game is started with that save, the
     /// player's own is not opened, and the game is closed when the session is over.
     ServerSave,
+    /// The server offers mods the player has not chosen to take or not: the game waits on
+    /// `Bridge::choose_mods`.
+    ModsOffered(Vec<OfferedMod>),
+    /// Of the bytes of the mods taken that were not had, so many have arrived.
+    ModsFetching {
+        done: usize,
+        of: usize,
+    },
+    /// The game runs these mods of the server's, taken now or before.
+    ModsTaken(Vec<Listing>),
+    /// The server's mods, or some of them, were not taken, for this reason: the session goes
+    /// on without them.
+    ModsNotTaken(String),
     /// The session ended, saying what happened in a few words for the sidebar and why in a
     /// sentence for the player, with what the system said of it when there is more to know.
     Ended {
@@ -125,6 +142,8 @@ pub struct Bridge {
     notices: Receiver<Notice>,
     /// What the player types for the chat, a line at a time, and the outfits they choose.
     input: Sender<Input>,
+    /// The hashes of the mods offered that the player chose to take, once asked.
+    chosen: Sender<Vec<[u8; 32]>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -139,12 +158,18 @@ impl Bridge {
         let stop = Arc::new(AtomicBool::new(false));
         let (notify, notices) = mpsc::channel();
         let (input, typed) = mpsc::channel();
+        let (chosen, choices) = mpsc::channel();
         let preparing = Arc::new(AtomicBool::new(true));
         let thread = {
             let (stop, preparing) = (Arc::clone(&stop), Arc::clone(&preparing));
+            let heard = Heard {
+                typed,
+                choices,
+                notify,
+            };
             thread::Builder::new()
                 .name("b3313-bridge".to_owned())
-                .spawn(move || play(request, (&stop, &preparing), &typed, &notify))
+                .spawn(move || play(request, (&stop, &preparing), &heard))
                 .map_err(|error| format!("cannot start the bridge: {error}"))?
         };
         Ok(Self {
@@ -152,8 +177,15 @@ impl Bridge {
             preparing,
             notices,
             input,
+            chosen,
             thread: Some(thread),
         })
+    }
+
+    /// Takes the mods of these hashes of those `Notice::ModsOffered` told of, and none other.
+    pub fn choose_mods(&self, taken: Vec<[u8; 32]>) {
+        // Fails only once the session has ended, which `drain` reports.
+        let _ = self.chosen.send(taken);
     }
 
     /// Sends a line the player typed to the chat; the server sends it back when it has it.
@@ -190,11 +222,13 @@ impl Bridge {
         let stop = Arc::new(AtomicBool::new(false));
         let (_, notices) = mpsc::channel();
         let (input, _) = mpsc::channel();
+        let (chosen, _) = mpsc::channel();
         let bridge = Self {
             stop: Arc::clone(&stop),
             preparing: Arc::new(AtomicBool::new(false)),
             notices,
             input,
+            chosen,
             thread: None,
         };
         (bridge, stop)
@@ -222,6 +256,13 @@ impl Drop for Bridge {
     }
 }
 
+/// What the session's thread hears from the panel, and tells it.
+struct Heard {
+    typed: Receiver<Input>,
+    choices: Receiver<Vec<[u8; 32]>>,
+    notify: Sender<Notice>,
+}
+
 /// Says the session ended if its thread panics, which nothing else would: the Play page
 /// would show it joined for good.
 struct EndedOnPanic<'a>(&'a Sender<Notice>);
@@ -242,21 +283,17 @@ impl Drop for EndedOnPanic<'_> {
 
 /// The session's thread. `preparing` is cleared once it has what it joins with, and from
 /// then on is waited for when it is to stop: it has a game to take the session out of.
-fn play(
-    request: Request,
-    (stop, preparing): (&AtomicBool, &AtomicBool),
-    typed: &Receiver<Input>,
-    notify: &Sender<Notice>,
-) {
+fn play(request: Request, (stop, preparing): (&AtomicBool, &AtomicBool), heard: &Heard) {
+    let notify = &heard.notify;
     let _ended = EndedOnPanic(notify);
     let report = |event| {
         let _ = notify.send(Notice::Event(event));
     };
-    let ready = request.ready(stop, notify);
+    let ready = request.ready(stop, heard);
     preparing.store(false, Ordering::Relaxed);
     let (headline, reason, detail) = match ready {
         Ok(Ready { options, close }) => {
-            let ended = match session::run(&options, stop, typed, report) {
+            let ended = match session::run(&options, stop, &heard.typed, report) {
                 Ok(end) => (end.headline(), end.describe(), end.detail()),
                 Err(error) => not_joined(&error),
             };
@@ -307,6 +344,10 @@ pub struct Request {
     /// The recompiled game the player chose to play in place of Parallel Launcher's
     /// emulator, if they did: started when no game is running.
     pub recomp: Option<PathBuf>,
+    /// What the player does with the Lua mods a server offers, for a recompiled game started
+    /// now, and what they chose of mods offered before (`server_mods::decide`).
+    pub server_mods: Taking,
+    pub mod_choices: Choices,
     /// As typed or pasted: a name or an address, with its port, and after a `#` the server's
     /// key if it came from an invite. With a key, only that server is joined.
     pub server: String,
@@ -529,7 +570,11 @@ impl Request {
     /// was started now, and the link its mods share their tables through, for a recompiled
     /// game started now. `server_save` says the game is to be started with a save of the
     /// server's, in place of the player's own.
-    fn emulator(&self, server_save: bool) -> Result<(u32, bool, Option<ModListener>), String> {
+    fn emulator(
+        &self,
+        server_save: bool,
+        session_mods: &[(&'static str, String)],
+    ) -> Result<(u32, bool, Option<ModListener>), String> {
         if let Some(pid) = self.pid {
             return Ok((pid, false, None));
         }
@@ -539,7 +584,9 @@ impl Request {
                 .join("recomp.log");
             let started = || {
                 let link = ModListener::open()?;
-                let pid = recomp.start(&self.rom, &log, &link.environment()?)?;
+                let mut environment = link.environment()?.to_vec();
+                environment.extend_from_slice(session_mods);
+                let pid = recomp.start(&self.rom, &log, &environment)?;
                 Ok::<_, io::Error>((pid, true, Some(link)))
             };
             return started()
@@ -595,7 +642,7 @@ impl Request {
         server: (SocketAddr, Option<PublicKey>),
         game: u8,
         stop: &AtomicBool,
-    ) -> Result<Terms, Failure> {
+    ) -> Result<(Terms, Option<OfferLink>), Failure> {
         let mut go_on = || !stop.load(Ordering::Relaxed);
         let asked = Connection::ask(server, &self.password, game, JOIN_TIMEOUT, &mut go_on);
         asked.map_err(|error| {
@@ -609,7 +656,8 @@ impl Request {
 
     /// What the session needs, read and looked up, with the game ready for it; or why that
     /// failed.
-    fn ready(mut self, stop: &AtomicBool, notify: &Sender<Notice>) -> Result<Ready, Failure> {
+    fn ready(mut self, stop: &AtomicBool, heard: &Heard) -> Result<Ready, Failure> {
+        let notify = &heard.notify;
         let failed = |headline: &'static str| move |reason: String| (headline, reason, None);
         // Before the emulator is started, which a mistyped name or key should not do.
         let (name, key) = read_server(&self.server).map_err(failed(headline::NOT_A_KEY))?;
@@ -647,7 +695,7 @@ impl Request {
         // Refused as the session would refuse it, before the server is asked or a game started.
         let host_password = host_password_for(own, std::mem::take(&mut self.host_password));
         session::check_host_password(&host_password).map_err(|error| not_joined(&error))?;
-        let terms = self.ask((server, server_key), game, stop)?;
+        let (terms, offers) = self.ask((server, server_key), game, stop)?;
         let server_save = plays_servers_save(terms, self.pid)?;
         if server_save && self.chosen_recomp().is_some() {
             let reason = NOT_WITH_THE_RECOMP.to_owned();
@@ -664,6 +712,8 @@ impl Request {
                 let _ = notify.send(Notice::SaveNotCopied);
             }
         }
+        let asked = ((server, server_key), game);
+        let session_mods = self.take_mods(offers, (asked, terms.mods), stop, heard)?;
         // Asking the server and copying the save take a moment too.
         if stop.load(Ordering::SeqCst) {
             return Err(left());
@@ -673,7 +723,9 @@ impl Request {
         } else {
             headline::EMULATOR_NOT_STARTED
         };
-        let (pid, started, mod_link) = self.emulator(server_save).map_err(failed(not_started))?;
+        let (pid, started, mod_link) = self
+            .emulator(server_save, &session_mods)
+            .map_err(failed(not_started))?;
         // Closed when the session is over, if it holds a server's save.
         let close = (started && server_save).then_some(pid);
         if started {
@@ -1014,6 +1066,8 @@ mod tests {
             sources: None,
             pid: None,
             recomp: None,
+            server_mods: super::Taking::Ask,
+            mod_choices: super::Choices::new(),
             server: silent.local_addr()?.to_string(),
             password: String::new(),
             host_password: "é".to_owned(),
@@ -1033,8 +1087,13 @@ mod tests {
             bot_of: None,
         };
         let (notify, notices) = std::sync::mpsc::channel();
+        let heard = super::Heard {
+            typed: std::sync::mpsc::channel().1,
+            choices: std::sync::mpsc::channel().1,
+            notify,
+        };
         let started = std::time::Instant::now();
-        let ready = request.ready(&std::sync::atomic::AtomicBool::new(false), &notify);
+        let ready = request.ready(&std::sync::atomic::AtomicBool::new(false), &heard);
         let _ = std::fs::remove_dir_all(&folder);
 
         let Err((_, reason, _)) = ready else {

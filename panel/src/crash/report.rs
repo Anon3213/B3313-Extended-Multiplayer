@@ -1006,6 +1006,8 @@ mod tests {
             compact: usual.compact,
             start_page: usual.start_page,
             player_outfit: usual.player_outfit,
+            server_mods: usual.server_mods,
+            mod_choices: usual.mod_choices,
             chat_key: usual.chat_key,
             chat_seconds: usual.chat_seconds,
             chat_lines: usual.chat_lines,

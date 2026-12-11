@@ -11,6 +11,7 @@ use crate::sort::{Sort, SortOrder};
 use crate::system;
 use crate::theme::{Mode, ThemeName};
 use crate::zoom::Zoom;
+use b3313_bridge::server_mods::{self, Choices, Taking};
 use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{
     DEFAULT_CHAT_KEY, DEFAULT_CHAT_LINES, DEFAULT_CHAT_SECONDS, DEFAULT_MAP_KEY, chat_key,
@@ -201,6 +202,10 @@ pub struct Preferences {
     /// The port a bot on this PC may play the player's game through, while they are in a
     /// session; none for no bot.
     pub bot_port: Option<u16>,
+    /// What the player does with the Lua mods a server offers to the recompiled game, and what
+    /// they chose of those offered before, by each mod's hash.
+    pub server_mods: Taking,
+    pub mod_choices: Choices,
     /// Servers joined, most recent first.
     pub servers: Vec<SavedServer>,
     /// Open the most recent settings file when the panel opens without one named.
@@ -274,6 +279,8 @@ impl Default for Preferences {
             health: true,
             timer: true,
             bot_port: None,
+            server_mods: Taking::default(),
+            mod_choices: Choices::new(),
             servers: Vec::new(),
             reopen_settings: true,
             start_server: false,
@@ -560,6 +567,12 @@ impl Preferences {
             "timer" => set_flag(&mut self.timer, value),
             // A port; anything else, as the "off" this writes, is none.
             "bot_port" => self.bot_port = value.parse().ok().filter(|&port| port != 0),
+            "server_mods" => self.server_mods = Taking::from_word(value).unwrap_or_default(),
+            "mod_taken" | "mod_refused" => {
+                if let Some(hash) = server_mods::from_hex(value) {
+                    self.mod_choices.insert(hash, key == "mod_taken");
+                }
+            }
             _ => return self.read_remembered(key, value),
         }
         true
@@ -718,6 +731,11 @@ impl Preferences {
             .bot_port
             .map_or("off".to_owned(), |port| port.to_string());
         let _ = writeln!(text, "bot_port = {bot_port}");
+        let _ = writeln!(text, "server_mods = {}", self.server_mods.word());
+        for (hash, &taken) in &self.mod_choices {
+            let key = if taken { "mod_taken" } else { "mod_refused" };
+            let _ = writeln!(text, "{key} = {}", server_mods::hex(hash));
+        }
         let _ = writeln!(text, "alert_sound = {}", self.alert_sound);
         self.format_servers(&mut text);
         text
@@ -952,6 +970,7 @@ mod tests {
     use crate::page_layout::{ArrangedPage, PageLayouts};
     use crate::sort::{Sort, SortOrder};
     use b3313_bridge::player::{LastServer, PlayerSettings};
+    use b3313_bridge::server_mods::{Choices, Taking};
 
     #[test]
     fn the_command_line_bridge_reads_the_player_settings_written_here() {
@@ -978,6 +997,8 @@ mod tests {
             health: false,
             timer: false,
             bot_port: Some(33200),
+            server_mods: Taking::Never,
+            mod_choices: Choices::from([([1; 32], true), ([2; 32], false)]),
             servers: vec![saved("here:1", "in"), saved("there:2", "other")],
             ..Preferences::default()
         };
@@ -998,6 +1019,8 @@ mod tests {
             health: false,
             timer: false,
             bot_port: Some(33200),
+            server_mods: Taking::Never,
+            mod_choices: Choices::from([([1; 32], true), ([2; 32], false)]),
             last_server: Some(LastServer {
                 address: "here:1".to_owned(),
                 password: Some("in".to_owned()),

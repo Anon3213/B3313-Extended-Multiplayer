@@ -2,6 +2,9 @@
 //! `handshake`. How a snapshot reaches the game is in `shown`.
 
 mod handshake;
+mod offer_link;
+
+pub use offer_link::OfferLink;
 
 use crate::mailbox::{ObjectsOut, RemoteSlot, RingCoin, RingInteraction};
 use crate::objects::ObjectNews;
@@ -513,21 +516,30 @@ impl Connection {
     ///
     /// # Errors
     /// As `join_unless`: what would keep the player from joining keeps them from asking.
+    ///
+    /// Where the terms say the server offers mods, the asking's channel comes too: the server
+    /// keeps it a while for the mods to be fetched over.
     pub fn ask(
         (server, key): (SocketAddr, Option<PublicKey>),
         password: &str,
         game: u8,
         limit: Duration,
         go_on: &mut dyn FnMut() -> bool,
-    ) -> io::Result<Terms> {
+    ) -> io::Result<(Terms, Option<OfferLink>)> {
         let asking = Playing {
             game,
             claim: Claim::Ask,
         };
         let shaken = Self::shake_hands(server, password, asking, limit, go_on)?;
         let met = shaken.met;
+        let mut link = None;
         let terms = match Packet::decode(&shaken.payload) {
-            Ok(Packet::Terms(terms)) => terms,
+            Ok(Packet::Terms(terms)) => {
+                if terms.mods > 0 {
+                    link = Some(OfferLink::new(shaken.socket, shaken.channel)?);
+                }
+                terms
+            }
             Ok(Packet::Welcome {
                 player,
                 token,
@@ -545,7 +557,7 @@ impl Connection {
                 let wrong = WrongServer { expected, met };
                 Err(io::Error::new(io::ErrorKind::InvalidData, wrong))
             }
-            _ => Ok(terms),
+            _ => Ok((terms, link)),
         }
     }
 

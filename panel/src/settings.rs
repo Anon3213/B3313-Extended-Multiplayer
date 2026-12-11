@@ -275,6 +275,11 @@ pub const GROUPS: [Group; 7] = [
                 label: "Key file",
                 kind: FieldKind::Path,
             },
+            Field {
+                key: "mods_folder",
+                label: "Mods offered",
+                kind: FieldKind::Path,
+            },
         ],
     },
 ];

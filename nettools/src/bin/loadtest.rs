@@ -120,7 +120,8 @@ fn simulate_client(
     let (server, password) = ((target.server, None), target.password.as_str());
     // Nothing gives a simulated client up but the server's silence.
     let mut go_on = || true;
-    let terms = Connection::ask(server, password, target.game, JOIN_TIMEOUT, &mut go_on)?;
+    // A simulated client takes none of the mods a server may offer.
+    let (terms, _) = Connection::ask(server, password, target.game, JOIN_TIMEOUT, &mut go_on)?;
     let playing = Playing {
         game: target.game,
         claim: Claim::of(terms),

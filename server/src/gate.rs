@@ -880,7 +880,10 @@ mod tests {
         assert!(matches!(told, Ok((Packet::Terms(_), ..))), "{told:?}");
         let joining = ("", (2, Claim::of(Terms::default())));
         let joined = join_saying(&mut gate, &mut session, client(1), joining, now);
-        assert!(matches!(joined, Ok((Packet::Welcome { .. }, ..))), "{joined:?}");
+        assert!(
+            matches!(joined, Ok((Packet::Welcome { .. }, ..))),
+            "{joined:?}"
+        );
         assert!(session.is_player(client(1)));
         Ok(())
     }

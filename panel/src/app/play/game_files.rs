@@ -645,6 +645,12 @@ impl Panel {
             .child(card_header(theme, "Game", Some(GAME_MEANING)))
             .child(self.you_fields(theme, cx))
             .child(self.game_fields(theme, cx))
+            .children(
+                self.preferences
+                    .recomp
+                    .is_some()
+                    .then(|| self.render_server_mods_choice(theme, cx)),
+            )
             .into_any_element()
     }
 

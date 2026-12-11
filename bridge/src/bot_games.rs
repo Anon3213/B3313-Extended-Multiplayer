@@ -8,6 +8,7 @@ use crate::assist::BotNotice;
 use crate::bots;
 use crate::emulator;
 use crate::join::{Bridge, Hosting, Notice, Request};
+use crate::server_mods::{Choices, Taking};
 use crate::session::Event;
 use crate::text::ChatSize;
 use crate::typing::{DEFAULT_CHAT_LINES, DEFAULT_CHAT_SECONDS};
@@ -147,7 +148,14 @@ impl BotGame {
                 self.status = Status::Ended(reason);
             }
             // A bot's game has no save of the player's either way, and is closed with it.
-            Notice::SaveNotCopied | Notice::ServerSave | Notice::Event(_) => {}
+            // Nor does it take a server's mods, which only the recompiled game runs.
+            Notice::SaveNotCopied
+            | Notice::ServerSave
+            | Notice::ModsOffered(_)
+            | Notice::ModsFetching { .. }
+            | Notice::ModsTaken(_)
+            | Notice::ModsNotTaken(_)
+            | Notice::Event(_) => {}
         }
     }
 
@@ -193,8 +201,11 @@ fn request(joined: &Request, number: u8, port: u16) -> Request {
         rom: rom_copy(&joined.rom, number),
         sources: None,
         pid: None,
-        // Bots play in the emulator, whose window and picture are set for them.
+        // Bots play in the emulator, whose window and picture are set for them, and which
+        // runs no Lua mods.
         recomp: None,
+        server_mods: Taking::Never,
+        mod_choices: Choices::new(),
         server: joined.server.clone(),
         password: joined.password.clone(),
         host_password: String::new(),
@@ -243,6 +254,7 @@ pub fn port(own: Option<u16>, number: u8) -> Option<u16> {
 mod tests {
     use super::{port, request, rom_copy};
     use crate::join::{Hosting, Request};
+    use crate::server_mods::{Choices, Taking};
     use b3313_protocol::secure::{SecureError, ServerKey};
     use std::path::{Path, PathBuf};
 
@@ -252,6 +264,8 @@ mod tests {
             sources: None,
             pid: Some(1),
             recomp: Some(PathBuf::from(r"C:\b3313\recomp\Game.exe")),
+            server_mods: Taking::Take,
+            mod_choices: Choices::new(),
             server: "203.0.113.9:41313".to_owned(),
             password: "in".to_owned(),
             host_password: "crown".to_owned(),

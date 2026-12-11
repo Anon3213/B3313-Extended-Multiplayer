@@ -11,6 +11,7 @@ use b3313_bridge::host::{self, Host};
 use b3313_bridge::join::{Bridge, Hosting, Notice, Request};
 use b3313_bridge::player::{LastServer, PlayerSettings};
 use b3313_bridge::process::{EMULATOR, find_processes};
+use b3313_bridge::server_mods::Taking;
 use b3313_bridge::session::{End, Event};
 use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{chat_lines, chat_seconds, key_or_off};
@@ -215,6 +216,12 @@ pub fn player_request(
                 .map(PathBuf::from)
         })
         .or_else(|| saved.recomp.clone());
+    let server_mods = match chosen(flags.server_mods.as_ref(), "B3313_SERVER_MODS") {
+        Some(named) => {
+            Taking::from_word(named.trim()).ok_or("--server-mods is take, ask or never")?
+        }
+        None => saved.server_mods,
+    };
     Ok(Request {
         rom,
         sources,
@@ -222,6 +229,8 @@ pub fn player_request(
             find_processes(EMULATOR).unwrap_or_default()
         })?,
         recomp,
+        server_mods,
+        mod_choices: saved.mod_choices.clone(),
         server,
         password: String::new(),
         host_password: String::new(),
@@ -243,6 +252,30 @@ pub fn player_request(
         hosting: None,
         bot_of: None,
     })
+}
+
+/// Says what became of the mods the server offers, and answers its offer: with nothing here
+/// to choose with, none is taken that was not chosen before.
+fn tell_of_mods(notice: Notice, bridge: &Bridge) {
+    match notice {
+        Notice::ModsOffered(offered) => {
+            println!("The server offers mods you have not chosen to take or not:");
+            for offer in &offered {
+                println!("  {} ({} KB)", offer.listing.id, offer.listing.size / 1024);
+            }
+            println!("None is taken: --server-mods take takes them all.");
+            bridge.choose_mods(Vec::new());
+        }
+        Notice::ModsFetching { done, of } if done == of => {
+            println!("Took the server's mods ({} KB).", of / 1024);
+        }
+        Notice::ModsTaken(taken) => {
+            let ids: Vec<&str> = taken.iter().map(|listing| listing.id.as_str()).collect();
+            println!("The game runs the server's mods: {}.", ids.join(", "));
+        }
+        Notice::ModsNotTaken(why) => println!("{why}"),
+        _ => {}
+    }
 }
 
 fn saved_settings(flags: &Flags) -> PlayerSettings {
@@ -468,6 +501,10 @@ fn run_session(
                     println!("Started the game (process {pid}).");
                 }
                 Notice::ServerSave => println!("{}", b3313_bridge::join::SERVER_SAVE),
+                Notice::ModsOffered(_)
+                | Notice::ModsFetching { .. }
+                | Notice::ModsTaken(_)
+                | Notice::ModsNotTaken(_) => tell_of_mods(notice, &bridge),
                 Notice::Ended {
                     headline,
                     reason,

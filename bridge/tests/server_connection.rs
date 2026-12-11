@@ -2,6 +2,7 @@
 
 use b3313_bridge::client::{Connection, Playing, is_other_save, wrong_server};
 use b3313_bridge::mailbox::RingCoin;
+use b3313_bridge::server_mods::{self, Mine};
 use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::secure::ServerKey;
 use b3313_protocol::{
@@ -783,13 +784,14 @@ fn with_server_that_owns_its_save(
 
 /// Asks the server what its session of `game` asks of whoever joins.
 fn ask(server: std::net::SocketAddr, game: u8) -> io::Result<Terms> {
-    Connection::ask(
+    let asked = Connection::ask(
         (server, None),
         "",
         game,
         Duration::from_secs(5),
         &mut || true,
-    )
+    );
+    asked.map(|(terms, _)| terms)
 }
 
 /// Joins the server's session of `game`, saying `claim` of the save the game plays.
@@ -866,4 +868,46 @@ fn a_game_started_with_a_servers_save_is_kept_out_where_players_play_their_own()
         assert!(lost.is_err_and(|error| is_other_save(&error)));
         Ok(())
     })
+}
+
+#[test]
+fn the_mods_a_server_offers_are_listed_and_fetched_whole_into_the_cache() -> io::Result<()> {
+    let folder = std::env::temp_dir().join(format!("b3313-offers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let (mods, cache) = (folder.join("mods"), folder.join("cache"));
+    std::fs::create_dir_all(mods.join("tag"))?;
+    // Larger than a run of pieces asked for at once, and not a whole number of pieces.
+    let script = "-- a line of the mod\n".repeat(4000);
+    let main = format!("-- name: Tag\n-- description: Catch them.\n{script}");
+    std::fs::write(mods.join("tag").join("main.lua"), main)?;
+    std::fs::write(mods.join("hud.lua"), "print(1)")?;
+    let config = Config {
+        mods_folder: Some(mods.clone()),
+        ..Config::default()
+    };
+    let outcome = with_configured_server(config, |server| {
+        let limit = Duration::from_secs(5);
+        let (terms, link) = Connection::ask((server, None), "", 2, limit, &mut || true)?;
+        assert_eq!(terms.mods, 2);
+        let mut link = link.ok_or_else(|| io::Error::other("no channel to fetch over"))?;
+        let listings = server_mods::list(&mut link, terms.mods, &mut || true)?;
+        let mut ids: Vec<&str> = listings.iter().map(|listing| listing.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["hud", "tag"]);
+        assert!(listings.iter().any(|listing| listing.size > 64 * 1024));
+        let mut arrived = 0;
+        for listing in &listings {
+            let mut progress = |bytes: usize| arrived += bytes;
+            server_mods::fetch(&mut link, listing, &cache, &mut || true, &mut progress)?;
+            assert!(server_mods::is_cached(&cache, &listing.hash));
+        }
+        let sizes: u32 = listings.iter().map(|listing| listing.size).sum();
+        assert_eq!(u32::try_from(arrived).ok(), Some(sizes));
+        // The server owner's own mods are the same mods as those taken.
+        let compared = server_mods::compare(listings, &mods);
+        assert!(compared.iter().all(|offer| offer.mine == Mine::Same));
+        Ok(())
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+    outcome
 }

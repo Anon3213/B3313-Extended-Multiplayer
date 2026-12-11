@@ -3,6 +3,7 @@
 
 mod game_files;
 mod server_fields;
+mod server_mods;
 mod status;
 
 use super::bots_page::BotGames;
@@ -32,6 +33,7 @@ use game_files::RecompDownload;
 use game_files::emulator_blocker;
 use gpui::{AnyElement, Context, Entity, Subscription, prelude::*};
 use server_fields::{Filled, Secret, SecretField};
+use server_mods::ModsOffer;
 use status::{chat_refusal, hit_noted, hit_text};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -190,6 +192,10 @@ pub(super) struct Play {
     /// Why the recompiled game chosen cannot play the player's game, if it cannot: worked out
     /// as either is chosen, as it reads their files, and read wherever it is drawn.
     recomp_refusal: Option<String>,
+    /// The server's mods the game waits on the player's choice of, and how far the download
+    /// of those taken has come, in bytes of all.
+    mods_offer: Option<ModsOffer>,
+    mods_fetching: Option<(usize, usize)>,
     bridge: Option<Bridge>,
     /// Games beside the player's for bots to play in the same session (the Bots page).
     pub(super) bots: BotGames,
@@ -295,6 +301,8 @@ impl Play {
             #[cfg(windows)]
             downloading: None,
             recomp_refusal: None,
+            mods_offer: None,
+            mods_fetching: None,
             bridge: None,
             bots: BotGames::default(),
             state: PlayState::Idle,
@@ -527,6 +535,10 @@ impl Panel {
                  none; one you started yourself may keep its save elsewhere",
             ),
             Notice::ServerSave => self.play.note_fixed(crate::join::SERVER_SAVE),
+            Notice::ModsOffered(_)
+            | Notice::ModsFetching { .. }
+            | Notice::ModsTaken(_)
+            | Notice::ModsNotTaken(_) => self.note_server_mods(notice),
             Notice::Event(Event::WaitingForGame) => self.play.state = PlayState::WaitingForGame,
             Notice::Event(Event::Joining) => self.play.state = PlayState::Joining,
             Notice::Event(Event::Reconnecting(limit)) => {
@@ -603,6 +615,8 @@ impl Panel {
         drop(self.play.bridge.take());
         // Bot games were started for this session, and go with it.
         self.play.bots.end_session();
+        self.play.mods_offer = None;
+        self.play.mods_fetching = None;
         self.play.link = None;
         self.play.roster.clear();
         self.play
@@ -765,6 +779,8 @@ impl Panel {
             sources,
             pid,
             recomp,
+            server_mods: self.preferences.server_mods,
+            mod_choices: self.preferences.mod_choices.clone(),
             outfit: self.preferences.player_outfit,
             chat_key: self.preferences.chat_key,
             chat_seconds: self.preferences.chat_seconds,
