@@ -13,10 +13,15 @@
 //! goes first, as it is lost where a lane's item waits.
 //!
 //! A frame is its length in two bytes, high byte first, then a message:
-//! - `Hello`, the game's first: kind 1, then the secret's 16 bytes. Anything else first, or a
-//!   wrong secret, closes the connection. A few connections may wait to prove themselves at
-//!   once, so that another program connecting cannot keep the game out; the first to prove
-//!   itself is the game's, and the rest are closed.
+//! - `Hello`, the game's first: kind 1, the version of the link it speaks (`LINK_VERSION`),
+//!   then the secret's 16 bytes. Anything else first, or a wrong secret, closes the
+//!   connection. A few connections may wait to prove themselves at once, so that another
+//!   program connecting cannot keep the game out; the first to prove itself is the game's, and
+//!   the rest are closed.
+//! - `Refused`, to a game that proved itself by the secret but speaks another version: kind 3,
+//!   then the bridge's version; the connection is then closed, and the game says which program
+//!   to update. The kind and version of a `Hello`, the secret after them, and this frame keep
+//!   their places in every version, so any two programs can tell each other apart.
 //! - `Session`, to the game: kind 2, then this player's number in the session, before anything
 //!   else is passed to it. Each one begins anew: the game plays its mods alone until the server
 //!   shares them again, as after the bridge joined again, when it is told whatever the number.
@@ -49,9 +54,14 @@ pub const ADDRESS_VARIABLE: &str = "B3313_MOD_LINK";
 /// The variable that tells the game the link's secret, as 32 hexadecimal digits.
 pub const SECRET_VARIABLE: &str = "B3313_MOD_LINK_SECRET";
 
+/// The version of the link: raised by one whenever its frames, or the mod messages it carries,
+/// change, in the bridge and the recompiled game together (the game's `link_version` in
+/// `src/lua/lua_net.cpp`).
+const LINK_VERSION: u8 = 1;
 const SECRET_SIZE: usize = 16;
 const KIND_HELLO: u8 = 1;
 const KIND_SESSION: u8 = 2;
+const KIND_REFUSED: u8 = 3;
 /// The longest frame: every mod message fits a bundle.
 const FRAME_MOST: usize = MAX_BUNDLE_SIZE;
 /// The most of a lane's items that a game keeps sent and not yet taken, each counted as the
@@ -171,6 +181,17 @@ impl ModListener {
     }
 }
 
+/// What a connection's first frame proved it to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    /// The game, speaking this version of the link.
+    Game,
+    /// The game, by the secret, speaking another version of the link.
+    OtherVersion,
+    /// Anything else.
+    Stranger,
+}
+
 /// A connection to the link: the game's, or one yet to prove it is.
 #[derive(Debug)]
 struct GameLink {
@@ -240,18 +261,41 @@ impl GameLink {
         Ok(frame)
     }
 
-    /// Whether the connection proved itself the game's by its first frame; none until that
-    /// has come whole.
+    /// What the connection proved itself by its first frame; none until that has come whole.
     ///
     /// # Errors
     /// Fails if the connection did.
-    fn proves(&mut self, listener: &ModListener) -> io::Result<Option<bool>> {
+    fn proves(&mut self, listener: &ModListener) -> io::Result<Option<Proof>> {
         self.read()?;
         let first = self.next_frame()?;
-        Ok(first.map(|frame| {
-            frame.first() == Some(&KIND_HELLO)
-                && listener.is_secret(frame.get(1..).unwrap_or_default())
+        Ok(first.map(|frame| match frame.as_slice() {
+            [KIND_HELLO, version, rest @ ..]
+                if rest
+                    .get(..SECRET_SIZE)
+                    .is_some_and(|secret| listener.is_secret(secret)) =>
+            {
+                match (*version == LINK_VERSION, rest.len() == SECRET_SIZE) {
+                    (true, true) => Proof::Game,
+                    (true, false) => Proof::Stranger,
+                    // Another version may say more after the secret.
+                    (false, _) => Proof::OtherVersion,
+                }
+            }
+            _ => Proof::Stranger,
         }))
+    }
+
+    /// Tells a game that speaks another version of the link this one's, before it is closed.
+    /// The game sent nothing past its `Hello` and waits for its `Session`, so the connection
+    /// closes with nothing unread and the frame is not lost to a reset.
+    fn refuse(&mut self) {
+        let told = self
+            .queue(&[KIND_REFUSED, LINK_VERSION])
+            .and_then(|()| self.write());
+        if told.is_ok() {
+            // Closed as it is dropped, if this fails.
+            let _ = self.stream.shutdown(std::net::Shutdown::Write);
+        }
     }
 
     /// Queues `frame` for the game.
@@ -492,20 +536,24 @@ impl ModLink {
     }
 
     /// Reads the connections yet to prove themselves: the first that proves itself is the
-    /// game's, and the others are let go, as is any that says anything else first.
+    /// game's, and the others are let go, as is any that says anything else first, and a game
+    /// that speaks another version of the link, told this one's.
     fn hear_pending(&mut self) {
         let mut index = 0;
         while let Some(link) = self.pending.get_mut(index) {
             match link.proves(&self.listener) {
                 Ok(None) => index += 1,
-                Ok(Some(true)) => {
+                Ok(Some(Proof::Game)) => {
                     let game = self.pending.swap_remove(index);
                     self.pending.clear();
                     self.game = Some(game);
                     self.game_proven();
                     return;
                 }
-                Ok(Some(false)) | Err(_) => {
+                Ok(Some(Proof::OtherVersion)) => {
+                    self.pending.swap_remove(index).refuse();
+                }
+                Ok(Some(Proof::Stranger)) | Err(_) => {
                     self.pending.swap_remove(index);
                 }
             }

@@ -3,9 +3,10 @@
 //! for.
 
 use super::{
-    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_HELLO, KIND_SESSION,
-    LANE_BYTES_HELD, MARIO_EVERY, MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener,
-    OUT_AGAIN_AFTER, PENDING_MOST, Pace, RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
+    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_HELLO, KIND_REFUSED,
+    KIND_SESSION, LANE_BYTES_HELD, LINK_VERSION, MARIO_EVERY, MESSAGE_EVERY, MESSAGES_AT_ONCE,
+    ModLink, ModListener, OUT_AGAIN_AFTER, PENDING_MOST, Pace, RUN_AGAIN_AFTER, SECRET_VARIABLE,
+    ToServer,
 };
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, Key, MARIO_BYTES, ModId, ModMessage, Out, Share, Table, Value};
@@ -73,8 +74,15 @@ impl Game {
     }
 
     fn hello(&mut self, secret: &[u8]) -> io::Result<()> {
-        let mut frame = vec![KIND_HELLO];
+        self.hello_as(LINK_VERSION, secret, &[])
+    }
+
+    /// A `Hello` of the link's `version`, with `more` after the secret, as a later version
+    /// may say.
+    fn hello_as(&mut self, version: u8, secret: &[u8], more: &[u8]) -> io::Result<()> {
+        let mut frame = vec![KIND_HELLO, version];
         frame.extend_from_slice(secret);
+        frame.extend_from_slice(more);
         self.send_frame(&frame)
     }
 
@@ -250,6 +258,44 @@ fn a_game_proves_itself_by_the_secret_and_is_told_its_number() -> io::Result<()>
     turns(&mut link, &mut server, now);
     assert!(another.is_closed());
     assert!(is_proven(&link, &server));
+    assert_eq!(server.take(), Vec::new());
+    Ok(())
+}
+
+/// A game of another version of the link, older or newer and saying more, is told the
+/// bridge's version and closed, and the game of this version proves itself after it; without
+/// the secret, another version is told nothing. This version's `Hello` with more after the
+/// secret proves nothing.
+#[test]
+fn a_game_of_another_version_is_told_this_one_and_let_go() -> io::Result<()> {
+    let now = Instant::now();
+    let listener = ModListener::open()?;
+    let secret = listener.secret;
+    let mut link = ModLink::new(listener.clone(), now);
+    let mut server = Server::new();
+    let refusal = Some(vec![KIND_REFUSED, LINK_VERSION]);
+
+    for (version, more) in [(LINK_VERSION - 1, &[][..]), (LINK_VERSION + 1, &[7, 7][..])] {
+        let mut other = Game::connect(&listener)?;
+        other.hello_as(version, &secret, more)?;
+        turns(&mut link, &mut server, now);
+        assert_eq!(other.frame(), refusal);
+        assert!(other.is_closed());
+        assert!(!is_proven(&link, &server));
+    }
+
+    let mut wrong = secret;
+    wrong[0] ^= 1;
+    let mut stranger = Game::connect(&listener)?;
+    stranger.hello_as(LINK_VERSION + 1, &wrong, &[])?;
+    let mut longer = Game::connect(&listener)?;
+    longer.hello_as(LINK_VERSION, &secret, &[7])?;
+    turns(&mut link, &mut server, now);
+    assert!(stranger.is_closed());
+    assert!(longer.is_closed());
+    assert!(!is_proven(&link, &server));
+
+    proven(&mut link, &mut server, now)?;
     assert_eq!(server.take(), Vec::new());
     Ok(())
 }
