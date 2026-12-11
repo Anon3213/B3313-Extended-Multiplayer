@@ -87,10 +87,12 @@ struct Peer {
 }
 
 /// A player's program that asked the terms while mods are offered: the channel of that asking,
-/// kept for it to ask for them over (`offers`), and when it was last heard.
+/// kept for it to ask for them over (`offers`), the handshake of the Hello it answered and the
+/// reply, and when it was last heard.
 #[derive(Debug)]
 struct Fetcher {
     channel: Channel,
+    hello: Vec<u8>,
     accept: Vec<u8>,
     last_heard: Instant,
 }
@@ -286,7 +288,13 @@ impl Gate {
     /// Keeps the channel of a program that asked the terms while mods are offered, to fetch
     /// them over: letting go of those unheard too long, and of the one heard longest ago if
     /// there are still too many.
-    fn keep_fetcher(&mut self, from: SocketAddr, channel: Channel, accept: Vec<u8>, now: Instant) {
+    fn keep_fetcher(
+        &mut self,
+        from: SocketAddr,
+        channel: Channel,
+        (hello, accept): (Vec<u8>, Vec<u8>),
+        now: Instant,
+    ) {
         self.fetchers
             .retain(|_, fetcher| now.saturating_duration_since(fetcher.last_heard) < FETCHER_IDLE);
         if self.fetchers.len() >= FETCHERS_MOST {
@@ -301,6 +309,7 @@ impl Gate {
         }
         let fetcher = Fetcher {
             channel,
+            hello,
             accept,
             last_heard: now,
         };
@@ -352,6 +361,12 @@ impl Gate {
         }
         // A repeat means the reply was lost. Only to a Hello with its cookie: the reply is
         // larger than a Hello, which may have been forged under the player's address.
+        // A fetcher's reply goes again only to the asking it answered: anything else from its
+        // address is a join, which a reply of terms would keep out.
+        let other_hello = |fetcher: &Fetcher| fetcher.hello != handshake;
+        if self.fetchers.get(&from).is_some_and(other_hello) {
+            self.fetchers.remove(&from);
+        }
         let kept = self.peers.get(&from).map(|peer| &peer.accept);
         let kept = kept.or_else(|| self.fetchers.get(&from).map(|fetcher| &fetcher.accept));
         if let Some(accept) = kept {
@@ -416,8 +431,10 @@ impl Gate {
                 accept: accept.clone(),
             };
             self.peers.insert(from, peer);
+            self.fetchers.remove(&from);
         } else if matches!(admission, Packet::Terms(told) if told.mods > 0) {
-            self.keep_fetcher(from, channel, accept.clone(), now);
+            let replied = (handshake.to_vec(), accept.clone());
+            self.keep_fetcher(from, channel, replied, now);
         }
         Some(Packet::Accept { handshake: accept }.encode())
     }
@@ -839,6 +856,32 @@ mod tests {
         let asked = sealed(&mut channel, &wanted)?;
         let replies = gate.receive(&mut session, client(1), &asked, later);
         assert_eq!(replies, Vec::<Vec<u8>>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn a_join_from_where_mods_are_fetched_is_a_join() -> TestResult {
+        let now = Instant::now();
+        let mut gate = Gate::new(&Config::default(), now)?;
+        let offer = Offer {
+            id: "tag".to_owned(),
+            hash: [5; 32],
+            name: String::new(),
+            description: String::new(),
+            bundle: vec![1],
+        };
+        gate.offer(Offered {
+            mods: vec![offer],
+            passed_over: Vec::new(),
+        });
+        let mut session = Session::new();
+        let asking = ("", (2, Claim::Ask));
+        let told = join_saying(&mut gate, &mut session, client(1), asking, now);
+        assert!(matches!(told, Ok((Packet::Terms(_), ..))), "{told:?}");
+        let joining = ("", (2, Claim::of(Terms::default())));
+        let joined = join_saying(&mut gate, &mut session, client(1), joining, now);
+        assert!(matches!(joined, Ok((Packet::Welcome { .. }, ..))), "{joined:?}");
+        assert!(session.is_player(client(1)));
         Ok(())
     }
 

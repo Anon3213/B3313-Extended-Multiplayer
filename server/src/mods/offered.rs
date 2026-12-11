@@ -115,11 +115,17 @@ impl Offered {
         mut allow: impl FnMut(usize) -> bool,
     ) -> Vec<Packet> {
         match asked {
-            OfferMessage::OffersWanted => self
-                .mods
-                .iter()
-                .map(|offer| Packet::Offers(OfferMessage::Offer(offer.listing())))
-                .collect(),
+            OfferMessage::OffersWanted => {
+                let listings: Vec<Packet> = self
+                    .mods
+                    .iter()
+                    .map(|offer| Packet::Offers(OfferMessage::Offer(offer.listing())))
+                    .collect();
+                // The list is up to some 30 KB, and is charged as the pieces are: whole, or
+                // nothing sent and the program asks again.
+                let bytes = listings.iter().map(|listing| listing.encode().len()).sum();
+                if allow(bytes) { listings } else { Vec::new() }
+            }
             OfferMessage::PieceWanted {
                 hash,
                 offset,
@@ -213,7 +219,7 @@ const COUNTED: [(&str, &[&str]); 5] = [
 /// # Errors
 /// Fails if the folder cannot be read.
 pub fn read(folder: &Path) -> io::Result<Offered> {
-    let disabled = read_disabled(folder);
+    let disabled = read_disabled(folder)?;
     let mut offered = Offered::default();
     let mut entries: Vec<PathBuf> = fs::read_dir(folder)?
         .filter_map(Result::ok)
@@ -241,14 +247,28 @@ pub fn read(folder: &Path) -> io::Result<Offered> {
     Ok(offered)
 }
 
-/// The ids the game's `disabled.txt` in `folder` names, one a line.
-fn read_disabled(folder: &Path) -> BTreeSet<String> {
-    let text = fs::read_to_string(folder.join("disabled.txt")).unwrap_or_default();
-    text.lines()
+/// The ids the game's `disabled.txt` in `folder` names, one a line; none if there is no such
+/// file.
+///
+/// # Errors
+/// Fails if the file is there and cannot be read as UTF-8 text: what it switches off would
+/// otherwise be offered.
+fn read_disabled(folder: &Path) -> io::Result<BTreeSet<String>> {
+    let text = match fs::read_to_string(folder.join("disabled.txt")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            let said = format!("disabled.txt: {error}");
+            return Err(io::Error::new(error.kind(), said));
+        }
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    Ok(text
+        .lines()
         .map(|line| line.trim_matches([' ', '\t', '\r']))
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
-        .collect()
+        .collect())
 }
 
 /// A mod as the game finds it: a folder with `main.lua`, by the folder's name, or a `.lua` file,
@@ -298,10 +318,17 @@ impl Found {
                 self.path.clone(),
             )
         };
+        let unreadable = |error: io::Error| PassedOver::Unreadable(error.to_string());
         let mut bundle = Vec::new();
         for (name, path) in &files {
-            let bytes =
-                fs::read(path).map_err(|error| PassedOver::Unreadable(error.to_string()))?;
+            // Measured before it is read, so a huge file is never read whole.
+            let length = fs::metadata(path).map_err(unreadable)?.len();
+            let length = usize::try_from(length).unwrap_or(usize::MAX);
+            let grown = bundle.len() + name.len() + 9;
+            if grown.saturating_add(length) > BUNDLE_MOST {
+                return Err(PassedOver::TooLarge(grown.saturating_add(length)));
+            }
+            let bytes = fs::read(path).map_err(unreadable)?;
             add_to_bundle(&mut bundle, name, &bytes);
             if bundle.len() > BUNDLE_MOST {
                 return Err(PassedOver::TooLarge(bundle.len()));
@@ -341,12 +368,21 @@ impl Found {
                 if !path.is_file() {
                     continue;
                 }
-                let relative = path
-                    .strip_prefix(&self.path)
-                    .ok()
-                    .and_then(Path::to_str)
-                    .ok_or(PassedOver::UnreadableName)?
-                    .replace('\\', "/");
+                let Ok(relative) = path.strip_prefix(&self.path) else {
+                    continue;
+                };
+                // A file the game does not count may have any name; one it counts is named in
+                // the bundle as the game names it, in UTF-8 with `/` between folders.
+                let parts: Vec<_> = relative
+                    .components()
+                    .map(std::path::Component::as_os_str)
+                    .collect();
+                let lossy: Vec<_> = parts.iter().map(|part| part.to_string_lossy()).collect();
+                if counted(&lossy.join("/")).is_none() {
+                    continue;
+                }
+                let named: Option<Vec<&str>> = parts.iter().map(|part| part.to_str()).collect();
+                let relative = named.ok_or(PassedOver::UnreadableName)?.join("/");
                 match counted(&relative) {
                     Some(true) => files.push((relative, path)),
                     Some(false) => return Err(PassedOver::NotLua(relative)),
@@ -369,8 +405,20 @@ fn counted(relative: &str) -> Option<bool> {
         "luac" => Some(false),
         _ => COUNTED
             .iter()
-            .any(|(kind, extensions)| *kind == folder && extensions.contains(&extension))
+            .any(|(kind, extensions)| {
+                is_kinds_folder(kind, folder) && extensions.contains(&extension)
+            })
             .then_some(false),
+    }
+}
+
+/// Whether `folder` is the game's folder for a kind of file, `kind`: on Windows, whose file
+/// system ignores case, the game finds `Actors` for `actors`, and so counts what is in it.
+fn is_kinds_folder(kind: &str, folder: &str) -> bool {
+    if cfg!(windows) {
+        kind.eq_ignore_ascii_case(folder)
+    } else {
+        kind == folder
     }
 }
 
@@ -499,8 +547,11 @@ mod tests {
     #[test]
     fn mods_switched_off_not_lua_unfit_or_too_large_are_not_offered() -> Outcome {
         let mods = folder("passed")?;
-        write(&mods.join("disabled.txt"), b"  off \r\n\n")?;
+        // As Notepad saves it, with a byte order mark.
+        write(&mods.join("disabled.txt"), b"\xef\xbb\xbf  off \r\n\n")?;
         write(&mods.join("off.lua"), b"switched off in the game")?;
+        write(&mods.join("text/main.lua"), b"")?;
+        write(&mods.join("text/Actors/readme.txt"), b"not counted")?;
         write(&mods.join("model/main.lua"), b"")?;
         write(&mods.join("model/actors/luigi.bin"), b"a model")?;
         write(&mods.join("compiled/main.lua"), b"")?;
@@ -508,7 +559,9 @@ mod tests {
         write(&mods.join("NUL.lua"), b"")?;
         write(&mods.join("big.lua"), &vec![b'-'; BUNDLE_MOST])?;
         let offered = read(&mods)?;
-        assert_eq!(offered.mods, []);
+        // A file of no kind the game counts is no file of the mod's, wherever it lies.
+        let ids: Vec<&str> = offered.mods.iter().map(|offer| offer.id.as_str()).collect();
+        assert_eq!(ids, ["text"]);
         let mut passed = offered.passed_over;
         passed.sort_by(|a, b| a.0.cmp(&b.0));
         let too_large = BUNDLE_MOST + "big.lua".len() + 9;
@@ -520,6 +573,10 @@ mod tests {
         ]
         .map(|(id, why)| (id.to_owned(), why));
         assert_eq!(passed, expected);
+
+        // What switches mods off, unread, would have them offered: nothing is.
+        write(&mods.join("disabled.txt"), b"o\xffff")?;
+        assert!(read(&mods).is_err());
         fs::remove_dir_all(&mods)?;
         Ok(())
     }

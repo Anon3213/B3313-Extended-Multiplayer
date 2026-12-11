@@ -136,7 +136,7 @@ impl OfferMessage {
                 let hash = reader.array()?;
                 let offset = u32::from_be_bytes(reader.array()?);
                 let count = reader.byte()?;
-                if count == 0 || usize::from(count) > PIECES_PER_ASK {
+                if count == 0 || usize::from(count) > PIECES_PER_ASK || !is_piece_start(offset) {
                     return Err(DecodeError::Malformed);
                 }
                 Self::PieceWanted {
@@ -149,6 +149,9 @@ impl OfferMessage {
                 let hash = reader.array()?;
                 let offset = u32::from_be_bytes(reader.array()?);
                 let bytes = long_bytes(reader, PIECE_BYTES)?;
+                if !is_piece_start(offset) {
+                    return Err(DecodeError::Malformed);
+                }
                 Self::Piece {
                     hash,
                     offset,
@@ -178,6 +181,12 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 
 fn put_text(out: &mut Vec<u8>, text: &str) {
     put_bytes(out, text.as_bytes());
+}
+
+/// Whether `offset` is where a piece of a bundle begins: pieces are asked for and sent whole.
+#[must_use]
+pub fn is_piece_start(offset: u32) -> bool {
+    usize::try_from(offset).is_ok_and(|offset| offset % PIECE_BYTES == 0)
 }
 
 /// Bytes as `put_bytes` wrote them, at most `most`.
@@ -249,7 +258,7 @@ pub(crate) mod tests {
             },
             OfferMessage::Piece {
                 hash: [2; 32],
-                offset: u32::MAX,
+                offset: 4095 * 1024,
                 bytes: vec![9; PIECE_BYTES],
             },
         ]
@@ -290,7 +299,12 @@ pub(crate) mod tests {
             offset: 0,
             count: 0,
         };
-        for refused in [unfit, too_large, too_many, none] {
+        let unaligned = OfferMessage::PieceWanted {
+            hash: [0; 32],
+            offset: 1,
+            count: 1,
+        };
+        for refused in [unfit, too_large, too_many, none, unaligned] {
             let encoded = Packet::Offers(refused.clone()).encode();
             assert_eq!(
                 Packet::decode(&encoded),
