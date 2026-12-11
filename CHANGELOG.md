@@ -40,6 +40,14 @@ It does not play with the versions before it: its servers and players' programs 
   panel and `b3313-bridge play --recomp` start the recompiled game with a private link on
   your own PC to pass its mods' data on through; the game's side of it comes with a later
   release of B3313 Recompiled.
+- **A server can offer its mods.** The `mods_folder` setting (**Mods offered** on **Server
+  settings**) names a folder of Lua mods, laid out as the game's `lua-mods`, to offer the
+  players who lack them: up to 32, 1 MB each and 4 MB in all. As a player joins with the
+  recompiled game, the Play page's **Server's mods** asks which to take (or takes all, or none,
+  as they choose; `--server-mods` and `B3313_SERVER_MODS` for `b3313-bridge play`). A mod taken
+  is checked against what the server listed before it is kept, runs for that session in place
+  of the player's own of the same name, and never changes their own mods or saved values. No
+  mod is needed to join. The game's side comes with a later release of B3313 Recompiled.
 - `/rules` and the console's `status` now say the rules allowed and those turned off as two
   lists, "Allowed: warps, bots and hits. Turned off: mods.", which fits a line of the chat.
 

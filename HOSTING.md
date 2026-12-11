@@ -326,6 +326,16 @@ game running a mod holds the same tables. Two rules, set and changed as those ab
 
 The server enforces both itself, so no player's program can get around them.
 
+A server can also offer mods to the players who lack them. Set `mods_folder` (**Mods
+offered** under **Advanced** on the panel's **Server settings**) to a folder laid out as the
+game's `lua-mods`: each mod a `.lua` file or a folder with a `main.lua`, and a `disabled.txt`
+naming those not to offer, a line each. Only mods made of Lua files alone are offered, at most
+32 of them, 1 MB each and 4 MB in all; the log says which were passed over and why. The folder
+is read as the server starts, so restart it after changing its mods. Each player chooses which
+to take, as their game joins: a mod taken runs in their recompiled game for that session, in
+place of their own of the same name, and their own mods and saves are never changed. Players
+in the emulator get none. Nothing obliges a player to take a mod to join.
+
 Everyone in the session is told in the chat when one changes, and a player who joins is told
 if any is turned off. With warps turned off, `/warp`, `/goto` and `/follow` are refused and
 one under way stops, and so are a bot's `warp`, `goto`, `follow`, `exit` and `teleport`; a bot

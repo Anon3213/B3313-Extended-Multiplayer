@@ -108,6 +108,14 @@ in the emulator, players without mods and players with other mods; a mod that ne
 game to agree, as a game mode does, runs in yours by itself. [Its page on
 mods](https://github.com/Anon3213/B3313-Recompiled/blob/main/docs/LUA.md) says which work.
 
+A server may offer mods of its own. **Server's mods**, beside the recompiled game, says what
+becomes of them as you join: **Ask** (the default) lists those you lack, or have in another
+version, to tick before the game starts, and remembers each choice; **Take** takes them all
+unasked; **Never** takes none. A mod taken runs for that session alone, in place of yours of
+the same name, and keeps its saved values apart from yours; it is kept in `server-mods` in
+the panel's folder, so it is fetched only once. The mod list in the game marks it as the
+server's. Running them needs a release of B3313 Recompiled newer than 0.3.0.
+
 A bot can't take the recompiled game's picture, and it can't
 join a server that keeps the save its players play. Where one of B3313's own traps stops the
 game, the emulator freezes and the recompiled program closes.
