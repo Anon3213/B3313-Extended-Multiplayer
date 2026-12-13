@@ -35,6 +35,9 @@ const MODS: &str = "lua-mods";
 /// How long the program takes at most to refuse a ROM and end: it checks the ROM's hash before
 /// it opens its window.
 const REFUSES_WITHIN: Duration = Duration::from_secs(3);
+/// The variable that names the player's Super Mario 64 ROM to the game, which reads the letters
+/// it draws the chat in from it.
+pub const SM64_ROM_VARIABLE: &str = "B3313_SM64_ROM";
 
 /// The recompiled game, by the program the player chose.
 #[derive(Clone, Debug, PartialEq, Eq)]

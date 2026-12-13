@@ -5,9 +5,14 @@
 //!
 //! A line the player sends that is a command for their own game (`travel::command`, `/map`,
 //! `tracking::command`) is kept for the session to carry out, and never reaches the server.
+//!
+//! A recompiled game linked to the bridge draws the chat itself, from the lines whole
+//! (`crate::game_chat`): the rows are still written, but the game's own code is told to show
+//! none of them, so it can take them up again at once if the link is lost.
 
 use crate::bots::Shown;
 use crate::client::{Connection, Received, player_for, slot_for};
+use crate::game_chat::{self, GameChat, Line, Speaker};
 use crate::game_mode::GameMode;
 use crate::mailbox::{self, CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
 use crate::ram::ProcessMemory;
@@ -128,6 +133,8 @@ pub(crate) struct People {
     /// told it, which the time changes once a second.
     timer: TimerShown,
     told_own_row: Option<String>,
+    /// The chat whole, for a game that draws it itself.
+    game_chat: GameChat,
 }
 
 /// The others' health as the game shows it after their names (`/health` turns it on and off):
@@ -355,7 +362,53 @@ impl People {
             },
             timer: TimerShown::new(options.timer),
             told_own_row: None,
+            game_chat: GameChat::default(),
         }
+    }
+
+    /// Says whether a game linked to the bridge draws the chat itself from now on, which the
+    /// game's own code is then told not to.
+    pub(crate) fn set_game_draws(&mut self, draws: bool) {
+        if self.game_chat.set_draws(draws) {
+            self.told_draft = None;
+            self.told_view = None;
+        }
+    }
+
+    /// The frames that give a game that draws the chat what is new of it (`crate::game_chat`):
+    /// every line kept if it is `whole`, as for one linked anew. `hovering` says the mouse
+    /// rests on the chat.
+    pub(crate) fn game_chat_frames(&mut self, whole: bool, hovering: bool) -> Vec<Vec<u8>> {
+        let view = game_chat::View {
+            draft: self.draft.text().map(str::to_owned),
+            hovering,
+            large: self.size == ChatSize::Large,
+            lines_most: self.shown_most,
+            seconds: u8::try_from(self.shown_for.as_secs()).unwrap_or(u8::MAX),
+            pages_back: self.game_chat.pages_back(),
+        };
+        self.game_chat.frames(whole, view)
+    }
+
+    /// Notes where the others are, as the session draws them, with this player in `mine`, for
+    /// the popups of a game that draws the chat.
+    pub(crate) fn note_places(&mut self, others: &[travel::Other], mine: Option<(i16, u8)>) {
+        let others: Vec<game_chat::Seen> = others
+            .iter()
+            .map(|other| game_chat::Seen {
+                player: other.player,
+                name: other.name.clone(),
+                color: self.outfit_of(other.player).cap(),
+                place: other.place,
+            })
+            .collect();
+        self.game_chat.note_places(&others, mine);
+    }
+
+    /// The name and cap color of a player the roster lists.
+    fn named(&self, player: PlayerId) -> Option<(String, [u8; 3])> {
+        let entry = self.roster.iter().find(|entry| entry.player == player)?;
+        Some((entry.name.as_str().to_owned(), entry.outfit.cap()))
     }
 
     /// Notes another player's health as their latest state tells it, which the game is told
@@ -364,6 +417,8 @@ impl People {
         if self.health.note(player, vitals.health) {
             self.told_game = None;
         }
+        let named = self.named(player);
+        self.game_chat.note_deaths(player, vitals.deaths, || named);
     }
 
     /// What the session allows, as the server last said.
@@ -451,6 +506,11 @@ impl People {
     /// command for their own game did.
     pub(crate) fn say_here(&mut self, words: &str) {
         self.queue_rows(text::rows(&format!("- {words}"), self.size), None);
+        self.game_chat.add(Line {
+            speaker: Speaker::Bridge,
+            text: words.to_owned(),
+            status: false,
+        });
     }
 
     /// Adds chat rows of a line of `by` for `show` to give the game. While the game is not
@@ -559,6 +619,9 @@ impl People {
     /// The server is gone, for now: nobody is listed, a line being typed is given up, and the
     /// game is told why the others have gone.
     pub(crate) fn lose_link(&mut self) {
+        // While joining again the mods' link is not turned: the game's own code shows the
+        // chat, which says why.
+        self.set_game_draws(false);
         self.roster.clear();
         self.listed = false;
         self.told_game = None;
@@ -586,7 +649,13 @@ impl People {
         if self.told_left == Some(left) {
             return Ok(());
         }
-        let said = format!("- Joining again, {}:{:02} left.", left / 60, left % 60);
+        let words = format!("Joining again, {}:{:02} left.", left / 60, left % 60);
+        self.game_chat.add(Line {
+            speaker: Speaker::Bridge,
+            text: words.clone(),
+            status: true,
+        });
+        let said = format!("- {words}");
         let Some(row) = text::rows(&said, self.size).into_iter().next() else {
             return Ok(());
         };
@@ -642,6 +711,7 @@ impl People {
             self.draft.close();
             self.holds_keys = false;
             self.scroll.back = 0;
+            self.game_chat.page_to_newest();
             return;
         };
         let was_open = self.draft.is_open();
@@ -652,6 +722,9 @@ impl People {
                 continue;
             }
             match key {
+                Key::PageUp | Key::PageDown if self.game_chat.draws() => {
+                    self.game_chat.page(key == Key::PageUp);
+                }
                 Key::PageUp | Key::PageDown => self.scroll.page(key == Key::PageUp),
                 Key::Map => self.map_toggles.push(MapToggle::Key),
                 _ => {
@@ -664,6 +737,7 @@ impl People {
         // Closed, the chat shows its newest rows again.
         if !self.draft.is_open() {
             self.scroll.back = 0;
+            self.game_chat.page_to_newest();
         }
         // A line that ended just now still holds the keys: which of them are down is only
         // known at the next look, and the Enter that sent it is among them.
@@ -679,10 +753,12 @@ impl People {
         now: Instant,
         hovering: bool,
     ) -> io::Result<()> {
+        // A game that draws the chat itself has its own code draw none of it: no line being
+        // typed, and no rows, though the keys are still kept from Mario while one is.
+        let draws = self.game_chat.draws();
         // The line before the word that there is one, so the game never draws the last one.
-        let draft = self
-            .draft
-            .row(now, self.size)
+        let draft = (self.draft.row(now, self.size))
+            .filter(|_| !draws)
             .unwrap_or([TEXT_END; ROW_BYTES]);
         if self.told_draft != Some(draft) {
             mailbox.write_chat_draft(&draft)?;
@@ -690,7 +766,9 @@ impl People {
         }
         // While a line is typed, or the mouse rests on the chat, every row there is room for,
         // however old.
-        let rows = if self.draft.is_open() || hovering {
+        let rows = if draws {
+            0
+        } else if self.draft.is_open() || hovering {
             CHAT_SHOWN_MOST
         } else {
             self.shown
@@ -937,6 +1015,8 @@ impl People {
                     events(Event::OwnOutfit(mine.outfit));
                 }
             }
+            self.game_chat
+                .note_roster(&self.roster, &roster, Instant::now());
             self.roster.clone_from(&roster);
             self.told_game = None;
             events(Event::Roster(roster));
@@ -953,6 +1033,20 @@ impl People {
                 None => format!("- {}", line.text.as_str()),
             };
             self.queue_rows(text::rows(&shown, self.size), name.as_deref());
+            if let Some((name, color)) = line.from.and_then(|from| self.named(from)) {
+                let speaker = if line.from == Some(me) {
+                    Speaker::Me { name, color }
+                } else {
+                    Speaker::Player { name, color }
+                };
+                self.game_chat.add(Line {
+                    speaker,
+                    text: line.text.as_str().to_owned(),
+                    status: false,
+                });
+            } else {
+                self.game_chat.server_said(line.text.as_str());
+            }
             self.heard
                 .push((name.clone(), line.text.as_str().to_owned()));
             // A bot that is never asked for them is no reason to keep them without end.
@@ -994,7 +1088,7 @@ mod tests {
     use crate::session::{Event, Input, Options};
     use crate::text::{self, ChatSize};
     use crate::typing::Key;
-    use b3313_protocol::{Outfit, PlayerId, RosterEntry};
+    use b3313_protocol::{ChatLine, Message, Outfit, PlayerId, RosterEntry};
     use b3313_server::{Config, StopOnDrop, serve};
     use std::io;
     use std::net::{Ipv4Addr, UdpSocket};
@@ -1750,6 +1844,89 @@ mod tests {
         assert_eq!(raw(&process, CHAT_SHOWN, 4)?.get(1), Some(&5));
         people.show(&mailbox, me, start + TYPING_RENEW_INTERVAL, false)?;
         assert_eq!(raw(&process, CHAT_SHOWN, 4)?.get(1), Some(&30));
+        Ok(())
+    }
+
+    /// A line of chat as the server sends it, from `from` or from the server itself.
+    fn said(id: u16, from: Option<PlayerId>, words: &str) -> io::Result<ChatLine> {
+        let text = Message::new(words).ok_or_else(|| io::Error::other("not a line"))?;
+        Ok(ChatLine { id, from, text })
+    }
+
+    #[test]
+    fn a_game_that_draws_the_chat_is_shown_none_of_it_and_still_kept_from_mario_while_a_line_is_typed()
+    -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let me = PlayerId::new(0).ok_or_else(|| io::Error::other("no player 0"))?;
+        let start = Instant::now();
+        people.set_game_draws(true);
+        people.draft.press(Key::Chat, start);
+        people.holds_keys = true;
+        for letter in ['h', 'i'] {
+            people.draft.press(Key::Character(letter), start);
+        }
+        let mut received = crate::client::Received {
+            said: vec![said(1, None, "The server says hello")?],
+            ..Default::default()
+        };
+        people.receive(me, &mut received, &mut |_| {});
+
+        people.show(&mailbox, me, start, false)?;
+        assert_eq!(
+            raw(&process, CHAT_SHOWN, 4)?,
+            [0, 30, 0, 0],
+            "no rows, yet the keys are kept from Mario"
+        );
+        assert_eq!(text_at(&process, CHAT_DRAFT)?, "", "and no line typed");
+
+        // The link lost, the game's own code draws the rows and the line again.
+        people.set_game_draws(false);
+        people.show(&mailbox, me, start, false)?;
+        let rows = raw(&process, CHAT_SHOWN, 4)?.first().copied();
+        assert!(rows.is_some_and(|rows| rows > 0), "{rows:?}");
+        assert_eq!(text_at(&process, CHAT_DRAFT)?, "> hi_");
+        Ok(())
+    }
+
+    #[test]
+    fn a_game_that_draws_the_chat_is_given_each_line_with_who_said_it_and_their_color()
+    -> io::Result<()> {
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let me = PlayerId::new(1).ok_or_else(|| io::Error::other("no player 1"))?;
+        let mario = PlayerId::new(0).ok_or_else(|| io::Error::other("no player 0"))?;
+        let (Some(orange), Some(name)) =
+            (Outfit::named("orange"), b3313_protocol::Name::new("Mario"))
+        else {
+            unreachable!("the test's outfit and name");
+        };
+        let mut received = crate::client::Received {
+            roster: Some(vec![RosterEntry {
+                player: mario,
+                role: b3313_protocol::Role::Player,
+                outfit: orange,
+                name,
+            }]),
+            said: vec![
+                said(1, Some(mario), "hello there")?,
+                said(2, None, "The rules changed")?,
+            ],
+            ..Default::default()
+        };
+        people.receive(me, &mut received, &mut |_| {});
+
+        let frames = people.game_chat_frames(true, false);
+        // Who, the cap's three bytes, the name's length and name, then the text.
+        let mut player = vec![4, 0];
+        player.extend_from_slice(&orange.cap());
+        player.push(5);
+        player.extend_from_slice(b"Mariohello there");
+        assert_eq!(frames.first(), Some(&player));
+        let mut server = vec![4, 1, 0, 0, 0, 0];
+        server.extend_from_slice(b"The rules changed");
+        assert_eq!(frames.get(1), Some(&server));
         Ok(())
     }
 

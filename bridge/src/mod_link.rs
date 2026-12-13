@@ -33,6 +33,17 @@
 //!   each lane item of a share the server gave once, numbered from 1 in each round, with none
 //!   missing (one missing closes the link), keeps at most `LANE_BYTES_MOST` of a lane not yet
 //!   taken (`network_send` is refused past it), and says `ModApplied` after each `ModIn`.
+//! - The chat, which a game linked draws itself (`crate::game_chat`), sent only after the
+//!   `Session`, every line kept once a game proves itself and each new one after; text is UTF-8
+//!   to the frame's end, a name its length in a byte then its bytes, a color three bytes:
+//!   - `ChatLine`: kind 4, who said it (0 a player, 1 the server, 2 the bridge, 3 the bridge
+//!     saying how things stand, which takes the place of such a line just before it, 4 this
+//!     bridge's own player), the color, the name (empty but for a player), the text.
+//!   - `ChatView`: kind 5, flags (1 the chat is open, 2 the mouse rests on it, 4 large text),
+//!     the most lines shown while closed, the seconds each shows, the pages scrolled back in
+//!     two bytes, high byte first, the line being typed.
+//!   - `Notice`: kind 6, the color, the name, then what became of them, which may hold a line
+//!     end.
 
 use crate::client::Connection;
 use b3313_protocol::mods::{
@@ -57,11 +68,14 @@ pub const SECRET_VARIABLE: &str = "B3313_MOD_LINK_SECRET";
 /// The version of the link: raised by one whenever its frames, or the mod messages it carries,
 /// change, in the bridge and the recompiled game together (the game's `link_version` in
 /// `src/lua/lua_net.cpp`).
-const LINK_VERSION: u8 = 1;
+const LINK_VERSION: u8 = 2;
 const SECRET_SIZE: usize = 16;
 const KIND_HELLO: u8 = 1;
 const KIND_SESSION: u8 = 2;
 const KIND_REFUSED: u8 = 3;
+const KIND_CHAT_LINE: u8 = 4;
+const KIND_CHAT_VIEW: u8 = 5;
+const KIND_NOTICE: u8 = 6;
 /// The longest frame: every mod message fits a bundle.
 const FRAME_MOST: usize = MAX_BUNDLE_SIZE;
 /// The most of a lane's items that a game keeps sent and not yet taken, each counted as the
@@ -447,6 +461,65 @@ pub struct ModLink {
     pace: Pace,
     /// Turns taken, which lane goes first goes by.
     turns: usize,
+    /// Whether the game linked now is yet to be given the whole chat.
+    chat_owed: bool,
+}
+
+/// Puts text at a frame's end, cut at a character's start to what the frame has room for.
+fn put_text(frame: &mut Vec<u8>, text: &str) {
+    let room = FRAME_MOST.saturating_sub(frame.len());
+    let mut end = text.len().min(room);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    frame.extend_from_slice(text.get(..end).unwrap_or_default().as_bytes());
+}
+
+/// Puts a name, its length in a byte before it: a name is far shorter than that allows.
+fn put_name(frame: &mut Vec<u8>, name: &str) {
+    let mut end = name.len().min(usize::from(u8::MAX));
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let name = name.get(..end).unwrap_or_default();
+    frame.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
+    frame.extend_from_slice(name.as_bytes());
+}
+
+/// The `ChatLine` frame of a line.
+pub(crate) fn chat_line_frame(line: &crate::game_chat::Line) -> Vec<u8> {
+    use crate::game_chat::Speaker;
+    let (who, color, name) = match &line.speaker {
+        Speaker::Player { name, color } => (0, *color, name.as_str()),
+        Speaker::Server => (1, [0; 3], ""),
+        Speaker::Bridge if line.status => (3, [0; 3], ""),
+        Speaker::Bridge => (2, [0; 3], ""),
+        Speaker::Me { name, color } => (4, *color, name.as_str()),
+    };
+    let mut frame = vec![KIND_CHAT_LINE, who];
+    frame.extend_from_slice(&color);
+    put_name(&mut frame, name);
+    put_text(&mut frame, &line.text);
+    frame
+}
+
+/// The `Notice` frame of a popup.
+pub(crate) fn notice_frame(notice: &crate::game_chat::Notice) -> Vec<u8> {
+    let mut frame = vec![KIND_NOTICE];
+    frame.extend_from_slice(&notice.color);
+    put_name(&mut frame, &notice.name);
+    put_text(&mut frame, &notice.words);
+    frame
+}
+
+/// The `ChatView` frame of what the game shows of the chat besides its lines.
+pub(crate) fn chat_view_frame(view: &crate::game_chat::View) -> Vec<u8> {
+    let flags =
+        u8::from(view.draft.is_some()) | u8::from(view.hovering) << 1 | u8::from(view.large) << 2;
+    let mut frame = vec![KIND_CHAT_VIEW, flags, view.lines_most, view.seconds];
+    frame.extend_from_slice(&view.pages_back.to_be_bytes());
+    put_text(&mut frame, view.draft.as_deref().unwrap_or_default());
+    frame
 }
 
 impl ModLink {
@@ -472,6 +545,36 @@ impl ModLink {
                 at: now,
             },
             turns: 0,
+            chat_owed: false,
+        }
+    }
+
+    /// Whether a game holds the link and has been told its number, so that it may be given the
+    /// chat, which it then draws itself.
+    #[must_use]
+    pub fn draws_chat(&self) -> bool {
+        self.game.is_some() && self.told.is_some()
+    }
+
+    /// Whether the game linked now is yet to be given the whole chat: true once for each.
+    pub fn take_chat_owed(&mut self) -> bool {
+        std::mem::take(&mut self.chat_owed)
+    }
+
+    /// Gives the game frames of the chat (`crate::game_chat`), if it may be given them.
+    pub fn tell_chat(&mut self, frames: &[Vec<u8>]) {
+        if !self.draws_chat() {
+            return;
+        }
+        let Some(game) = self.game.as_mut() else {
+            return;
+        };
+        let told = frames
+            .iter()
+            .try_for_each(|frame| game.queue(frame))
+            .and_then(|()| game.write());
+        if told.is_err() {
+            self.lose_game();
         }
     }
 
@@ -581,6 +684,7 @@ impl ModLink {
     /// A game proved itself: it is told its number, and whatever an earlier one ran is left
     /// first, so that this one begins in new rounds.
     fn game_proven(&mut self) {
+        self.chat_owed = true;
         self.told = None;
         self.lanes.clear();
         self.applied.clear();

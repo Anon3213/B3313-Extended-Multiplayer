@@ -204,6 +204,12 @@ impl Draft {
         self.sent.push(sent.to_owned());
     }
 
+    /// The line being typed, if one is, as a game that draws its own field for it shows it.
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        self.line.as_deref()
+    }
+
     /// Closes the chat and forgets the line, as when the player turns to another window.
     pub fn close(&mut self) {
         self.line = None;

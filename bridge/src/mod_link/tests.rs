@@ -3,10 +3,10 @@
 //! for.
 
 use super::{
-    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_HELLO, KIND_REFUSED,
-    KIND_SESSION, LANE_BYTES_HELD, LINK_VERSION, MARIO_EVERY, MESSAGE_EVERY, MESSAGES_AT_ONCE,
-    ModLink, ModListener, OUT_AGAIN_AFTER, PENDING_MOST, Pace, RUN_AGAIN_AFTER, SECRET_VARIABLE,
-    ToServer,
+    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_CHAT_LINE, KIND_CHAT_VIEW,
+    KIND_HELLO, KIND_REFUSED, KIND_SESSION, LANE_BYTES_HELD, LINK_VERSION, MARIO_EVERY,
+    MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener, OUT_AGAIN_AFTER, PENDING_MOST, Pace,
+    RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
 };
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, Key, MARIO_BYTES, ModId, ModMessage, Out, Share, Table, Value};
@@ -775,6 +775,60 @@ fn a_bridge_joined_again_has_the_game_begin_anew() -> io::Result<()> {
     assert_eq!(server.take(), vec![list_of(1, 2)]);
     link.turn(&mut server, Vec::new(), now + OUT_AGAIN_AFTER * 2);
     assert_eq!(server.take(), Vec::new());
+    Ok(())
+}
+
+/// The chat is given only to a game that was told its number, and goes to it in whole frames, in
+/// order.
+#[test]
+fn chat_frames_reach_a_game_only_after_its_number_and_in_order() -> io::Result<()> {
+    let now = Instant::now();
+    let mut link = ModLink::new(ModListener::open()?, now);
+    let mut server = Server::new();
+    let hi = vec![KIND_CHAT_LINE, 1, 0, 0, 0, 0, b'h', b'i'];
+    let view = vec![KIND_CHAT_VIEW, 0, 6, 5, 0, 0];
+
+    link.tell_chat(std::slice::from_ref(&hi));
+    assert!(!link.draws_chat(), "no game yet");
+    let mut game = proven(&mut link, &mut server, now)?;
+    assert!(link.draws_chat());
+    assert_eq!(game.frame(), None, "what was given before it is gone");
+
+    // Linked anew, the game is yet to be told its number, and is given nothing before it.
+    let mut link = link.joined_again();
+    assert!(!link.draws_chat());
+    link.tell_chat(std::slice::from_ref(&hi));
+    link.turn(&mut server, Vec::new(), now);
+    assert_eq!(game.frame(), Some(vec![KIND_SESSION, server.me.get()]));
+    assert_eq!(game.frame(), None);
+
+    assert!(link.draws_chat());
+    link.tell_chat(&[hi.clone(), view.clone()]);
+    assert_eq!(game.frame(), Some(hi));
+    assert_eq!(game.frame(), Some(view));
+    Ok(())
+}
+
+/// A game that proves itself is owed every line kept, once; so is the next, when the first is
+/// lost.
+#[test]
+fn each_game_that_links_is_owed_the_whole_chat_once() -> io::Result<()> {
+    let now = Instant::now();
+    let mut link = ModLink::new(ModListener::open()?, now);
+    let mut server = Server::new();
+    assert!(!link.take_chat_owed(), "no game");
+
+    let game = proven(&mut link, &mut server, now)?;
+    assert!(link.take_chat_owed());
+    assert!(!link.take_chat_owed(), "once");
+
+    drop(game);
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.game.is_none()
+    }));
+    assert!(!link.take_chat_owed());
+    let _next = proven(&mut link, &mut server, now)?;
+    assert!(link.take_chat_owed());
     Ok(())
 }
 

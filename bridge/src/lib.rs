@@ -15,6 +15,7 @@ pub mod emulator;
 pub mod files;
 pub mod game;
 #[cfg(any(windows, target_os = "linux"))]
+mod game_chat;
 mod game_mode;
 pub mod game_setup;
 pub mod host;

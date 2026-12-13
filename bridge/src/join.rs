@@ -586,6 +586,12 @@ impl Request {
                 let link = ModListener::open()?;
                 let mut environment = link.environment()?.to_vec();
                 environment.extend_from_slice(session_mods);
+                // Its chat is drawn in Super Mario 64's own letters, which B3313's ROM has
+                // only in a form made hard to read on purpose: the player's own ROM has them.
+                let sm64_rom = (self.sources.as_ref()).and_then(|(sm64, _)| {
+                    std::path::absolute(sm64).ok()?.to_str().map(str::to_owned)
+                });
+                environment.extend(sm64_rom.map(|path| (crate::recomp::SM64_ROM_VARIABLE, path)));
                 let pid = recomp.start(&self.rom, &log, &environment)?;
                 Ok::<_, io::Error>((pid, true, Some(link)))
             };

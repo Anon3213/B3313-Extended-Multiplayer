@@ -437,10 +437,14 @@ impl Session {
         &mut self,
         mailbox: &Mailbox<M>,
         connection: &Connection,
+        people: &mut People,
         now: Instant,
     ) -> io::Result<()> {
         let me = connection.player();
         let players = self.interpolator.sample(now);
+        // For the popups of a game that draws the chat: who went where.
+        let others = crate::assist::named(people, me, &players);
+        people.note_places(&others, self.place);
         apply_snapshot(mailbox, me, &players, &mut self.shown)?;
         let order = name_order(me, self.here.as_ref(), &players);
         self.names_told.tell(mailbox, order, now)?;
@@ -745,7 +749,7 @@ impl Session {
         // left in the past would have the loop spin while the game is not ready.
         let frame_due = self.frames.is_due(now);
         if ready && frame_due {
-            self.draw(mailbox, connection, now)?;
+            self.draw(mailbox, connection, people, now)?;
         }
         // Waiting in `poll` paces the loop, and times pongs as they arrive.
         let mut received = connection.poll(self.sends.next().min(self.frames.next()))?;
@@ -758,6 +762,13 @@ impl Session {
             self.take_world(mailbox, world)?;
         }
         people.receive(connection.player(), &mut received, events);
+        // A recompiled game linked to the bridge draws the chat itself, from the lines whole.
+        let mods = self.mods.as_mut().filter(|mods| mods.draws_chat());
+        people.set_game_draws(mods.is_some());
+        if let Some(mods) = mods {
+            let whole = mods.take_chat_owed();
+            mods.tell_chat(&people.game_chat_frames(whole, over_chat));
+        }
         if ready {
             people.show(mailbox, connection.player(), now, over_chat)?;
         }
