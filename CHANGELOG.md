@@ -40,6 +40,13 @@ It does not play with the versions before it: its servers and players' programs 
   panel and `b3313-bridge play --recomp` start the recompiled game with a private link on
   your own PC to pass its mods' data on through; the game's side of it comes with a later
   release of B3313 Recompiled.
+- **The recompiled game's chat looks as sm64coopdx's does.** The player's program now gives
+  the recompiled game the session's chat whole, and the game draws it itself: each line in a
+  box at the lower left, names in their players' colors, the whole history while you type,
+  and popups at the upper right when a player connects, leaves, dies, or comes into your level
+  or leaves it, with sm64coopdx's sounds, in Super Mario 64's own lettering read from your
+  ROM. It needs a later release of B3313 Recompiled; with an older one, and in the emulator,
+  the chat is as it was.
 - **A server can offer its mods.** The `mods_folder` setting (**Mods offered** on **Server
   settings**) names a folder of Lua mods, laid out as the game's `lua-mods`, to offer the
   players who lack them: up to 32, 1 MB each and 4 MB in all. As a player joins with the

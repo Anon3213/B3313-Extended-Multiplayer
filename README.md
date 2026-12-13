@@ -116,6 +116,12 @@ the same name, and keeps its saved values apart from yours; it is kept in `serve
 the panel's folder, so it is fetched only once. The mod list in the game marks it as the
 server's. Running them needs a release of B3313 Recompiled newer than 0.3.0.
 
+In the recompiled game the chat and the news of players look as they do in sm64coopdx: each
+line in a box of its own at the lower left, the whole history behind the line you type, and
+a box at the upper right when someone connects, leaves, dies or moves to your level or away
+from it, all in Super Mario 64's own lettering, read from your ROM. That too needs a release
+newer than 0.3.0; an older one, and the emulator, show the chat as before.
+
 A bot can't take the recompiled game's picture, and it can't
 join a server that keeps the save its players play. Where one of B3313's own traps stops the
 game, the emulator freezes and the recompiled program closes.
