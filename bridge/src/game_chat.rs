@@ -243,12 +243,14 @@ impl GameChat {
         }
     }
 
-    /// Pages the open chat back through older lines, or forward again.
+    /// Pages the open chat back through older lines, or forward again. A page of the game's is
+    /// as high as its highest line, so no more pages than lines are ever needed to reach the
+    /// oldest; the game stops at the oldest where fewer are.
     pub(crate) fn page(&mut self, older: bool) {
         self.pages_back = if older {
             self.pages_back
                 .saturating_add(1)
-                .min(u16::try_from(LINES_KEPT).unwrap_or(u16::MAX))
+                .min(u16::try_from(self.lines.len()).unwrap_or(u16::MAX))
         } else {
             self.pages_back.saturating_sub(1)
         };
@@ -518,13 +520,19 @@ mod tests {
     }
 
     #[test]
-    fn paging_back_stops_at_the_newest_and_closing_returns_there() {
+    fn paging_back_stops_at_the_newest_and_the_oldest_and_closing_returns_there() {
         let mut chat = drawing();
+        chat.page(true);
+        assert_eq!(chat.pages_back(), 0, "nothing to page back to");
+        for text in ["one", "two"] {
+            chat.add(bridge_line(text, false));
+        }
         chat.page(false);
         assert_eq!(chat.pages_back(), 0);
-        chat.page(true);
-        chat.page(true);
-        assert_eq!(chat.pages_back(), 2);
+        for _ in 0..5 {
+            chat.page(true);
+        }
+        assert_eq!(chat.pages_back(), 2, "no more pages than lines");
         chat.page_to_newest();
         assert_eq!(chat.pages_back(), 0);
     }
