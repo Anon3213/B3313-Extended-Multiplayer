@@ -263,7 +263,7 @@ fn take_player_input(
         let held = keyboard.is_settling(now);
         people.take_keys(keys, held, playing, connection, now);
     }
-    pointer.is_some_and(|pointer| pointer.is_over_chat(people.chat_size(), now))
+    pointer.is_some_and(|pointer| pointer.is_over_chat(people.drawn_chat(), now))
 }
 
 /// Why a session's step stopped short: the game was started again where it was as another

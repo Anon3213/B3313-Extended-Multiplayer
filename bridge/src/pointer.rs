@@ -10,16 +10,53 @@ use crate::text::ChatSize;
 /// The game's picture, which the emulator draws as large as its window holds, in the middle.
 const PICTURE_WIDTH: f64 = 320.0;
 const PICTURE_HEIGHT: f64 = 240.0;
-/// Where the chat is in the picture, with a little room around it: from the left edge to past
-/// its box's right side, and from above its sixth row to the bottom, in each size of text, as
-/// `TrollEngine/Multiplayer/people.c` lays it out.
+/// Where the ROM's chat is in the picture, with a little room around it: from the left edge to
+/// past its box's right side, and from above its sixth row to the bottom, in each size of text,
+/// as `TrollEngine/Multiplayer/people.c` lays it out.
 const CHAT_RIGHT: [f64; 2] = [227.0, 275.0];
 const CHAT_TOP_FROM_BOTTOM: [f64; 2] = [125.0, 215.0];
+/// The chat box a linked recompiled game draws in sm64coopdx's measures (the fork's
+/// `src/lua/lua_overlay.cpp`): 600 by 400 of its units at the lower left, a unit being a pixel
+/// of a window 1080 high, and half as large again in large text.
+const GAME_CHAT_WIDTH: f64 = 600.0 * PICTURE_HEIGHT / 1080.0;
+const GAME_CHAT_HEIGHT: f64 = 400.0 * PICTURE_HEIGHT / 1080.0;
+const GAME_CHAT_LARGE: f64 = 1.5;
 
-/// Whether the point (`x`, `y`) of a window's inside, `width` by `height`, falls on the chat's
-/// corner of the game's picture in text of `size`.
+/// Which chat is drawn, and so where the pointer finds it: the ROM's, or the one a recompiled
+/// game linked to the session draws itself; each in its size of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chat {
+    Rom(ChatSize),
+    Game(ChatSize),
+}
+
+impl Chat {
+    /// How far right and how far up from the picture's lower left corner the chat reaches, in
+    /// the game's pixels.
+    fn reach(self) -> (f64, f64) {
+        match self {
+            Self::Rom(size) => {
+                let index = usize::from(size == ChatSize::Large);
+                let right = CHAT_RIGHT.get(index).copied().unwrap_or_default();
+                let top = CHAT_TOP_FROM_BOTTOM.get(index).copied().unwrap_or_default();
+                (right, top)
+            }
+            Self::Game(size) => {
+                let scale = if size == ChatSize::Large {
+                    GAME_CHAT_LARGE
+                } else {
+                    1.0
+                };
+                (GAME_CHAT_WIDTH * scale, GAME_CHAT_HEIGHT * scale)
+            }
+        }
+    }
+}
+
+/// Whether the point (`x`, `y`) of a window's inside, `width` by `height`, falls on the
+/// chat's corner of the game's picture.
 #[must_use]
-pub fn is_over_chat(width: i32, height: i32, x: i32, y: i32, size: ChatSize) -> bool {
+pub fn is_over_chat(width: i32, height: i32, x: i32, y: i32, chat: Chat) -> bool {
     if width <= 0 || height <= 0 {
         return false;
     }
@@ -29,9 +66,7 @@ pub fn is_over_chat(width: i32, height: i32, x: i32, y: i32, size: ChatSize) -> 
     let top = (height - PICTURE_HEIGHT * scale) / 2.0;
     let across = (f64::from(x) - left) / scale;
     let up = PICTURE_HEIGHT - (f64::from(y) - top) / scale;
-    let index = usize::from(size == ChatSize::Large);
-    let right = CHAT_RIGHT.get(index).copied().unwrap_or_default();
-    let chat_top = CHAT_TOP_FROM_BOTTOM.get(index).copied().unwrap_or_default();
+    let (right, chat_top) = chat.reach();
     (0.0..=right).contains(&across) && (0.0..=chat_top).contains(&up)
 }
 
@@ -46,8 +81,7 @@ pub use system::X11Pointer as SystemPointer;
 
 #[cfg(target_os = "linux")]
 mod system {
-    use super::{LOOK_EVERY, is_over_chat};
-    use crate::text::ChatSize;
+    use super::{Chat, LOOK_EVERY, is_over_chat};
     use crate::x11::Display;
     use std::time::Instant;
     use x11rb::protocol::xproto::ConnectionExt as _;
@@ -79,11 +113,11 @@ mod system {
 
         /// Whether the pointer rests on the chat's corner of the emulator's game window, as of
         /// a moment ago at most.
-        pub fn is_over_chat(&mut self, size: ChatSize, now: Instant) -> bool {
+        pub fn is_over_chat(&mut self, chat: Chat, now: Instant) -> bool {
             match self.last {
                 Some((over, at)) if now.saturating_duration_since(at) < LOOK_EVERY => over,
                 _ => {
-                    let over = self.look(size).unwrap_or(false);
+                    let over = self.look(chat).unwrap_or(false);
                     self.last = Some((over, now));
                     over
                 }
@@ -93,7 +127,7 @@ mod system {
         /// Follows the windows under the pointer down from the screen's root to the first that
         /// is the game's, and asks where in it the pointer is. Only a window shown on the
         /// screen is ever under it, so a minimized one is not.
-        fn look(&self, size: ChatSize) -> Option<bool> {
+        fn look(&self, chat: Chat) -> Option<bool> {
             let mut window = self.display.pointer(self.display.root)?.child;
             for _ in 0..DEEPEST {
                 if window == 0 {
@@ -113,7 +147,7 @@ mod system {
                         i32::from(inside.height),
                         i32::from(pointer.win_x),
                         i32::from(pointer.win_y),
-                        size,
+                        chat,
                     ));
                 }
                 window = pointer.child;
@@ -125,6 +159,7 @@ mod system {
     #[cfg(test)]
     mod tests {
         use super::X11Pointer;
+        use crate::pointer::Chat;
         use crate::text::ChatSize;
         use std::time::{Duration, Instant};
 
@@ -170,10 +205,11 @@ mod system {
             let mut pointer = X11Pointer::open(std::process::id()).ok_or("no X server")?;
             let now = Instant::now();
             move_to(40, 460)?;
-            assert!(pointer.is_over_chat(ChatSize::Normal, now));
+            let chat = Chat::Rom(ChatSize::Normal);
+            assert!(pointer.is_over_chat(chat, now));
             move_to(40, 100)?;
             let later = now + Duration::from_secs(1);
-            assert!(!pointer.is_over_chat(ChatSize::Normal, later), "the HUD");
+            assert!(!pointer.is_over_chat(chat, later), "the HUD");
             Ok(())
         }
     }
@@ -181,8 +217,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use super::{LOOK_EVERY, is_over_chat};
-    use crate::text::ChatSize;
+    use super::{Chat, LOOK_EVERY, is_over_chat};
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
@@ -209,18 +244,18 @@ mod system {
 
         /// Whether the pointer rests on the chat's corner of the emulator's game window, as of
         /// a moment ago at most.
-        pub fn is_over_chat(&mut self, size: ChatSize, now: Instant) -> bool {
+        pub fn is_over_chat(&mut self, chat: Chat, now: Instant) -> bool {
             match self.last {
                 Some((over, at)) if now.saturating_duration_since(at) < LOOK_EVERY => over,
                 _ => {
-                    let over = self.look(size);
+                    let over = self.look(chat);
                     self.last = Some((over, now));
                     over
                 }
             }
         }
 
-        fn look(&self, size: ChatSize) -> bool {
+        fn look(&self, chat: Chat) -> bool {
             let mut point = POINT { x: 0, y: 0 };
             // SAFETY: `point` is valid for one write.
             if unsafe { GetCursorPos(&raw mut point) } == 0 {
@@ -255,19 +290,19 @@ mod system {
             if unsafe { ScreenToClient(window, &raw mut point) } == 0 {
                 return false;
             }
-            is_over_chat(inside.right, inside.bottom, point.x, point.y, size)
+            is_over_chat(inside.right, inside.bottom, point.x, point.y, chat)
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_over_chat;
+    use super::{Chat, is_over_chat};
     use crate::text::ChatSize;
 
     #[test]
     fn the_chat_is_the_lower_left_of_the_picture_however_the_window_is_shaped() {
-        let normal = ChatSize::Normal;
+        let normal = Chat::Rom(ChatSize::Normal);
         // A window the picture fills: 2 window pixels to one of the game's.
         assert!(is_over_chat(640, 480, 40, 460, normal));
         assert!(is_over_chat(640, 480, 400, 300, normal));
@@ -281,8 +316,32 @@ mod tests {
         assert!(is_over_chat(1280, 480, 360, 460, normal));
         // Large text reaches higher and further right.
         assert!(!is_over_chat(640, 480, 40, 150, normal));
-        assert!(is_over_chat(640, 480, 40, 150, ChatSize::Large));
-        assert!(is_over_chat(640, 480, 520, 460, ChatSize::Large));
+        let large = Chat::Rom(ChatSize::Large);
+        assert!(is_over_chat(640, 480, 40, 150, large));
+        assert!(is_over_chat(640, 480, 520, 460, large));
         assert!(!is_over_chat(0, 0, 0, 0, normal));
+    }
+
+    #[test]
+    fn a_game_that_draws_the_chat_is_over_its_box_alone() {
+        // sm64coopdx's box: 600 by 400 of a window 1080 high, so about 133 by 89 of the
+        // game's pixels, 266 by 178 here.
+        let normal = Chat::Game(ChatSize::Normal);
+        assert!(is_over_chat(640, 480, 40, 460, normal));
+        assert!(is_over_chat(640, 480, 260, 310, normal));
+        assert!(
+            !is_over_chat(640, 480, 300, 460, normal),
+            "right of the box, where the ROM's chat reaches"
+        );
+        assert!(
+            !is_over_chat(640, 480, 40, 280, normal),
+            "above the box, where the ROM's chat reaches"
+        );
+        // Large text has a box half as large again: 400 by 267 here.
+        let large = Chat::Game(ChatSize::Large);
+        assert!(is_over_chat(640, 480, 380, 460, large));
+        assert!(is_over_chat(640, 480, 40, 230, large));
+        assert!(!is_over_chat(640, 480, 420, 460, large));
+        assert!(!is_over_chat(640, 480, 40, 200, large));
     }
 }

@@ -451,6 +451,16 @@ impl People {
         self.size
     }
 
+    /// Which chat the game shows, and in what size: the ROM's, or the one a linked recompiled
+    /// game draws itself, so that the pointer is looked for over the one drawn.
+    pub(crate) const fn drawn_chat(&self) -> crate::pointer::Chat {
+        if self.game_chat.draws() {
+            crate::pointer::Chat::Game(self.size)
+        } else {
+            crate::pointer::Chat::Rom(self.size)
+        }
+    }
+
     /// Whether the roster lists a player other than `me` whose name `shown` leaves out, and
     /// the game may so be drawing a name a picture is not to have.
     pub(crate) fn has_names_beyond(&self, shown: &Shown, me: PlayerId) -> bool {
