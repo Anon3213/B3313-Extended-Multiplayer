@@ -47,6 +47,11 @@ It does not play with the versions before it: its servers and players' programs 
   or leaves it, with sm64coopdx's sounds, in Super Mario 64's own lettering read from your
   ROM. It needs a later release of B3313 Recompiled; with an older one, and in the emulator,
   the chat is as it was.
+- **The recompiled game's list of players and names look as sm64coopdx's do.** Holding D-pad
+  down, or Tab, shows the players in a panel in sm64coopdx's style, with the crown and the
+  shield before the host's and the moderators' names, and the names over the others' Marios
+  are sm64coopdx's, outlined, shrinking with distance, with their health over them. It needs
+  the same later release of B3313 Recompiled.
 - **A server can offer its mods.** The `mods_folder` setting (**Mods offered** on **Server
   settings**) names a folder of Lua mods, laid out as the game's `lua-mods`, to offer the
   players who lack them: up to 32, 1 MB each and 4 MB in all. As a player joins with the

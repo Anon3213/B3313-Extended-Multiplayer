@@ -17,6 +17,8 @@ pub mod game;
 #[cfg(any(windows, target_os = "linux"))]
 mod game_chat;
 mod game_mode;
+#[cfg(any(windows, target_os = "linux"))]
+mod game_people;
 pub mod game_setup;
 pub mod host;
 pub mod interpolation;

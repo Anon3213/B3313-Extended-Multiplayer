@@ -8,12 +8,15 @@
 //!
 //! A recompiled game linked to the bridge draws the chat itself, from the lines whole
 //! (`crate::game_chat`): the rows are still written, but the game's own code is told to show
-//! none of them, so it can take them up again at once if the link is lost.
+//! none of them, so it can take them up again at once if the link is lost. It draws the list
+//! of players and the names over them too (`crate::game_people`), and meanwhile the others'
+//! names are written empty, so that the game's own code draws none.
 
 use crate::bots::Shown;
 use crate::client::{Connection, Received, player_for, slot_for};
 use crate::game_chat::{self, GameChat, Line, Speaker};
 use crate::game_mode::GameMode;
+use crate::game_people::{Listed, Players, PlayersTold};
 use crate::mailbox::{self, CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
 use crate::ram::ProcessMemory;
 use crate::session::{Event, Input, Options};
@@ -133,8 +136,18 @@ pub(crate) struct People {
     /// told it, which the time changes once a second.
     timer: TimerShown,
     told_own_row: Option<String>,
-    /// The chat whole, for a game that draws it itself.
+    /// The chat whole, and who is here as it was last told, for a game that draws them itself.
     game_chat: GameChat,
+    players_told: PlayersTold,
+}
+
+/// How the game is to call a player of the roster.
+enum Called {
+    /// Not at all: a hider in a seeker's game, who is neither seen nor listed there.
+    Hidden,
+    /// By their number, as a bot is told of them, while a picture is to keep their name back.
+    Number(String),
+    Name,
 }
 
 /// The others' health as the game shows it after their names (`/health` turns it on and off):
@@ -363,22 +376,33 @@ impl People {
             timer: TimerShown::new(options.timer),
             told_own_row: None,
             game_chat: GameChat::default(),
+            players_told: PlayersTold::default(),
         }
     }
 
-    /// Says whether a game linked to the bridge draws the chat itself from now on, which the
-    /// game's own code is then told not to.
+    /// Says whether a game linked to the bridge draws the chat, the list of players and the
+    /// names over them itself from now on, which the game's own code is then told not to.
     pub(crate) fn set_game_draws(&mut self, draws: bool) {
         if self.game_chat.set_draws(draws) {
             self.told_draft = None;
             self.told_view = None;
+            // The others' names, which the game's own code draws only while the game does not.
+            self.told_game = None;
+            self.players_told.forget();
         }
     }
 
-    /// The frames that give a game that draws the chat what is new of it (`crate::game_chat`):
-    /// every line kept if it is `whole`, as for one linked anew. `hovering` says the mouse
-    /// rests on the chat.
-    pub(crate) fn game_chat_frames(&mut self, whole: bool, hovering: bool) -> Vec<Vec<u8>> {
+    /// The frames that give a game that draws the chat and the players what is new of them
+    /// (`crate::game_chat`, `crate::game_people`): everything if it is `whole`, as for one
+    /// linked anew, the game's own player being `me`. `hovering` says the mouse rests on the
+    /// chat.
+    pub(crate) fn game_frames(
+        &mut self,
+        whole: bool,
+        hovering: bool,
+        me: PlayerId,
+        now: Instant,
+    ) -> Vec<Vec<u8>> {
         let view = game_chat::View {
             draft: self.draft.text().map(str::to_owned),
             hovering,
@@ -387,7 +411,54 @@ impl People {
             seconds: u8::try_from(self.shown_for.as_secs()).unwrap_or(u8::MAX),
             pages_back: self.game_chat.pages_back(),
         };
-        self.game_chat.frames(whole, view)
+        let mut frames = self.game_chat.frames(whole, view);
+        let players = self.game_players(me, now);
+        frames.extend(self.players_told.frame(whole, players));
+        frames
+    }
+
+    /// How the game is to call `entry` in the game of `me`.
+    fn called(&self, me: PlayerId, entry: &RosterEntry) -> Called {
+        if self.game.hides(me, entry.player) {
+            return Called::Hidden;
+        }
+        let shown = self.names_shown.as_ref();
+        if shown.is_some_and(|shown| !shown.shows(entry.name.as_str())) {
+            Called::Number(player_label(entry.player))
+        } else {
+            Called::Name
+        }
+    }
+
+    /// Everyone in the session as a game that draws the list is told of them, `me` first.
+    fn game_players(&self, me: PlayerId, now: Instant) -> Players {
+        let row = |entry: &RosterEntry, name: String, after: String| Listed {
+            slot: slot_for(me, entry.player),
+            role: entry.role,
+            color: entry.outfit.cap(),
+            name,
+            after,
+        };
+        let mine = self.roster.iter().filter(|entry| entry.player == me);
+        let others = self.roster.iter().filter(|entry| entry.player != me);
+        let rows = (mine.map(|entry| {
+            let after = self.timer.own_after(me, now);
+            row(entry, entry.name.as_str().to_owned(), after)
+        }))
+        .chain(others.filter_map(|entry| match self.called(me, entry) {
+            Called::Hidden => None,
+            Called::Number(number) => Some(row(entry, number, String::new())),
+            Called::Name => Some(row(
+                entry,
+                entry.name.as_str().to_owned(),
+                self.timer.after_name(entry.player),
+            )),
+        }))
+        .collect();
+        Players {
+            health_shown: self.health.shown,
+            rows,
+        }
     }
 
     /// Notes where the others are, as the session draws them, with this player in `mine`, for
@@ -865,15 +936,15 @@ impl People {
             && let Some(own_row) = own_row.map(str::to_owned)
         {
             // A player whose name is kept from a picture has their number in the game, and a
-            // hider in a seeker's game has nothing at all over their Mario.
-            let shown = self.names_shown.as_ref();
+            // hider in a seeker's game has nothing at all over their Mario. Nor has anyone
+            // while the game draws the names itself (`crate::game_people`).
+            let game_names_them = self.game_chat.draws();
             let numbers: Vec<Option<String>> = (self.roster.iter())
-                .map(|entry| {
-                    if self.game.hides(me, entry.player) {
-                        return Some(String::new());
-                    }
-                    let hidden = shown.is_some_and(|shown| !shown.shows(entry.name.as_str()));
-                    hidden.then(|| player_label(entry.player))
+                .map(|entry| match self.called(me, entry) {
+                    _ if game_names_them => Some(String::new()),
+                    Called::Hidden => Some(String::new()),
+                    Called::Number(number) => Some(number),
+                    Called::Name => None,
                 })
                 .collect();
             // A name drawn is given the player's health and stars after it; one kept back,
@@ -1182,6 +1253,79 @@ mod tests {
             during,
             ["Mario", "Peach"],
             "a hider sees the seekers' names"
+        );
+        Ok(())
+    }
+
+    /// A linked game that draws the players is told who is here, its own player first and a
+    /// hider left out of a seeker's list, and again only when that changes; meanwhile the
+    /// game's own code is given no names to draw, and has them back once the game stops.
+    #[test]
+    fn a_game_that_draws_the_players_is_told_them_and_its_own_code_draws_no_names() -> io::Result<()>
+    {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let me = PlayerId::new(0).ok_or_else(|| io::Error::other("no player 0"))?;
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let entry = |number: u8, name: &str, role| {
+            let player = PlayerId::new(number)?;
+            Some(RosterEntry {
+                player,
+                role,
+                outfit: Outfit::of_player(player),
+                name: b3313_protocol::Name::new(name)?,
+            })
+        };
+        let roster: Option<Vec<RosterEntry>> = [
+            entry(0, "Mario", b3313_protocol::Role::Player),
+            entry(1, "Luigi", b3313_protocol::Role::Player),
+            entry(2, "Peach", b3313_protocol::Role::Host),
+        ]
+        .into_iter()
+        .collect();
+        let mut received = crate::client::Received {
+            mode: Some(Some(hide_and_seek())),
+            roster,
+            ..Default::default()
+        };
+        people.receive(me, &mut received, &mut |_| {});
+        let names = |process: &crate::ram::testing::FakeProcess| -> io::Result<Vec<String>> {
+            let first = layout::len::MAILBOX_PEOPLE_OFFSET + layout::len::PEOPLE_NAMES_OFFSET;
+            (0..2)
+                .map(|slot| text_at(process, first + slot * layout::len::NAME_BYTES))
+                .collect()
+        };
+        let now = Instant::now();
+
+        people.set_game_draws(true);
+        people.show(&mailbox, me, now, false)?;
+        assert_eq!(
+            names(&process)?,
+            ["", ""],
+            "the game draws the names itself"
+        );
+        let frames = people.game_frames(true, false, me, now);
+        // Mario as the game's own (255), then Peach in slot 1 as the host (2); Luigi hides.
+        let mut players = vec![7, u8::from(people.health.shown), 255, 0];
+        players.extend_from_slice(&Outfit::of_player(me).cap());
+        players.extend_from_slice(b"\x05Mario\x00\x01\x02");
+        let peach = PlayerId::new(2).ok_or_else(|| io::Error::other("no player 2"))?;
+        players.extend_from_slice(&Outfit::of_player(peach).cap());
+        players.extend_from_slice(b"\x05Peach\x00");
+        assert_eq!(frames.last(), Some(&players));
+        let again = people.game_frames(false, false, me, now);
+        assert!(
+            !again.iter().any(|frame| frame.first() == Some(&7)),
+            "nothing changed, so nothing is told: {again:?}"
+        );
+
+        people.set_game_draws(false);
+        people.show(&mailbox, me, now, false)?;
+        assert_eq!(
+            names(&process)?,
+            ["", "Peach"],
+            "the game's own code names Peach again"
         );
         Ok(())
     }
@@ -1927,7 +2071,7 @@ mod tests {
         };
         people.receive(me, &mut received, &mut |_| {});
 
-        let frames = people.game_chat_frames(true, false);
+        let frames = people.game_frames(true, false, me, Instant::now());
         // Who, the cap's three bytes, the name's length and name, then the text.
         let mut player = vec![4, 0];
         player.extend_from_slice(&orange.cap());
