@@ -1,33 +1,23 @@
 //! A crash report's text, apart from gathering what goes in it, so that its form can be tested.
 
+use crate::preferences;
 use crate::system::{LocalTime, Memory};
+use b3313_server::config::{PATH_SETTINGS, SECRET_SETTINGS};
 use b3313_server::{Event, Trouble};
 use std::fmt::Write as _;
 use std::time::Duration;
 
-/// Settings whose values a report leaves out: the session's and the host's passwords in server
-/// settings, and in the panel's preferences remembered servers' passwords, the player's name,
-/// and the name invites give for the server, which leads to its owner's home.
-const LEFT_OUT_KEYS: [&str; 6] = [
-    "password",
-    "host_password",
-    "server_password",
-    "server_host_password",
-    "player_name",
-    "invite_name",
-];
-/// Settings that hold a path, of which a report gives only the file name: folders can name
+/// Whether a report leaves out the value of `key`, of server settings or the panel's
+/// preferences.
+fn is_left_out(key: &str) -> bool {
+    SECRET_SETTINGS.contains(&key) || preferences::PRIVATE_KEYS.contains(&key)
+}
+
+/// Whether `key` holds a path, of which a report gives only the file name: folders can name
 /// the user, as on another drive than their user folder.
-const PATH_KEYS: [&str; 8] = [
-    "ban_file",
-    "key_file",
-    "log_file",
-    "rom",
-    "sm64_rom",
-    "b3313_patch",
-    "recomp",
-    "recent_file",
-];
+fn is_path(key: &str) -> bool {
+    PATH_SETTINGS.contains(&key) || preferences::PATH_KEYS.contains(&key)
+}
 /// What a report keeps back, said at its end. Paths are cut to file names in the settings
 /// alone: elsewhere, as in what a failure says, only the user's folder is hidden.
 const SHARING: &str = "IP addresses, server names and your user folder are hidden in this \
@@ -524,10 +514,10 @@ pub fn for_sharing(text: &str) -> String {
             .map(|(key, value)| (key.trim(), value.trim()))
             .filter(|(key, value)| !key.starts_with('#') && !value.is_empty());
         match setting {
-            Some((key, _)) if LEFT_OUT_KEYS.contains(&key) => {
+            Some((key, _)) if is_left_out(key) => {
                 let _ = writeln!(kept, "{key} = (left out)");
             }
-            Some((key, path)) if PATH_KEYS.contains(&key) => {
+            Some((key, path)) if is_path(key) => {
                 let _ = writeln!(kept, "{key} = {}", file_name(path));
             }
             // A server the player joined, or where players reach the server run, by name or IP.

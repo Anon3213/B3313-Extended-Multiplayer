@@ -165,6 +165,12 @@ fn rule_of_setting(key: &str) -> Option<Rule> {
     Rule::ALL.into_iter().find(|rule| rule.word() == word)
 }
 
+/// The settings, of `SETTINGS` and `STANDALONE`, whose value is a secret, and those whose
+/// value is a path, which may name the user's folders: what is shared of a settings file
+/// leaves the first out and cuts the second to a file name.
+pub const SECRET_SETTINGS: [&str; 2] = ["password", "host_password"];
+pub const PATH_SETTINGS: [&str; 4] = ["ban_file", "key_file", "mods_folder", "log_file"];
+
 /// The settings only `b3313-server` reads, in the order `Config::format` writes them after
 /// `SETTINGS`. The control panel keeps its own for these, on its Overview and Preferences, and
 /// writes these back as it found them.
@@ -590,9 +596,19 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Keeping, Standalone};
+    use super::{
+        Config, Keeping, PATH_SETTINGS, SECRET_SETTINGS, SETTINGS, STANDALONE, Standalone,
+    };
     use b3313_protocol::{Rule, Rules};
     use std::time::Duration;
+
+    #[test]
+    fn the_secret_and_path_settings_are_settings() {
+        for key in SECRET_SETTINGS.iter().chain(&PATH_SETTINGS) {
+            let known = SETTINGS.iter().chain(&STANDALONE).any(|s| s.key == *key);
+            assert!(known, "{key}");
+        }
+    }
 
     #[test]
     fn settings_override_defaults_and_comments_are_ignored() {

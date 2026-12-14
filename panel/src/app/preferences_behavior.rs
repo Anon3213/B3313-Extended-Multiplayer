@@ -12,7 +12,7 @@ use crate::preferences::{
 use crate::theme::{Theme, scaled};
 use crate::widgets::{Button, Tone, card, card_header, switch};
 use b3313_bridge::text::ChatSize;
-use b3313_bridge::typing::{CHAT_LINES_MIN, DEFAULT_CHAT_LINES};
+use b3313_bridge::typing::{CHAT_LINES_MAX, CHAT_LINES_MIN};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 /// What Reset all puts back, and what it leaves, as `Preferences::reset` does.
@@ -225,7 +225,7 @@ impl Panel {
     /// How many rows of chat the game shows at once as lines arrive.
     fn render_chat_lines(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let chosen = self.preferences.chat_lines;
-        let choices = (CHAT_LINES_MIN..=DEFAULT_CHAT_LINES).map(|lines| {
+        let choices = (CHAT_LINES_MIN..=CHAT_LINES_MAX).map(|lines| {
             let tooltip = if lines == 1 {
                 "The game shows the newest row of chat alone".to_owned()
             } else {

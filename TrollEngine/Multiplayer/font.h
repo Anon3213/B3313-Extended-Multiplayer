@@ -8,8 +8,9 @@
 
 // The font names and chat are drawn in, as scripts/make_font.py packs it from the drawing in
 // Multiplayer/font.txt: each cell's advance, then a texture of MP_FONT_CELLS cells of
-// MP_CELL_WIDTH by MP_CELL_HEIGHT pixels (Multiplayer/mailbox.h), then two palettes. Cell n is the character 0x20 + n; a space is never drawn and 0x7F is no
-// character, so their cells hold the player list's two marks.
+// MP_CELL_WIDTH by MP_CELL_HEIGHT pixels (Multiplayer/mailbox.h), then two palettes. Cell n
+// is the character 0x20 + n; a space is never drawn and 0x7F is no character, so their cells
+// hold the player list's two marks.
 //
 // A glyph's pixel needs two bits, so the texture is two images in one, of FONT_LAYER_CELLS
 // cells each, 16 to a row: four bits a pixel, the first image's in the high two and the

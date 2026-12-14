@@ -15,8 +15,8 @@ use b3313_bridge::server_mods::Taking;
 use b3313_bridge::session::{End, Event};
 use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{
-    CHAT_LINES_MIN, CHAT_SECONDS_MAX, CHAT_SECONDS_MIN, DEFAULT_CHAT_LINES, chat_lines,
-    chat_seconds, key_or_off,
+    CHAT_LINES_MAX, CHAT_LINES_MIN, CHAT_SECONDS_MAX, CHAT_SECONDS_MIN, chat_lines, chat_seconds,
+    key_or_off,
 };
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
@@ -176,7 +176,7 @@ pub fn player_request(
     };
     let chat_lines = match chosen(flags.chat_lines.as_ref(), "B3313_CHAT_LINES") {
         Some(named) => chat_lines(&named)
-            .ok_or_else(|| format!("--chat-lines is {CHAT_LINES_MIN} to {DEFAULT_CHAT_LINES}"))?,
+            .ok_or_else(|| format!("--chat-lines is {CHAT_LINES_MIN} to {CHAT_LINES_MAX}"))?,
         None => saved.chat_lines,
     };
     let chat_size = match chosen(flags.chat_size.as_ref(), "B3313_CHAT_SIZE") {

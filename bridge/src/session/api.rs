@@ -48,7 +48,7 @@ pub struct Options {
     /// the bridge, in real time: the game's own rate varies with the emulator.
     pub chat_seconds: u8,
     /// How many of the chat's rows the game shows at once as lines arrive, from
-    /// `typing::CHAT_LINES_MIN` to `typing::DEFAULT_CHAT_LINES`, all of them; opening the chat
+    /// `typing::CHAT_LINES_MIN` to `typing::CHAT_LINES_MAX`, all of them; opening the chat
     /// shows all whatever this is.
     pub chat_lines: u8,
     /// Whether the mouse resting on the game's chat shows it, as opening it does.

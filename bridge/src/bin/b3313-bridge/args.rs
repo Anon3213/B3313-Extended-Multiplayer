@@ -343,12 +343,12 @@ mod tests {
     #[test]
     fn the_usage_names_the_limits_kept() {
         use b3313_bridge::typing::{
-            CHAT_LINES_MIN, CHAT_SECONDS_MAX, CHAT_SECONDS_MIN, DEFAULT_CHAT_LINES,
+            CHAT_LINES_MAX, CHAT_LINES_MIN, CHAT_SECONDS_MAX, CHAT_SECONDS_MIN,
         };
         let listen = b3313_server::config::DEFAULT_LISTEN;
         for named in [
             format!("--chat-seconds <{CHAT_SECONDS_MIN}-{CHAT_SECONDS_MAX}>"),
-            format!("--chat-lines <{CHAT_LINES_MIN}-{DEFAULT_CHAT_LINES}>"),
+            format!("--chat-lines <{CHAT_LINES_MIN}-{CHAT_LINES_MAX}>"),
             format!("--bots <1-{}>", super::bot_games::MOST),
             format!("{listen} unless given"),
             format!("0.0.0.0:{} lets in", listen.port()),

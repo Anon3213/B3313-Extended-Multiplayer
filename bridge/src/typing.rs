@@ -59,17 +59,18 @@ pub fn chat_seconds(named: &str) -> Option<u8> {
 }
 
 /// How many rows of chat the game shows at once as lines arrive, unless the player chooses
-/// fewer, and the fewest they may choose. Opening the chat, or resting the mouse on it, shows
-/// all of them whatever was chosen.
-pub const DEFAULT_CHAT_LINES: u8 = crate::mailbox::CHAT_SHOWN_MOST;
+/// fewer: the fewest and the most they may choose, and how many unless they do. Opening the
+/// chat, or resting the mouse on it, shows all of them whatever was chosen.
 pub const CHAT_LINES_MIN: u8 = 1;
+pub const CHAT_LINES_MAX: u8 = crate::mailbox::CHAT_SHOWN_MOST;
+pub const DEFAULT_CHAT_LINES: u8 = CHAT_LINES_MAX;
 
 /// The rows a player named for the chat to show at once, if they are a number that may be
 /// chosen.
 #[must_use]
 pub fn chat_lines(named: &str) -> Option<u8> {
     let lines = named.trim().parse().ok()?;
-    (CHAT_LINES_MIN..=DEFAULT_CHAT_LINES)
+    (CHAT_LINES_MIN..=CHAT_LINES_MAX)
         .contains(&lines)
         .then_some(lines)
 }

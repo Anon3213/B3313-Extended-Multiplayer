@@ -266,6 +266,7 @@ fn the_settings_and_preferences_as_written_share_nothing_private() {
         host_password: "crown jewels".to_owned(),
         ban_file: Some(PathBuf::from(r"D:\Private\bans.txt")),
         key_file: Some(PathBuf::from(r"D:\Private\server.key")),
+        mods_folder: Some(PathBuf::from(r"D:\Private\mods")),
         // Read from a file written for `b3313-server`, which the panel keeps as it found it.
         standalone: b3313_server::config::Standalone {
             invite_address: "weegee-home.duckdns.org:41313".to_owned(),

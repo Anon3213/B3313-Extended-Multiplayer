@@ -35,6 +35,18 @@ pub use window::{
 /// Settings files listed as recent.
 pub const RECENT_FILES: usize = 5;
 
+/// The preferences whose value is private, and those whose value is a path, which may name
+/// the user's folders: what is shared of the preferences leaves the first out and cuts the
+/// second to a file name. Private are remembered servers' passwords, the player's name, and
+/// the name invites give for the server, which leads to its owner's home.
+pub const PRIVATE_KEYS: [&str; 4] = [
+    "server_password",
+    "server_host_password",
+    "player_name",
+    "invite_name",
+];
+pub const PATH_KEYS: [&str; 5] = ["rom", "sm64_rom", "b3313_patch", "recomp", "recent_file"];
+
 /// How long tooltips stay, in seconds, unless the user chooses otherwise.
 pub const TOOLTIP_SECONDS_DEFAULT: u8 = 5;
 /// The longest the user can choose; past this a tooltip would just be in the way.

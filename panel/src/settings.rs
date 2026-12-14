@@ -459,6 +459,19 @@ mod tests {
         assert_eq!(rules, Ok(Rules::ALLOWED.with(Rule::Bots, false)));
     }
 
+    /// A field the editor masks or offers a file for is one the server says is a secret or a
+    /// path, so that a report hides it.
+    #[test]
+    fn the_editors_secrets_and_paths_are_the_servers() {
+        use b3313_server::config::{PATH_SETTINGS, SECRET_SETTINGS};
+        for field in GROUPS.iter().flat_map(|group| group.fields) {
+            let path = PATH_SETTINGS.contains(&field.key);
+            let secret = SECRET_SETTINGS.contains(&field.key);
+            assert_eq!(field.kind == FieldKind::Path, path, "{}", field.key);
+            assert_eq!(field.kind == FieldKind::Password, secret, "{}", field.key);
+        }
+    }
+
     #[test]
     fn the_editor_shows_every_setting_once() {
         let mut shown: Vec<&str> = GROUPS
