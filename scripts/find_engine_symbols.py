@@ -51,7 +51,7 @@ _VANILLA_ENGINE = (0x80378800, 0xF5580, 0x16D00)
 _AISEG1 = (0x80367460, 0x10C280, 0x113A0)
 _AISEG2 = (0x807E0000, 0x188440, 0x14000)
 _GLOBAL_STARS = (0x80560000, 0x3D0DC0, 0x10000)
-_SEGMENTS = (_MAIN, _VANILLA_ENGINE, _AISEG1, _AISEG2, _GLOBAL_STARS)
+SEGMENTS = (_MAIN, _VANILLA_ENGINE, _AISEG1, _AISEG2, _GLOBAL_STARS)
 # setup_game_memory's code that loads the two engine segments and then calls troll_setup.
 _LOADER = (0x80248A50, 0x34)
 _LOADER_WORDS = (
@@ -254,7 +254,7 @@ class Rom:
         self.data = data
 
     def offset(self, address: int) -> int:
-        for ram, rom, size in _SEGMENTS:
+        for ram, rom, size in SEGMENTS:
             if ram <= address < ram + size:
                 return address - ram + rom
         raise fail(f"{address:08X} is in none of the engine's segments")
@@ -415,7 +415,7 @@ def _check_segments(rom: Rom) -> None:
     address, _size = _LOADER
     words = tuple(rom.word(address + 4 * index) for index in range(len(_LOADER_WORDS)))
     if words != _LOADER_WORDS:
-        raise fail("this ROM loads the engine's segments differently; _SEGMENTS does not fit it")
+        raise fail("this ROM loads the engine's segments differently; SEGMENTS does not fit it")
 
 
 def _free_end(rom: Rom, segment: tuple[int, int, int]) -> tuple[int, int]:

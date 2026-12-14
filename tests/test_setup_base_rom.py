@@ -1,5 +1,7 @@
+import re
 import struct
 import zlib
+from pathlib import Path
 
 import pytest
 from setup_base_rom import (
@@ -107,3 +109,19 @@ def test_unshift_removes_marker_and_restores_dma_code() -> None:
 def test_unshift_rejects_rom_without_marker() -> None:
     with pytest.raises(SystemExit, match="marker"):
         unshift(bytes(SHIFT_MARKER_OFFSET + 0x100), bytes(SHIFT_MARKER_OFFSET + 0x100))
+
+
+def test_the_bridge_unshifts_by_the_same_marker_and_code() -> None:
+    # The bridge builds the multiplayer ROM from a shifted B3313 as this script does
+    # (bridge/src/game_setup.rs), so the two must find the marker and restore the code alike.
+    rust = (Path(__file__).parent.parent / "bridge" / "src" / "game_setup.rs").read_text()
+    marker = re.search(r'const SHIFT_MARKER: &\[u8\] = b"(\w+)";', rust)
+    offset = re.search(r"const SHIFT_MARKER_OFFSET: usize = (0x[0-9A-F_]+);", rust)
+    dma = re.search(r"const OS_PI_START_DMA: .*? = (0x[0-9A-F_]+)\.\.(0x[0-9A-F_]+);", rust)
+    assert marker, "game_setup.rs no longer gives SHIFT_MARKER as this test reads it"
+    assert offset, "game_setup.rs no longer gives SHIFT_MARKER_OFFSET as this test reads it"
+    assert dma, "game_setup.rs no longer gives OS_PI_START_DMA as this test reads it"
+    assert marker.group(1).encode() == SHIFT_MARKER
+    assert int(offset.group(1), 0) == SHIFT_MARKER_OFFSET
+    start, end = (int(bound, 0) for bound in dma.groups())
+    assert (start, end - start) == (OS_PI_START_DMA_OFFSET, OS_PI_START_DMA_SIZE)

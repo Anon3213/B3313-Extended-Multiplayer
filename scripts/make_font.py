@@ -20,17 +20,21 @@ import sys
 import zlib
 from pathlib import Path
 
+from make_layout import HEADER, read_layout
+
 MULTIPLAYER = Path(__file__).resolve().parent.parent / "TrollEngine" / "Multiplayer"
 SOURCE = MULTIPLAYER / "font.txt"
 OUTPUT = MULTIPLAYER / "font.bin"
 
-# A glyph's own pixels, and the cell it is kept in with its outline around it.
-GLYPH_WIDTH = 5
-GLYPH_HEIGHT = 10
-CELL_WIDTH = GLYPH_WIDTH + 2
-CELL_HEIGHT = GLYPH_HEIGHT + 2
-COLUMNS = 16
-CELLS = 96
+# The cells the game draws the font's glyphs from, as mailbox.h gives them to it and the
+# bridge: a glyph's own pixels have its outline around them in its cell.
+_LAYOUT = read_layout(HEADER.read_text(encoding="utf-8"))
+CELL_WIDTH = _LAYOUT["CELL_WIDTH"]
+CELL_HEIGHT = _LAYOUT["CELL_HEIGHT"]
+GLYPH_WIDTH = CELL_WIDTH - 2
+GLYPH_HEIGHT = CELL_HEIGHT - 2
+COLUMNS = _LAYOUT["FONT_COLUMNS"]
+CELLS = _LAYOUT["FONT_CELLS"]
 # Each of the texture's two images holds half the cells: cell n is in image n // LAYER_CELLS.
 LAYER_CELLS = CELLS // 2
 ATLAS_WIDTH = COLUMNS * CELL_WIDTH

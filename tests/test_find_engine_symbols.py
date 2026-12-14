@@ -1,7 +1,28 @@
+import re
 import struct
+from pathlib import Path
 
 import pytest
-from find_engine_symbols import Rom, Votes, parse_object, vote_from_object, written_registers
+from find_engine_symbols import (
+    SEGMENTS,
+    Rom,
+    Votes,
+    parse_object,
+    vote_from_object,
+    written_registers,
+)
+
+
+def test_the_hooks_place_code_by_the_segments_checked_here() -> None:
+    # hooks.asm finds each hooked address's place in the ROM by the segment it is in, which
+    # this script checks every ROM's loader against: each of its offsets is a segment's.
+    hooks = Path(__file__).parent.parent / "TrollEngine" / "Multiplayer" / "hooks.asm"
+    offsets = re.findall(r"\.headersize (0x[0-9A-F]+)(?: - (0x[0-9A-F]+))?", hooks.read_text())
+    assert len(offsets) == 4, "hooks.asm no longer gives its segments as this test reads them"
+    known = {(ram, rom) for ram, rom, _ in SEGMENTS}
+    for ram, rom in offsets:
+        assert (int(ram, 0), int(rom or "0", 0)) in known, (ram, rom)
+
 
 # One function as a compiler leaves it: it calls `helper` and reads `counter`, both elsewhere,
 # so the call's target and the two halves of the variable's address are left for the linker.
