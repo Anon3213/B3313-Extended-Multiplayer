@@ -30,7 +30,7 @@ pub(crate) fn runs_as(pid: u32) -> bool {
 const BACKUPS: &str = "B3313 Recompiled";
 
 /// The folder of Lua mods, in the folder the program runs from.
-const MODS: &str = "lua-mods";
+pub(crate) const MODS: &str = "lua-mods";
 
 /// How long the program takes at most to refuse a ROM and end: it checks the ROM's hash before
 /// it opens its window.

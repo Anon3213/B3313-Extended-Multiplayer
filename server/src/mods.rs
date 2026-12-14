@@ -13,6 +13,7 @@ mod shared;
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{ModId, ModMessage, Out, Share};
 use shared::SharedMod;
+pub use shared::TABLE_BYTES_MOST;
 use std::collections::BTreeMap;
 use std::time::Instant;
 

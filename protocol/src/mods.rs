@@ -58,6 +58,36 @@ pub const MARIOS_MOST: usize = crate::SESSION_SIZE - 1;
 /// In place of a player number: the global table, or no player.
 const NOBODY: u8 = u8::MAX;
 
+/// This module's part of the link's contract (`crate::contract`).
+pub(crate) fn contract() -> crate::contract::Part {
+    use crate::contract::Number::{Byte, Size};
+    let mut part = vec![
+        ("MOD_NAME_MOST", Size(MOD_NAME_MOST)),
+        ("MODS_MOST", Size(MODS_MOST)),
+        ("MODS_PER_MESSAGE", Size(MODS_PER_MESSAGE)),
+        ("PATH_MOST", Size(PATH_MOST)),
+        ("KEY_MOST", Size(KEY_MOST)),
+        ("TEXT_MOST", Size(TEXT_MOST)),
+        ("ITEMS_BYTES_MOST", Size(ITEMS_BYTES_MOST)),
+        ("ITEMS_MOST", Size(ITEMS_MOST)),
+        ("PAYLOAD_MOST", Size(PAYLOAD_MOST)),
+        ("KIND_MODS_RUN", Byte(KIND_MODS_RUN)),
+        ("KIND_MODS_SHARED", Byte(KIND_MODS_SHARED)),
+        ("KIND_MOD_OUT", Byte(KIND_MOD_OUT)),
+        ("KIND_MOD_TAKEN", Byte(KIND_MOD_TAKEN)),
+        ("KIND_MOD_IN", Byte(KIND_MOD_IN)),
+        ("KIND_MOD_APPLIED", Byte(KIND_MOD_APPLIED)),
+        ("KIND_MOD_CAST", Byte(KIND_MOD_CAST)),
+        ("KIND_MARIO_OUT", Byte(KIND_MARIO_OUT)),
+        ("KIND_MARIOS", Byte(KIND_MARIOS)),
+        ("MARIO_BYTES", Size(MARIO_BYTES)),
+        ("MARIOS_MOST", Size(MARIOS_MOST)),
+        ("NOBODY", Byte(NOBODY)),
+    ];
+    part.extend(wire::contract());
+    part
+}
+
 /// A mod as a game runs it: its name, and the SHA-256 of its files in the order they load. Games
 /// share a mod's data only if they run it by the same hash.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

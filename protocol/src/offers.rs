@@ -37,6 +37,18 @@ const KIND_PIECE: u8 = 51;
 /// The kinds of the messages of this module, which `Packet` hands to `OfferMessage`.
 pub(crate) const KINDS: std::ops::RangeInclusive<u8> = KIND_OFFERS_WANTED..=KIND_PIECE;
 
+/// What a game reads of the mods a server offers, as the link's contract has it
+/// (`crate::contract`): the most it takes, and the sizes of a header's fields.
+pub(crate) fn contract() -> crate::contract::Part {
+    use crate::contract::Number::Size;
+    vec![
+        ("BUNDLE_MOST", Size(BUNDLE_MOST)),
+        ("OFFERS_MOST", Size(OFFERS_MOST)),
+        ("NAME_MOST", Size(NAME_MOST)),
+        ("DESCRIPTION_MOST", Size(DESCRIPTION_MOST)),
+    ]
+}
+
 /// A mod offered, as the list tells of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listing {

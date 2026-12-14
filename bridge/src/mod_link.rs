@@ -64,6 +64,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;
 
 /// The variable that tells the game where the link listens, as `127.0.0.1:<port>`.
@@ -72,8 +74,8 @@ pub const ADDRESS_VARIABLE: &str = "B3313_MOD_LINK";
 pub const SECRET_VARIABLE: &str = "B3313_MOD_LINK_SECRET";
 
 /// The version of the link: raised by one whenever its frames, or the mod messages it carries,
-/// change, in the bridge and the recompiled game together (the game's `link_version` in
-/// `src/lua/lua_net.cpp`).
+/// change. The recompiled game takes it, with every other number it must agree on, from the
+/// link's header, `bridge/link/b3313_link.h`, which the test in `mod_link/contract.rs` writes.
 const LINK_VERSION: u8 = 3;
 const SECRET_SIZE: usize = 16;
 const KIND_HELLO: u8 = 1;
@@ -326,8 +328,14 @@ impl GameLink {
     /// Queues `frame` for the game.
     ///
     /// # Errors
-    /// Fails if the game has left too much unread.
+    /// Fails if the game has left too much unread, or for a frame longer than the game takes
+    /// (`FRAME_MOST`), which no frame built here is.
     fn queue(&mut self, frame: &[u8]) -> io::Result<()> {
+        if frame.len() > FRAME_MOST {
+            return Err(io::Error::other(
+                "a frame longer than the mods' link carries",
+            ));
+        }
         let length = u16::try_from(frame.len()).map_err(io::Error::other)?;
         if self.outgoing.len() + frame.len() > TO_GAME_MOST {
             return Err(io::Error::other("the game reads none of its mods' link"));

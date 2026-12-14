@@ -410,6 +410,32 @@ const IN_AUTHORITY: u8 = 3;
 const IN_SEED: u8 = 4;
 const IN_MESSAGE: u8 = 5;
 
+/// The tags of values and of a lane's items, as the link's contract has them
+/// (`crate::contract`).
+pub(super) fn contract() -> crate::contract::Part {
+    use crate::contract::Number::Byte;
+    vec![
+        ("TABLE_KEY_INTEGER", Byte(TABLE_KEY_INTEGER)),
+        ("TABLE_KEY_TEXT", Byte(TABLE_KEY_TEXT)),
+        ("VALUE_NIL", Byte(VALUE_NIL)),
+        ("VALUE_FALSE", Byte(VALUE_FALSE)),
+        ("VALUE_TRUE", Byte(VALUE_TRUE)),
+        ("VALUE_INTEGER", Byte(VALUE_INTEGER)),
+        ("VALUE_FLOAT", Byte(VALUE_FLOAT)),
+        ("VALUE_TEXT", Byte(VALUE_TEXT)),
+        ("VALUE_TABLE", Byte(VALUE_TABLE)),
+        ("OUT_WRITES", Byte(OUT_WRITES)),
+        ("OUT_SEED", Byte(OUT_SEED)),
+        ("OUT_MESSAGE", Byte(OUT_MESSAGE)),
+        ("IN_FIELD", Byte(IN_FIELD)),
+        ("IN_JOINED", Byte(IN_JOINED)),
+        ("IN_LEFT", Byte(IN_LEFT)),
+        ("IN_AUTHORITY", Byte(IN_AUTHORITY)),
+        ("IN_SEED", Byte(IN_SEED)),
+        ("IN_MESSAGE", Byte(IN_MESSAGE)),
+    ]
+}
+
 fn put_in(out: &mut Vec<u8>, item: &In) {
     match item {
         In::Field(field) => {
