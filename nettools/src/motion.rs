@@ -4,8 +4,7 @@
 //! them moving the same distance every frame; stalls and catch-up jumps show as variation in the
 //! drawn speed.
 
-use b3313_bridge::layout::len;
-use b3313_protocol::{PLAYER_STATE_SIZE, PlayerId, PlayerState};
+use b3313_protocol::{PlayerId, PlayerState, Whereabouts};
 use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -18,37 +17,23 @@ pub const LANE_WIDTH: f32 = 5000.0;
 /// Frames before this much time has passed are not measured, while the link settles.
 const SETTLE: Duration = Duration::from_secs(1);
 
-/// `struct MpPlayerSlot` offsets.
-const AREA: usize = len::PLAYER_SLOT_AREA_INDEX_OFFSET;
-const POSITION_X: usize = len::PLAYER_SLOT_POS_OFFSET;
-
 /// The level simulated players are in.
 pub const LEVEL: i16 = 16;
 
 /// A player in area `area` of `LEVEL`, `seconds` into a run at `SPEED` along x, in lane `lane`.
 #[must_use]
 pub fn moving_state(area: u8, lane: u8, seconds: f32) -> PlayerState {
-    let mut state = [0; PLAYER_STATE_SIZE];
-    // active, areaIndex, levelNum, then pos[0], pos[1] and pos[2].
-    let place = [1, area];
-    let level = LEVEL.to_be_bytes();
-    let x = (SPEED * seconds).to_be_bytes();
-    let z = (f32::from(lane) * LANE_WIDTH).to_be_bytes();
-    let fields = place
-        .iter()
-        .chain(&level)
-        .chain(&x)
-        .chain(&[0; 4])
-        .chain(&z);
-    for (slot, byte) in state.iter_mut().zip(fields) {
-        *slot = *byte;
+    Whereabouts {
+        level: LEVEL,
+        area,
+        position: [SPEED * seconds, 0.0, f32::from(lane) * LANE_WIDTH],
     }
-    state
+    .state()
 }
 
 fn position_x(state: &PlayerState) -> Option<f32> {
-    let bytes = state.get(POSITION_X..POSITION_X + 4)?;
-    Some(f32::from_be_bytes(bytes.try_into().ok()?))
+    let [x, _, _] = Whereabouts::of(state).position;
+    (!x.is_nan()).then_some(x)
 }
 
 /// Drawn speeds, frame to frame, for every player drawn in the observer's area. Players elsewhere
@@ -75,7 +60,7 @@ impl MotionMeter {
     /// Records one frame: what was drawn at `now`.
     pub fn frame(&mut self, now: Instant, drawn: &[(PlayerId, PlayerState)]) {
         for (player, state) in drawn {
-            if state.get(AREA) != Some(&self.area) {
+            if Whereabouts::of(state).area != self.area {
                 continue;
             }
             let Some(x) = position_x(state) else {

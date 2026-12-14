@@ -86,7 +86,8 @@ const _: () = assert!(
         && PLAYER_STATE_SIZE <= len::PLAYER_SLOT_SEQUENCE_OFFSET
 );
 const _: () = assert!(
-    Whereabouts::AREA_AT == len::PLAYER_SLOT_AREA_INDEX_OFFSET
+    Whereabouts::ACTIVE_AT == len::PLAYER_SLOT_ACTIVE_OFFSET
+        && Whereabouts::AREA_AT == len::PLAYER_SLOT_AREA_INDEX_OFFSET
         && Whereabouts::LEVEL_AT == len::PLAYER_SLOT_LEVEL_NUM_OFFSET
         && Whereabouts::POSITION_AT == len::PLAYER_SLOT_POS_OFFSET
 );

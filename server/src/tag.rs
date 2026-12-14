@@ -38,14 +38,13 @@ use crate::mode::{
     clock, dress_marked, fitting, listed, minutes, packed, seconds_left, seconds_up,
     seekers_outfit, touching, two_in_a_level,
 };
+use crate::mode::{TimeUnit, within};
 use crate::people::Target;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{Mode, Outfit, PlayerId, Rule, Rules, Tag as Told, TagPhase, Whereabouts};
 use std::time::{Duration, Instant};
 
-/// How long the bridge of whoever is it first holds them still, as a hunter's is held: enough
-/// to leave the room the game began in.
-pub const HEAD_START: Duration = Duration::from_secs(10);
+pub use crate::mode::HEAD_START;
 /// How long whoever was tagged may not tag the one who tagged them. Two Marios stay within a
 /// touch of each other a moment after one, and a Mario running away covers a touch's reach in
 /// well under a second; three seconds leaves the one who tagged a clear start, and no more.
@@ -83,20 +82,15 @@ impl Start {
                 return Err("/tag takes one length.".to_owned());
             }
         }
-        let length = length.unwrap_or(DEFAULT_LENGTH);
-        if !(LENGTHS.0..=LENGTHS.1).contains(&length) {
-            return Err(format!(
-                "A game of tag is {} to {} minutes long, as 3m.",
-                LENGTHS.0.as_secs() / 60,
-                LENGTHS.1.as_secs() / 60
-            ));
-        }
+        let length = within(
+            length.unwrap_or(DEFAULT_LENGTH),
+            LENGTHS,
+            "A game of tag is",
+            TimeUnit::MinutesLong,
+            "3m",
+        )?;
         let named = named.join(" ");
-        let it = (!named.is_empty()).then(|| {
-            named
-                .parse()
-                .map_or_else(|_| Target::Name(named.clone()), Target::Number)
-        });
+        let it = (!named.is_empty()).then(|| Target::named(&named));
         Ok(Self { it, length })
     }
 }

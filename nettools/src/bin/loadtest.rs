@@ -6,6 +6,7 @@
 use b3313_bridge::client::{Connection, JOIN_TIMEOUT, Playing, resolve};
 use b3313_bridge::interpolation::Interpolator;
 use b3313_bridge::pacing::{FRAME_INTERVAL, SEND_INTERVAL, Schedule};
+use b3313_bridge::session::WORLD_OFFER_INTERVAL;
 use b3313_nettools::motion::{LEVEL, MotionMeter, MotionReport, moving_state};
 use b3313_nettools::objects::{ObjectPlay, ObjectReport};
 use b3313_nettools::options::Options;
@@ -82,9 +83,6 @@ struct Target {
     /// puts them in, or 0 for none.
     game: u8,
 }
-
-/// How often a client without the session's world offers its own, as the bridge does.
-const WORLD_OFFER_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Progress of one star, the first after the save's flags word.
 fn one_star() -> Progress {

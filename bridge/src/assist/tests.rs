@@ -28,12 +28,13 @@ use std::time::{Duration, Instant};
 fn a_player_said_to_be_somewhere_no_warp_may_go_is_in_no_level() -> io::Result<()> {
     let people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
     let id = |n| PlayerId::new(n).ok_or_else(|| io::Error::other("no such player"));
-    // MpPlayerSlot: active, area, level, then the position, which is 0 here.
     let at = |level: i16| {
-        let mut state = [0; b3313_protocol::PLAYER_STATE_SIZE];
-        state[..2].copy_from_slice(&[1, 1]);
-        state[2..4].copy_from_slice(&level.to_be_bytes());
-        state
+        b3313_protocol::Whereabouts {
+            level,
+            area: 1,
+            position: [0.0; 3],
+        }
+        .state()
     };
     let states = [(id(1)?, at(9)), (id(2)?, at(2)), (id(3)?, at(300))];
     let places: Vec<(i16, u8)> = super::named(&people, id(0)?, &states)
@@ -69,10 +70,12 @@ fn told_hide_and_seek(people: &mut People, me: PlayerId, (phase, seconds_left): 
 fn a_seeker_is_given_no_hider_to_mark_go_to_or_tell_a_bot_of() -> io::Result<()> {
     let id = |n| PlayerId::new(n).ok_or_else(|| io::Error::other("no such player"));
     let in_level = |x: f32| {
-        let mut state = [0; b3313_protocol::PLAYER_STATE_SIZE];
-        state[..4].copy_from_slice(&[1, 1, 0, 9]);
-        state[4..8].copy_from_slice(&x.to_be_bytes());
-        state
+        b3313_protocol::Whereabouts {
+            level: 9,
+            area: 1,
+            position: [x, 0.0, 0.0],
+        }
+        .state()
     };
     let states = [
         (id(0)?, in_level(0.0)),

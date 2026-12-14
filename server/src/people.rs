@@ -19,7 +19,7 @@ mod tests;
 
 /// For the test that the help names every command (`commands.rs`).
 #[cfg(test)]
-pub(crate) use chat_command::HOST_HELP;
+pub(crate) use chat_command::help;
 pub use chat_command::{ChatCommand, Spoken, Target};
 pub use seats::{Claimed, Seat};
 

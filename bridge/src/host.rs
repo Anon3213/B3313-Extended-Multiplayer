@@ -70,13 +70,13 @@ pub fn empty_kept_progress(config: &Config, folder: Option<&Path>) -> Result<usi
         return Ok(0);
     };
     let mut emptied = 0;
-    for (game, _) in b3313_protocol::game::GAMES {
+    for game in b3313_protocol::game::GAMES {
         let mut had_any = false;
         // The stars go with the progress, as a running server's reset takes them: kept, they
         // would say stars are collected that the emptied save no longer has.
         for name in [
-            b3313_server::progress::kept_file_name(*game),
-            b3313_server::stars::record_file_name(*game),
+            b3313_server::progress::kept_file_name(game.number),
+            b3313_server::stars::record_file_name(game.number),
         ] {
             let path = folder.join(name);
             match std::fs::remove_file(&path) {

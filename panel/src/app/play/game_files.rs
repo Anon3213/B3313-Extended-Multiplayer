@@ -127,7 +127,7 @@ impl Panel {
                         this.save_preferences();
                         this.refresh_recomp_refusal();
                         // Which version it is decides who the player can share a session with.
-                        let ready = format!("The game is ready: B3313 {}", built.game.name);
+                        let ready = format!("The game is ready: B3313 {}", built.game.name());
                         this.show_toast(ToastTone::Success, ready);
                     }
                     Err(message) => this.report_problem(message),
@@ -432,7 +432,7 @@ impl Panel {
             Some(game) => format!(
                 "Your game is B3313 {}. Everyone in a session plays the same version of \
                  B3313; to play another, choose its patch.",
-                game.name
+                game.name()
             ),
             None => format!(
                 "The patch decides which version of B3313 you play, and everyone in a \

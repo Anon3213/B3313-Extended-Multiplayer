@@ -3,7 +3,7 @@
 
 use crate::{Shared, lock, restart};
 use b3313_protocol::PlayerId;
-use b3313_server::console::{self, HELP};
+use b3313_server::console;
 use b3313_server::{Command, Event, Kind, Order, Report};
 use std::io::{BufRead as _, IsTerminal as _};
 
@@ -64,8 +64,8 @@ pub fn read(shared: &Shared) {
         };
         let order = match numbered.and_then(|line| Order::parse(&line)) {
             Ok(order) => order,
-            Err(message) if message == HELP => {
-                let help = format!("{HELP}\n{}", crate::signals::HOW_TO_STOP);
+            Err(message) if message == console::help() => {
+                let help = format!("{message}\n{}", crate::signals::HOW_TO_STOP);
                 lock(&shared.out).note(Kind::Report, &help);
                 continue;
             }

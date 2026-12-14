@@ -5,6 +5,7 @@
 //! Every stage is checked by SHA-256, so a wrong or damaged file is named, never played. The
 //! patch files are read as untrusted data: nothing here indexes past what a file holds.
 
+use b3313_protocol::game;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,8 @@ use std::path::{Path, PathBuf};
 /// One version of B3313 this panel can make the multiplayer ROM of. A version is one released
 /// ROM: two patches that make different ROMs are two versions, whatever their names say.
 pub struct Game {
-    pub name: &'static str,
+    /// Its number, word and name, as the protocol has them.
+    pub version: &'static b3313_protocol::game::Game,
     /// The file the panel builds. Each game has a name of its own, as the emulator names a
     /// save after its ROM, and one game's save is no use to another.
     rom_name: &'static str,
@@ -31,7 +33,7 @@ pub struct Game {
 /// Every version, as `scripts/game_versions.py` decides them: a test there keeps the two equal.
 pub const GAMES: [Game; 3] = [
     Game {
-        name: "Unabandoned A2 Anniversary Edition",
+        version: &game::A2AE,
         // The name from before there were other versions, which its players' saves have.
         rom_name: "B3313 Extended Multiplayer.z64",
         released_sha256: "def0f5dd465b3a3bac6961cdfbccdb2f994b9de423c247802f9ad27695dd2176",
@@ -41,7 +43,7 @@ pub const GAMES: [Game; 3] = [
         multiplayer_sha256: include_str!("../assets/a2ae.bps.sha256"),
     },
     Game {
-        name: "1.0.2 hotfix 3",
+        version: &game::V102H3,
         rom_name: "B3313 Extended Multiplayer (1.0.2 hotfix 3).z64",
         released_sha256: "2980ddda4248d0276d2a59325e0eceaa2461ad9532f7c92772901cb84ab88f28",
         shifted: false,
@@ -50,7 +52,7 @@ pub const GAMES: [Game; 3] = [
         multiplayer_sha256: include_str!("../assets/v102h3.bps.sha256"),
     },
     Game {
-        name: "1.0.2 hotfix 3 with Unabandoned tweaks",
+        version: &game::V102H3UA,
         rom_name: "B3313 Extended Multiplayer (1.0.2 hotfix 3 with Unabandoned tweaks).z64",
         released_sha256: "ced3fb37cdff3e5dc9606412211db3ac9805631bf8abc5511823fddc215a721a",
         shifted: false,
@@ -75,7 +77,7 @@ const LARGEST_ROM: usize = 128 << 20;
 /// The versions' names in a row, for telling a player which patches will do.
 #[must_use]
 pub fn game_names() -> String {
-    GAMES.map(|game| game.name).join(", ")
+    GAMES.map(|game| game.name()).join(", ")
 }
 
 /// Why the ROM could not be built, in words for the player.
@@ -302,14 +304,16 @@ impl Game {
         has_sha256(rom, self.multiplayer_sha256)
     }
 
-    /// The number this game tells its bridge, and a server, that it is, as
-    /// `b3313_protocol::game` numbers them by name.
+    /// The number this game tells its bridge, and a server, that it is.
     #[must_use]
-    pub fn number(&self) -> u8 {
-        let mut numbered = b3313_protocol::game::GAMES.iter();
-        numbered
-            .find_map(|&(number, name)| (name == self.name).then_some(number))
-            .unwrap_or(0)
+    pub const fn number(&self) -> u8 {
+        self.version.number
+    }
+
+    /// Its name, after "B3313".
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.version.name
     }
 }
 
@@ -337,7 +341,7 @@ pub fn built_at(rom: &Path) -> Option<&'static Game> {
 impl fmt::Debug for Game {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Game")
-            .field("name", &self.name)
+            .field("name", &self.name())
             .field("rom_name", &self.rom_name)
             .finish_non_exhaustive()
     }
@@ -401,15 +405,16 @@ mod tests {
     };
 
     #[test]
-    fn every_game_built_here_has_the_number_a_server_knows_it_by_and_no_other_rom_has_one() {
-        // A server is asked about a game by its number before the game runs: a game built
-        // here that had none would be asked about as a game not known, and wrongly told
-        // that no save is the server's.
-        for built in &GAMES {
-            let numbered = b3313_protocol::game::GAMES
-                .iter()
-                .any(|&(number, name)| name == built.name && number != 0);
-            assert!(numbered, "{} has no number", built.name);
+    fn every_game_built_here_has_a_number_of_its_own_and_no_other_rom_has_one() {
+        // A server is asked about a game by its number before the game runs: two games built
+        // here with one number would share a session they cannot play together.
+        for (index, built) in GAMES.iter().enumerate() {
+            let earlier = GAMES.iter().take(index);
+            assert!(
+                earlier
+                    .into_iter()
+                    .all(|other| other.number() != built.number())
+            );
         }
         assert_eq!(super::number_of(b"a ROM of the player's own choosing"), 0);
         assert_eq!(super::number_of(&[]), 0);
@@ -566,7 +571,7 @@ mod tests {
     fn every_game_has_a_name_and_a_file_of_its_own() {
         for (index, game) in GAMES.iter().enumerate() {
             for other in GAMES.iter().skip(index + 1) {
-                assert_ne!(game.name, other.name);
+                assert_ne!(game.name(), other.name());
                 assert_ne!(game.rom_name, other.rom_name);
                 assert_ne!(game.released_sha256, other.released_sha256);
             }
@@ -597,7 +602,7 @@ mod tests {
             let Ok(patch) = std::fs::read(root.join("patches").join(file)) else {
                 unreachable!("the patch {file} must be in place to run this test");
             };
-            let built = build_rom(&vanilla, &patch).map(|(built, _)| built.name);
+            let built = build_rom(&vanilla, &patch).map(|(built, _)| built.name());
             assert_eq!(built, Ok(game), "{file}");
         }
         assert_eq!(

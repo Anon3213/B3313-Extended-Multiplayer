@@ -32,6 +32,7 @@ use crate::mode::{
     clock, dress_marked, fitting, listed, may_choose_marked, minutes, packed, seconds,
     seconds_left, seconds_up, touching, two_in_a_level,
 };
+use crate::mode::{TimeUnit, within};
 use crate::people::Target;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
@@ -81,28 +82,22 @@ impl Start {
                 named.push(word);
             }
         }
-        let hiding = hiding.unwrap_or(DEFAULT_HIDING);
-        let seeking = seeking.unwrap_or(DEFAULT_SEEKING);
-        if !(HIDING_TIMES.0..=HIDING_TIMES.1).contains(&hiding) {
-            return Err(format!(
-                "The hiding time is {} to {} seconds, as 30s.",
-                HIDING_TIMES.0.as_secs(),
-                HIDING_TIMES.1.as_secs()
-            ));
-        }
-        if !(SEEKING_TIMES.0..=SEEKING_TIMES.1).contains(&seeking) {
-            return Err(format!(
-                "The game is {} to {} minutes long, as 3m.",
-                SEEKING_TIMES.0.as_secs() / 60,
-                SEEKING_TIMES.1.as_secs() / 60
-            ));
-        }
+        let hiding = within(
+            hiding.unwrap_or(DEFAULT_HIDING),
+            HIDING_TIMES,
+            "The hiding time is",
+            TimeUnit::Seconds,
+            "30s",
+        )?;
+        let seeking = within(
+            seeking.unwrap_or(DEFAULT_SEEKING),
+            SEEKING_TIMES,
+            "The game is",
+            TimeUnit::MinutesLong,
+            "3m",
+        )?;
         let named = named.join(" ");
-        let seeker = (!named.is_empty()).then(|| {
-            named
-                .parse()
-                .map_or_else(|_| Target::Name(named.clone()), Target::Number)
-        });
+        let seeker = (!named.is_empty()).then(|| Target::named(&named));
         Ok(Self {
             seeker,
             hiding,

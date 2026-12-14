@@ -25,21 +25,24 @@ def test_a_version_is_found_by_its_key_and_an_unknown_one_is_refused() -> None:
         by_key("v0.7")
 
 
-def test_the_bridge_and_server_name_the_same_versions() -> None:
-    listed = re.findall(r'^    \((\d+), "([^"]+)"\),$', _PROTOCOL.read_text(), re.MULTILINE)
-    assert [(int(number), name) for number, name in listed] == [
-        (version.number, version.name) for version in VERSIONS
+def test_the_bridge_and_server_number_name_and_word_the_same_versions() -> None:
+    protocol = _PROTOCOL.read_text()
+    listed = re.findall(
+        r'^pub const (\w+): Game = Game \{\n    number: (\d+),\n    word: "(\w+)",\n'
+        r'    name: "([^"]+)",\n\};$',
+        protocol,
+        re.MULTILINE,
+    )
+    assert [(const, int(number), word, name) for const, number, word, name in listed] == [
+        (version.key.upper(), version.number, version.key, version.name) for version in VERSIONS
     ]
-
-
-def test_the_server_names_each_versions_session_by_its_key() -> None:
-    words = dict(re.findall(r'^        (\d+) => "(\w+)",$', _PROTOCOL.read_text(), re.MULTILINE))
-    assert words == {str(version.number): version.key for version in VERSIONS}
+    table = ", ".join(version.key.upper() for version in VERSIONS)
+    assert f"pub const GAMES: &[Game] = &[{table}];" in protocol
 
 
 def test_the_game_setup_builds_the_same_versions() -> None:
     games = re.findall(
-        r'name: "([^"]+)",.*?released_sha256: "(\w+)",\s+shifted: (true|false),\s+'
+        r"version: &game::(\w+),.*?released_sha256: \"(\w+)\",\s+shifted: (true|false),\s+"
         r'base_sha256: "(\w+)",\s+patch: include_bytes!\("\.\./assets/(\w+)\.bps"\),\s+'
         r'multiplayer_sha256: include_str!\("\.\./assets/(\w+)\.bps\.sha256"\),',
         _GAME_SETUP.read_text(),
@@ -47,7 +50,7 @@ def test_the_game_setup_builds_the_same_versions() -> None:
     )
     assert games == [
         (
-            version.name,
+            version.key.upper(),
             version.released_sha256,
             "true" if version.shifted else "false",
             version.base_sha256,

@@ -14,26 +14,30 @@ pub const MAX_HOST_PASSWORD_LENGTH: usize = 64;
 /// The most chat lines one packet carries; more wait for the next.
 pub const MAX_LINES_PER_PACKET: usize = 4;
 
+/// Whether `character` is printable ASCII, a space or what the game's font has a glyph for:
+/// the characters names and the chat are made of.
+#[must_use]
+pub const fn is_printable(character: char) -> bool {
+    matches!(character, ' '..='~')
+}
+
 /// Whether `password` is a host password a bridge can send and a server take: at most
 /// `MAX_HOST_PASSWORD_LENGTH` bytes of printable ASCII, spaces anywhere included.
 #[must_use]
 pub fn is_sendable_host_password(password: &[u8]) -> bool {
     password.len() <= MAX_HOST_PASSWORD_LENGTH
-        && password.iter().all(|byte| (0x20..=0x7E).contains(byte))
+        && password.iter().all(|&byte| is_printable(char::from(byte)))
 }
 
 /// Whether `text` is printable ASCII throughout, with no space at either end.
 fn is_clean(text: &str) -> bool {
-    text.bytes().all(|byte| (0x20..=0x7E).contains(&byte)) && text.trim() == text
+    text.chars().all(is_printable) && text.trim() == text
 }
 
 /// What is left of `text` once everything but printable ASCII is dropped, the ends are trimmed
 /// and it is cut to `limit` characters.
 fn cleaned(text: &str, limit: usize) -> String {
-    let printable: String = text
-        .chars()
-        .filter(|character| (' '..='~').contains(character))
-        .collect();
+    let printable: String = text.chars().filter(|&c| is_printable(c)).collect();
     let cut: String = printable.trim().chars().take(limit).collect();
     cut.trim_end().to_owned()
 }
@@ -73,6 +77,22 @@ impl Message {
     pub fn new(typed: &str) -> Option<Self> {
         let message = cleaned(typed, MAX_MESSAGE_LENGTH);
         (!message.is_empty()).then_some(Self(message))
+    }
+
+    /// Why the chat cannot carry `typed`, trimmed, as it is, if it cannot: it takes plain
+    /// letters, digits and signs only, which the game's font draws, and lines of
+    /// `MAX_MESSAGE_LENGTH` characters at most. Sent anyway, the line would arrive cut, or not
+    /// at all.
+    #[must_use]
+    pub fn refusal(typed: &str) -> Option<String> {
+        let typed = typed.trim();
+        match Self::new(typed) {
+            Some(line) if line.as_str() == typed => None,
+            Some(_) if typed.chars().all(is_printable) => Some(format!(
+                "A line takes at most {MAX_MESSAGE_LENGTH} characters, to fit the chat"
+            )),
+            _ => Some("The chat takes plain letters only: no accents or emoji".to_owned()),
+        }
     }
 
     /// A message from the network, which must already be clean.
@@ -299,6 +319,25 @@ mod tests {
         assert_eq!(long.map(|m| m.as_str().len()), Some(MAX_MESSAGE_LENGTH));
         assert_eq!(Message::new("\t\n"), None);
         assert_eq!(Message::from_wire(b"tab\there"), None);
+    }
+
+    #[test]
+    fn the_chat_refuses_what_it_would_cut_or_drop_and_says_why() {
+        assert_eq!(Message::refusal("meet at the castle, 2nd floor!"), None);
+        assert_eq!(Message::refusal(" trimmed "), None);
+        assert_eq!(Message::refusal(&"x".repeat(MAX_MESSAGE_LENGTH)), None);
+        // Cut to fit, it would arrive without its end: refused, saying how long a line may be.
+        let long = Message::refusal(&"x".repeat(MAX_MESSAGE_LENGTH + 1));
+        assert!(
+            long.as_deref()
+                .is_some_and(|why| why.contains(&MAX_MESSAGE_LENGTH.to_string())),
+            "{long:?}"
+        );
+        // Accents would arrive dropped, and a line of nothing else not at all.
+        for not_plain in ["héllo", "日本語", "\u{1f600}"] {
+            let why = Message::refusal(not_plain);
+            assert!(why.is_some() && why != long, "{not_plain}: {why:?}");
+        }
     }
 
     #[test]

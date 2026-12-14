@@ -6,6 +6,7 @@
 //! whole. A field set to nil is kept as nil until every game has applied past it, and a field
 //! written replaces whatever was under it, here as in each game.
 
+use crate::limits::Bucket;
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, In, Key, ModId, ModMessage, Out, Table, Value, ins_that_fit};
 use std::collections::{BTreeMap, VecDeque};
@@ -38,7 +39,7 @@ pub const STUCK_AFTER: Duration = Duration::from_secs(10);
 pub(super) const SEED_WITHIN: Duration = Duration::from_secs(5);
 /// What a game's messages may cost the others, in bytes each receiver is queued, a second and
 /// at once: past it, its messages wait in its lane, where its mod is refused more.
-const MESSAGE_BYTES_PER_SECOND: usize = 32 * 1024;
+const MESSAGE_BYTES_PER_SECOND: f64 = 32.0 * 1024.0;
 
 /// A field's newest value and the number it was given.
 #[derive(Debug)]
@@ -66,8 +67,8 @@ struct Member {
     /// When `applied` last moved on, or the game last had nothing to apply, as `stuck` sees
     /// each tick: since when news has waited for it unapplied, at most.
     progressed: Instant,
-    /// What its messages may still cost the others, and when that was last reckoned.
-    allowance: (usize, Instant),
+    /// What its messages may still cost the others.
+    allowance: Bucket,
     /// The last item of its lane taken.
     taken: u32,
     /// The number of the `Seed` it is asked for, until it gives it.
@@ -83,15 +84,10 @@ impl Member {
     /// Spends `cost` of the allowance, if that much is left after what accrued since it was
     /// last reckoned.
     fn spend(&mut self, cost: usize, now: Instant) -> bool {
-        let (left, at) = self.allowance;
-        let micros = now.saturating_duration_since(at).as_micros();
-        let rate = u128::try_from(MESSAGE_BYTES_PER_SECOND).unwrap_or(u128::MAX);
-        let accrued = micros.saturating_mul(rate) / 1_000_000;
-        let accrued = usize::try_from(accrued).unwrap_or(usize::MAX);
-        let left = left.saturating_add(accrued).min(MESSAGE_BYTES_PER_SECOND);
-        let spent = cost <= left;
-        self.allowance = (if spent { left - cost } else { left }, now);
-        spent
+        // A message costs far less than `u32::MAX` bytes; one that did would never be let by.
+        let cost = f64::from(u32::try_from(cost).unwrap_or(u32::MAX));
+        let rate = MESSAGE_BYTES_PER_SECOND;
+        self.allowance.take(cost, rate, rate, now)
     }
 }
 
@@ -189,7 +185,7 @@ impl SharedMod {
                 in_flight: Vec::new(),
                 waiting_since: now,
                 progressed: now,
-                allowance: (MESSAGE_BYTES_PER_SECOND, now),
+                allowance: Bucket::full(MESSAGE_BYTES_PER_SECOND, now),
                 taken: 0,
                 seed_asked: None,
                 waiting: VecDeque::new(),

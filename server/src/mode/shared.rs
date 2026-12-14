@@ -26,6 +26,9 @@ pub const TAG_HEIGHT: f32 = 160.0;
 /// hider out of every seeker's reach, at a menu or with the network cut, for a sixth of a
 /// three-minute game.
 pub const AWAY_ALLOWED: Duration = Duration::from_secs(30);
+/// How long the bridges of those who chase, hunters or whoever is it first, hold them still as
+/// a game begins: enough for the others to leave the room the game began in.
+pub const HEAD_START: Duration = Duration::from_secs(10);
 
 /// What a game's starting says when the player it names to take a part is not in the session.
 pub const NOT_LISTED: &str = "That player is not listed yet.";
@@ -125,6 +128,36 @@ pub(crate) fn number_of(word: &str) -> Option<u64> {
 pub(crate) fn minutes(word: &str) -> Option<Duration> {
     let digits = word.strip_suffix(['m', 'M'])?;
     number_of(digits).map(|minutes| Duration::from_secs(minutes.saturating_mul(60)))
+}
+
+/// The unit a game's setting of time is given in, as its refusal says it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TimeUnit {
+    Seconds,
+    Minutes,
+    /// Minutes, of a game's whole length.
+    MinutesLong,
+}
+
+/// `time`, if it is from the first of `range` to the second; if not, what to say, as `what`
+/// and the range in `unit`, then `example`: "A race is 1 to 30 minutes long, as 10m."
+pub(crate) fn within(
+    time: Duration,
+    (least, most): (Duration, Duration),
+    what: &str,
+    unit: TimeUnit,
+    example: &str,
+) -> Result<Duration, String> {
+    if (least..=most).contains(&time) {
+        return Ok(time);
+    }
+    let (per, unit) = match unit {
+        TimeUnit::Seconds => (1, "seconds"),
+        TimeUnit::Minutes => (60, "minutes"),
+        TimeUnit::MinutesLong => (60, "minutes long"),
+    };
+    let (least, most) = (least.as_secs() / per, most.as_secs() / per);
+    Err(format!("{what} {least} to {most} {unit}, as {example}."))
 }
 
 /// The time `word` gives in seconds, as `30s`, of any case.

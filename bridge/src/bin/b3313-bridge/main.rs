@@ -83,6 +83,13 @@ fn chat_from_console() -> Receiver<Input> {
     let (lines, says) = mpsc::channel();
     thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(why) = b3313_protocol::Message::refusal(&line) {
+                eprintln!("{why}: not sent.");
+                continue;
+            }
             if lines.send(Input::Say(line)).is_err() {
                 break;
             }

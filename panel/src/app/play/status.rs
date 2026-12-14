@@ -10,7 +10,7 @@ use crate::icons::IconName;
 use crate::theme::{MONO, Theme, scaled};
 use crate::widgets::{Button, OneLine as _, Tip, Tone, card, card_header, dot};
 use b3313_bridge::session::HEADLINE_MOST;
-use b3313_protocol::{HitKind, MAX_MESSAGE_LENGTH, Message, PlayerId};
+use b3313_protocol::{HitKind, PlayerId};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*};
 use std::time::Instant;
 
@@ -381,22 +381,6 @@ impl Page {
     }
 }
 
-/// Why the chat cannot carry `typed`, trimmed, as it is, if it cannot: it takes plain letters,
-/// digits and signs only, which the game's font draws, and lines of `MAX_MESSAGE_LENGTH`
-/// characters at most. Sent anyway, the line would arrive cut, or not at all.
-pub(super) fn chat_refusal(typed: &str) -> Option<String> {
-    let plain = typed
-        .chars()
-        .all(|character| character.is_ascii_graphic() || character == ' ');
-    match Message::new(typed) {
-        Some(line) if line.as_str() == typed => None,
-        Some(_) if plain => Some(format!(
-            "A line takes at most {MAX_MESSAGE_LENGTH} characters, to fit the chat"
-        )),
-        _ => Some("The chat takes plain letters only: no accents or emoji".to_owned()),
-    }
-}
-
 /// A hit of `kind` between this player and `who`, `by_them` or by this player: "You punched
 /// Luigi", "Luigi punched you".
 pub(super) fn hit_text(who: &str, kind: HitKind, by_them: bool) -> String {
@@ -454,27 +438,8 @@ fn playing_headline(who: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{chat_refusal, playing_headline};
+    use super::playing_headline;
     use b3313_bridge::session::HEADLINE_MOST;
-    use b3313_protocol::MAX_MESSAGE_LENGTH;
-
-    #[test]
-    fn the_chat_refuses_what_it_would_cut_or_drop_and_says_why() {
-        assert_eq!(chat_refusal("meet at the castle, 2nd floor!"), None);
-        assert_eq!(chat_refusal(&"x".repeat(MAX_MESSAGE_LENGTH)), None);
-        // Cut to fit, it would arrive without its end: refused, saying how long a line may be.
-        let long = chat_refusal(&"x".repeat(MAX_MESSAGE_LENGTH + 1));
-        assert!(
-            long.as_deref()
-                .is_some_and(|why| why.contains(&MAX_MESSAGE_LENGTH.to_string())),
-            "{long:?}"
-        );
-        // Accents would arrive dropped, and a line of nothing else not at all.
-        for not_plain in ["héllo", "日本語", "\u{1f600}"] {
-            let why = chat_refusal(not_plain);
-            assert!(why.is_some() && why != long, "{not_plain}: {why:?}");
-        }
-    }
 
     #[test]
     fn the_sidebar_names_the_player_only_where_the_name_fits() {

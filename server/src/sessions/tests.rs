@@ -357,18 +357,12 @@ fn events_of(sessions: &mut Sessions, game: Option<u8>) -> Vec<Event> {
 /// The bridge at `port` says its Mario took the star of 10-1, from beside it, as the
 /// server is first told by its state.
 fn take_a_star(sessions: &mut Sessions, port: u16, now: Instant) {
-    let mut state = [0; b3313_protocol::PLAYER_STATE_SIZE];
-    let place: Vec<u8> = [1, 1, 0, 10]
-        .into_iter()
-        .chain(
-            [0.0_f32, 0.0, 0.0]
-                .iter()
-                .flat_map(|along| along.to_be_bytes()),
-        )
-        .collect();
-    for (slot, byte) in state.iter_mut().zip(place) {
-        *slot = byte;
+    let state = b3313_protocol::Whereabouts {
+        level: 10,
+        area: 1,
+        position: [0.0; 3],
     }
+    .state();
     sessions.receive(client(port), Packet::State { sequence: 1, state }, now);
     let news = StarNews {
         id: 0,

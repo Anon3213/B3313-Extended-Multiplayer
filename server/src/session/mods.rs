@@ -140,7 +140,7 @@ impl Session {
 mod tests {
     use super::Session;
     use b3313_protocol::mods::{In, MARIO_BYTES, ModId, ModMessage, Share};
-    use b3313_protocol::{Features, PLAYER_STATE_SIZE, Packet, Rule};
+    use b3313_protocol::{Features, Packet, Rule, Whereabouts};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
 
@@ -276,9 +276,13 @@ mod tests {
     }
 
     /// A state in area 1 of `level`.
-    fn state_in(level: u8) -> Packet {
-        let mut state = [0; PLAYER_STATE_SIZE];
-        state[..4].copy_from_slice(&[1, 1, 0, level]);
+    fn state_in(level: i16) -> Packet {
+        let state = Whereabouts {
+            level,
+            area: 1,
+            position: [0.0; 3],
+        }
+        .state();
         Packet::State { sequence: 1, state }
     }
 

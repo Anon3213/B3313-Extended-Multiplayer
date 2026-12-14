@@ -31,6 +31,7 @@ use crate::mode::{
     Attendance, Entrants, Game, Going, Present, Said, choose, clock, fitting, listed, minutes,
     number_of, packed, seconds, seconds_left,
 };
+use crate::mode::{TimeUnit, within};
 use b3313_protocol::secure::Token;
 use b3313_protocol::{Mode, PlayerId, RoundPhase, Rule, Rules, WhereAmI as Told, Whereabouts};
 use std::time::{Duration, Instant};
@@ -99,22 +100,20 @@ impl Start {
                 .filter(|r| (1..=MOST_ROUNDS).contains(r))
         });
         let rounds = rounds.ok_or_else(|| format!("A game has 1 to {MOST_ROUNDS} rounds."))?;
-        let look = look.unwrap_or(DEFAULT_LOOK);
-        if !(LOOK_TIMES.0..=LOOK_TIMES.1).contains(&look) {
-            return Err(format!(
-                "The time to look is {} to {} seconds, as 15s.",
-                LOOK_TIMES.0.as_secs(),
-                LOOK_TIMES.1.as_secs()
-            ));
-        }
-        let seek = seek.unwrap_or(DEFAULT_SEEK);
-        if !(SEEK_TIMES.0..=SEEK_TIMES.1).contains(&seek) {
-            return Err(format!(
-                "The time to seek is {} to {} minutes, as 4m.",
-                SEEK_TIMES.0.as_secs() / 60,
-                SEEK_TIMES.1.as_secs() / 60
-            ));
-        }
+        let look = within(
+            look.unwrap_or(DEFAULT_LOOK),
+            LOOK_TIMES,
+            "The time to look is",
+            TimeUnit::Seconds,
+            "15s",
+        )?;
+        let seek = within(
+            seek.unwrap_or(DEFAULT_SEEK),
+            SEEK_TIMES,
+            "The time to seek is",
+            TimeUnit::Minutes,
+            "4m",
+        )?;
         Ok(Self { rounds, look, seek })
     }
 }

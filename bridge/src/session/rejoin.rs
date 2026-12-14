@@ -16,8 +16,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a bridge whose server has gone silent keeps trying to join it again: long enough
-/// for a server to be started again, or a connection to come back, and not for ever.
-pub(super) const REJOIN_FOR: Duration = Duration::from_secs(120);
+/// for a server to be started again, or a connection to come back, and not for ever. The
+/// server keeps a lost player's seat for as long, so it is the protocol's.
+pub(super) const REJOIN_FOR: Duration = b3313_protocol::REJOIN_WINDOW;
 /// How long one try to join again waits for the server: as long as the first join does, so a
 /// link slow enough for a join to take seconds, as over a satellite, joins again too. The
 /// game is kept going while it waits (`play_alone`).

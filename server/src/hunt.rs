@@ -37,15 +37,15 @@ use crate::mode::{
     clock, dress_marked, fitting, listed, may_choose_marked, minutes, number_of, packed,
     seconds_left, two_in_a_level,
 };
+use crate::mode::{TimeUnit, within};
 use crate::people::Target;
 use crate::race::is_within_reach;
 use crate::stars::KnownStar;
 use b3313_protocol::secure::Token;
-use b3313_protocol::{Hunt as Told, HuntPhase, Mode, Outfit, PlayerId, Rule, Rules};
+use b3313_protocol::{Hunt as Told, HuntPhase, MAX_PLAYERS, Mode, Outfit, PlayerId, Rule, Rules};
 use std::time::{Duration, Instant};
 
-/// How long the hunters' bridges hold them still as the hunt begins.
-pub const HEAD_START: Duration = Duration::from_secs(10);
+pub use crate::mode::HEAD_START;
 /// How long after losing a life nothing costs a runner another.
 const SPARED_FOR: Duration = Duration::from_secs(3);
 /// How long after a hunter's hit cost a runner a life their death is taken for that hit's, and
@@ -118,14 +118,13 @@ impl Start {
                 named.push(word);
             }
         }
-        let length = length.unwrap_or(DEFAULT_LENGTH);
-        if !(LENGTHS.0..=LENGTHS.1).contains(&length) {
-            return Err(format!(
-                "A hunt is {} to {} minutes long, as 20m.",
-                LENGTHS.0.as_secs() / 60,
-                LENGTHS.1.as_secs() / 60
-            ));
-        }
+        let length = within(
+            length.unwrap_or(DEFAULT_LENGTH),
+            LENGTHS,
+            "A hunt is",
+            TimeUnit::MinutesLong,
+            "20m",
+        )?;
         let in_range = |number: Option<u64>, default: u8, (least, most): (u8, u8)| {
             let number = number.unwrap_or(u64::from(default));
             u8::try_from(number)
@@ -136,21 +135,21 @@ impl Start {
             .ok_or_else(|| format!("Runners collect 1 to {MOST_STARS} stars, as 3 stars."))?;
         let lives = in_range(lives, DEFAULT_LIVES, (0, MOST_LIVES))
             .ok_or_else(|| format!("Runners have 0 to {MOST_LIVES} lives, as 1 life."))?;
+        // At least one hunter is left.
+        let most_runners = MAX_PLAYERS - 1;
         let count = match count {
             None => None,
-            Some(count) => Some(
-                in_range(Some(count), 1, (1, 15))
-                    .ok_or_else(|| "A hunt has 1 to 15 runners, as 2 runners.".to_owned())?,
-            ),
+            Some(count) => {
+                Some(in_range(Some(count), 1, (1, most_runners)).ok_or_else(|| {
+                    format!("A hunt has 1 to {most_runners} runners, as 2 runners.")
+                })?)
+            }
         };
         let named = named.join(" ");
         let runners = (named.split(','))
             .map(str::trim)
             .filter(|name| !name.is_empty())
-            .map(|name| {
-                name.parse()
-                    .map_or_else(|_| Target::Name(name.to_owned()), Target::Number)
-            })
+            .map(Target::named)
             .collect();
         Ok(Self {
             runners,

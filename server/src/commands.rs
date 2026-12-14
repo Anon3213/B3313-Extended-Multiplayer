@@ -295,10 +295,7 @@ pub fn read(text: &str) -> Result<(ChatCommand, Rule), String> {
                 "/{name} needs a player: a number from /list, or a name."
             ));
         }
-        Form::Player { chat, .. } => chat(
-            rest.parse()
-                .map_or_else(|_| Target::Name(rest.to_owned()), Target::Number),
-        ),
+        Form::Player { chat, .. } => chat(Target::named(rest)),
         Form::Text(chat) => chat(rest.to_owned()),
         Form::Rule { chat, .. } => chat(rule_named(&format!("/{name}"), rest)?),
         Form::Game { chat, .. } => chat(rest)?,
@@ -358,7 +355,7 @@ mod tests {
     use super::{Form, May, WORDS, names_a_player, read};
     use crate::console::{self, Command};
     use crate::hide_and_seek::Start;
-    use crate::people::{ChatCommand, HOST_HELP, Target};
+    use crate::people::{ChatCommand, Target, help};
     use b3313_protocol::{Role, Rule};
     use std::time::Duration;
 
@@ -572,17 +569,13 @@ mod tests {
         assert!(Command::parse("stop").is_err());
         // Its own help answers these, as anything it does not know.
         for line in ["help", "color red", "list 3", "kick", "kick 1 2"] {
-            assert_eq!(
-                Command::parse(line),
-                Err(console::HELP.to_owned()),
-                "{line}"
-            );
+            assert_eq!(Command::parse(line), Err(console::help()), "{line}");
         }
     }
 
     #[test]
     fn the_help_names_every_command_there_is() {
-        let host_help = HOST_HELP.join(" ");
+        let host_help = help(Role::Host).join(" ");
         for word in &WORDS {
             let Some(&name) = word.names.first() else {
                 unreachable!("every command has a word");
@@ -600,7 +593,7 @@ mod tests {
                 Form::Text(_) => false,
             };
             if at_console {
-                assert!(console::HELP.contains(name), "{name}");
+                assert!(console::help().contains(name), "{name}");
             }
         }
     }

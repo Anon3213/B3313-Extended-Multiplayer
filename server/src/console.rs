@@ -7,8 +7,8 @@ use crate::hide_and_seek::Start;
 use b3313_protocol::{MAX_MESSAGE_LENGTH, Message, PlayerId, Rule, game};
 use std::net::IpAddr;
 
-/// What the console's `help` prints.
-pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
+/// What the console's `help` prints, up to the versions' words.
+const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
                         | unban <IP address> | bans | mod <player> | unmod <player> | \
                         host <player> | allow <rule> | forbid <rule> | say <message> | \
                         reset [stars] | \
@@ -34,9 +34,16 @@ pub const HELP: &str = "Commands: list | status | kick <player> | ban <player or
                         or resets it; reset empties the shared progress and the stars and places \
                         recorded, and reset stars those alone. The server has a \
                         session for each version of the game: begin a command with a \
-                        version's word (a2ae, v102h3, v102h3ua, or other for a version this \
-                        server does not know) to mean that session alone, as `a2ae kick 3` \
-                        or `v102h3 reset`.";
+                        version's word (";
+/// What `help` prints after the versions' words.
+const HELP_AFTER_WORDS: &str = " for a version this server does not know) to mean that \
+                                session alone, as `a2ae kick 3` or `v102h3 reset`.";
+
+/// What the console's `help` prints.
+#[must_use]
+pub fn help() -> String {
+    format!("{HELP}{}{HELP_AFTER_WORDS}", game::words())
+}
 
 /// The longest message `say` takes: a line of the chat, less the mark before it that tells
 /// the players it is the server's.
@@ -190,9 +197,9 @@ impl Command {
                 (Some(AtConsole::Timer(command)), [] | [_]) => {
                     crate::timer::Order::parse(&rest.join(" ")).map(command)
                 }
-                _ => Err(HELP.to_owned()),
+                _ => Err(help()),
             },
-            [] => Err(HELP.to_owned()),
+            [] => Err(help()),
         }
     }
 }
@@ -306,7 +313,7 @@ pub fn with_numbers<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, HELP, Order, split_game, with_numbers};
+    use super::{Command, Order, help, split_game, with_numbers};
     use b3313_protocol::{Message, PlayerId};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -356,7 +363,7 @@ mod tests {
                 .ok_or_else(String::new)
         );
         // Only one, and only before the command: this is no command.
-        assert_eq!(Command::parse("//end"), Err(HELP.to_owned()));
+        assert_eq!(Command::parse("//end"), Err(help()));
     }
 
     #[test]
@@ -370,9 +377,9 @@ mod tests {
             Order::parse("a2ae /reset stars"),
             Ok(Order::of_game(1, Command::ResetStars))
         );
-        assert_eq!(Command::parse("reset everything"), Err(HELP.to_owned()));
+        assert_eq!(Command::parse("reset everything"), Err(help()));
         for word in ["status", "bans", "invite", "restart", "reset stars"] {
-            assert!(HELP.contains(word), "{word}");
+            assert!(help().contains(word), "{word}");
         }
     }
 
@@ -392,11 +399,11 @@ mod tests {
         assert_eq!(Order::parse("reset"), Ok(Command::Reset.into()));
         assert_eq!(Order::parse("kick 3"), Ok(Command::Kick(id(3)).into()));
         // A word alone is no command, and what is no game's word is the command's own.
-        assert_eq!(Order::parse("a2ae"), Err(HELP.to_owned()));
-        assert_eq!(Order::parse("a2ae a2ae list"), Err(HELP.to_owned()));
+        assert_eq!(Order::parse("a2ae"), Err(help()));
+        assert_eq!(Order::parse("a2ae a2ae list"), Err(help()));
         assert_eq!(split_game("say a2ae is up"), (None, "say a2ae is up"));
         for word in ["reset", "a2ae", "v102h3", "v102h3ua", "other"] {
-            assert!(HELP.contains(word), "{word}");
+            assert!(help().contains(word), "{word}");
         }
     }
 
@@ -496,7 +503,7 @@ mod tests {
         assert!(Command::parse("kick three").is_err_and(|e| e.contains("not a player")));
         assert!(Command::parse("ban 1.2.3").is_err_and(|e| e.contains("or an IP")));
         assert!(Command::parse("unban nowhere").is_err_and(|e| e.contains("not an IP")));
-        assert_eq!(Command::parse("help"), Err(HELP.to_owned()));
-        assert_eq!(Command::parse(""), Err(HELP.to_owned()));
+        assert_eq!(Command::parse("help"), Err(help()));
+        assert_eq!(Command::parse(""), Err(help()));
     }
 }

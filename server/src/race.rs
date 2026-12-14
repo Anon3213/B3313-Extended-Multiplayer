@@ -31,6 +31,7 @@ use crate::mode::{
     Attendance, Collected, Entrants, Game, Going, Judged, Present, Said, choose, clock, fitting,
     listed, minutes, packed, seconds_left,
 };
+use crate::mode::{TimeUnit, within};
 use crate::stars::{KnownStar, Pool};
 use b3313_protocol::secure::Token;
 use b3313_protocol::{MAX_MESSAGE_LENGTH, Mode, PlayerId, Race as Told, Rule, Rules, Whereabouts};
@@ -114,14 +115,13 @@ impl Start {
                 return Err("/race takes one length.".to_owned());
             }
         }
-        let length = length.unwrap_or(DEFAULT_LENGTH);
-        if !(LENGTHS.0..=LENGTHS.1).contains(&length) {
-            return Err(format!(
-                "A race is {} to {} minutes long, as 10m.",
-                LENGTHS.0.as_secs() / 60,
-                LENGTHS.1.as_secs() / 60
-            ));
-        }
+        let length = within(
+            length.unwrap_or(DEFAULT_LENGTH),
+            LENGTHS,
+            "A race is",
+            TimeUnit::MinutesLong,
+            "10m",
+        )?;
         Ok(Self {
             length,
             pool,

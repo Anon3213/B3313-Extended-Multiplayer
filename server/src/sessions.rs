@@ -30,7 +30,8 @@ use crate::gate::Door;
 use crate::limits::holder_of;
 use crate::stars::StarRecord;
 use crate::{Config, Session};
-use b3313_protocol::{Features, Packet, PlayerId, Rule, Terms, game};
+use b3313_protocol::game::{self, OTHER};
+use b3313_protocol::{Features, Packet, PlayerId, Rule, Terms};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -38,9 +39,6 @@ use std::time::{Duration, Instant};
 /// A kept save is written at most this often: progress comes a star at a time, and each write
 /// waits for the disk between two ticks.
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
-
-/// The game of the session for games this program does not know.
-const OTHER: u8 = 0;
 
 /// Where a session's progress is kept, and how much of it is there.
 #[derive(Debug)]
@@ -101,7 +99,7 @@ pub struct Sessions {
 fn games_named(game: Option<u8>) -> Vec<u8> {
     match game {
         Some(game) => vec![game],
-        None => (game::GAMES.iter().map(|(number, _)| *number))
+        None => (game::GAMES.iter().map(|known| known.number))
             .chain([OTHER])
             .collect(),
     }

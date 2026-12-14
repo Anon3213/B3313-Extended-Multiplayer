@@ -91,6 +91,8 @@ fn whereabouts_come_from_the_slot_layout_and_compare_only_within_an_area() {
     let here = Whereabouts::of(&state);
     assert_eq!((here.level, here.area), (0x0110, 2));
     assert_eq!(here.position, [3.0, 4.0, 0.0]);
+    // Written back, a state says the same, and nothing more.
+    assert_eq!(here.state(), state);
 
     let origin = Whereabouts {
         position: [0.0; 3],

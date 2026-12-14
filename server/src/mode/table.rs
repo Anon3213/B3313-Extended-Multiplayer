@@ -5,8 +5,8 @@
 use crate::{Config, Event, Session, TICK_INTERVAL};
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
-    Ack, Hit, HitKind, Message, Mode, Name, Outfit, PLAYER_STATE_SIZE, Packet, PlayerId,
-    PlayerState, Position, Rules, Sighting, Star, StarNews, Stream, Timer, Vitals,
+    Ack, Hit, HitKind, Message, Mode, Name, Outfit, Packet, PlayerId, PlayerState, Position, Rules,
+    Sighting, Star, StarNews, Stream, Timer, Vitals, Whereabouts,
 };
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -32,14 +32,12 @@ pub(crate) fn outfit(name: &str) -> Outfit {
 
 /// A Mario at `position` in `place`, as the game's slot lays it out.
 pub(crate) fn at((level, area): (i16, u8), position: [f32; 3]) -> PlayerState {
-    let mut state = [0; PLAYER_STATE_SIZE];
-    let [high, low] = level.to_be_bytes();
-    let mut bytes = vec![1, area, high, low];
-    bytes.extend(position.iter().flat_map(|along| along.to_be_bytes()));
-    for (slot, byte) in state.iter_mut().zip(bytes) {
-        *slot = byte;
+    Whereabouts {
+        level,
+        area,
+        position,
     }
-    state
+    .state()
 }
 
 /// Where the player at `port` stands until a test moves them: at home, a thousand units from

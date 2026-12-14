@@ -5,8 +5,8 @@ use super::People;
 use crate::commands::{self, Rule};
 use b3313_protocol::{Message, PlayerId, Role, rules};
 
-/// What the chat's `/help` says to each kind of player, a line to each message. Each line is
-/// short enough to be one row of the chat in the game, which is 200 pixels wide and shows six.
+/// What the chat's `/help` says to every player, a line to each message. Each line is short
+/// enough to be one row of the chat in the game, which is 200 pixels wide and shows six.
 const HELP: &[&str] = &[
     "/list: who is here. /color: your colors.",
     "/name <new name> renames you.",
@@ -14,26 +14,17 @@ const HELP: &[&str] = &[
     "/rules: what this session allows.",
     "/timer: the time, and stars this run.",
 ];
-const MODERATOR_HELP: &[&str] = &[
-    "/list: who is here. /color: your colors.",
-    "/name <new name> renames you.",
-    "/ping marks you on others' minimaps.",
-    "/rules: what this session allows.",
-    "/timer: the time, and stars this run.",
-    "/kick <player>, /ban <player>.",
-    "<player>: a name, or a number in /list.",
-];
-pub(crate) const HOST_HELP: &[&str] = &[
-    "/list: who is here. /color: your colors.",
-    "/name <new name> renames you.",
-    "/ping marks you on others' minimaps.",
-    "/rules: what this session allows.",
-    "/timer: the time, and stars this run.",
+/// What it says after `HELP` to the host alone, before the moderators' lines.
+const HOST_RULES_HELP: &[&str] = &[
     "/allow, /forbid a rule in /rules.",
     "/timer start, stop or reset: the timer.",
-    "/kick <player>, /ban <player>.",
-    "/mod, /unmod, /host <player>.",
-    "<player>: a name, or a number in /list.",
+];
+/// What it says to the moderators and the host: the host's own lines go between the two.
+const KICK_HELP: &str = "/kick <player>, /ban <player>.";
+const ROLES_HELP: &str = "/mod, /unmod, /host <player>.";
+const PLAYER_HELP: &str = "<player>: a name, or a number in /list.";
+/// What it says to the host last: the games.
+const GAMES_HELP: &[&str] = &[
     "/hide [player]: start hide-and-seek,",
     "45s to hide, 8m to seek if given.",
     "/race [15m] [new] [many]: star race,",
@@ -54,6 +45,16 @@ pub(crate) const HOST_HELP: &[&str] = &[
 pub enum Target {
     Number(u8),
     Name(String),
+}
+
+impl Target {
+    /// The player `words` name: a number, as `/list` shows, or else a name.
+    #[must_use]
+    pub fn named(words: &str) -> Self {
+        words
+            .parse()
+            .map_or_else(|_| Self::Name(words.to_owned()), Self::Number)
+    }
 }
 
 /// A command given in the chat, as `/kick Luigi`.
@@ -123,11 +124,22 @@ pub enum Spoken {
 impl People {
     /// What `/help` tells `player`, a line to each message.
     #[must_use]
-    pub fn help_for(&self, player: PlayerId) -> &'static [&'static str] {
-        match self.role_of(player) {
-            Role::Player => HELP,
-            Role::Moderator => MODERATOR_HELP,
-            Role::Host => HOST_HELP,
+    pub fn help_for(&self, player: PlayerId) -> Vec<&'static str> {
+        help(self.role_of(player))
+    }
+}
+
+/// What `/help` tells a player of `role`, a line to each message.
+pub(crate) fn help(role: Role) -> Vec<&'static str> {
+    let mut lines = HELP.to_vec();
+    match role {
+        Role::Player => {}
+        Role::Moderator => lines.extend([KICK_HELP, PLAYER_HELP]),
+        Role::Host => {
+            lines.extend(HOST_RULES_HELP);
+            lines.extend([KICK_HELP, ROLES_HELP, PLAYER_HELP]);
+            lines.extend(GAMES_HELP);
         }
     }
+    lines
 }

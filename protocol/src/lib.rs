@@ -359,8 +359,9 @@ pub struct Whereabouts {
 }
 
 impl Whereabouts {
-    /// Where the game's `struct MpPlayerSlot` keeps `areaIndex`, `levelNum` and `pos`, as its
-    /// header lays them out: the bridge checks these against it as it is compiled.
+    /// Where the game's `struct MpPlayerSlot` keeps `active`, `areaIndex`, `levelNum` and
+    /// `pos`, as its header lays them out: the bridge checks these against it as it is compiled.
+    pub const ACTIVE_AT: usize = 0;
     pub const AREA_AT: usize = 1;
     pub const LEVEL_AT: usize = 2;
     pub const POSITION_AT: usize = 4;
@@ -379,6 +380,27 @@ impl Whereabouts {
             area: byte(Self::AREA_AT),
             position: [float(at), float(at + 4), float(at + 8)],
         }
+    }
+
+    /// The state of a player playing here, all else in it 0: what a tool or a test that stands
+    /// in for a game sends, and `of` reads back.
+    #[must_use]
+    pub fn state(&self) -> PlayerState {
+        // The fields follow one another, as `fields` writes them.
+        const _: () = assert!(
+            Whereabouts::AREA_AT == Whereabouts::ACTIVE_AT + 1
+                && Whereabouts::LEVEL_AT == Whereabouts::AREA_AT + 1
+                && Whereabouts::POSITION_AT == Whereabouts::LEVEL_AT + 2
+        );
+        let fields = [1, self.area]
+            .into_iter()
+            .chain(self.level.to_be_bytes())
+            .chain(self.position.iter().flat_map(|along| along.to_be_bytes()));
+        let mut state = [0; PLAYER_STATE_SIZE];
+        for (slot, byte) in state.iter_mut().skip(Self::ACTIVE_AT).zip(fields) {
+            *slot = byte;
+        }
+        state
     }
 
     /// The distance to `other`, if both are in the same level and area.

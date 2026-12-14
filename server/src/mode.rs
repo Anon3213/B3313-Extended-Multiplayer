@@ -25,9 +25,10 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 mod shared;
+pub use shared::HEAD_START;
 pub(crate) use shared::{
-    AWAY_ALLOWED, NOT_LISTED, dress_marked, may_choose_marked, minutes, number_of, seconds,
-    seekers_outfit, touching, two_in_a_level,
+    AWAY_ALLOWED, NOT_LISTED, TimeUnit, dress_marked, may_choose_marked, minutes, number_of,
+    seconds, seekers_outfit, touching, two_in_a_level, within,
 };
 #[cfg(test)]
 pub(crate) use shared::{TAG_HEIGHT, TAG_REACH};
@@ -731,11 +732,8 @@ const fn mixed(state: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// A span of a game as the chat says it, as `1:05`.
-pub(crate) fn clock(time: Duration) -> String {
-    let seconds = time.as_secs();
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
+/// A span of a game as the chat says it, as `1:05`: as the session's timer shows one.
+pub(crate) use b3313_protocol::clock;
 
 /// Whole seconds of `time`, any part of one counted as one.
 pub(crate) fn seconds_up(time: Duration) -> u64 {

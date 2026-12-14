@@ -13,9 +13,8 @@ use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
     Ack, Coin, Hit, HitKind, Interaction, Message, Name, OBJECT_STATE_SIZE, ObjectSet, Outfit,
-    PING_SHOWN, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Ping, PlayerId, PlayerState,
-    PlayerUpdate, Progress, RejectReason, RemoveReason, Role, Rule, Stream, UNCOUNTED_COIN,
-    WORLD_INPUTS_SIZE,
+    PING_SHOWN, PROGRESS_SIZE, Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress,
+    RejectReason, RemoveReason, Role, Rule, Stream, UNCOUNTED_COIN, WORLD_INPUTS_SIZE, Whereabouts,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -144,8 +143,8 @@ fn id(value: u8) -> PlayerId {
 
 /// A state in area 1 of level 16, filled with `marker` after that.
 fn state(marker: u8) -> PlayerState {
-    let mut state = [marker; PLAYER_STATE_SIZE];
-    state[..4].copy_from_slice(&[1, 1, 0, 16]);
+    let mut state = standing(16, 0.0);
+    state[Whereabouts::POSITION_AT..].fill(marker);
     state
 }
 
@@ -668,11 +667,13 @@ fn each_link_and_the_ticks_are_reported_once_per_interval() {
 }
 
 /// A state in area 1 of `level`, at `x` along one axis.
-fn standing(level: u8, x: f32) -> PlayerState {
-    let mut state = [0; PLAYER_STATE_SIZE];
-    state[..4].copy_from_slice(&[1, 1, 0, level]);
-    state[4..8].copy_from_slice(&x.to_be_bytes());
-    state
+fn standing(level: i16, x: f32) -> PlayerState {
+    Whereabouts {
+        level,
+        area: 1,
+        position: [x, 0.0, 0.0],
+    }
+    .state()
 }
 
 /// Players 0 and 1, both playing in level 16, `apart` units from each other.
@@ -2451,10 +2452,13 @@ fn a_player_back_with_their_token_is_sent_the_rules_and_told_those_turned_off() 
 }
 
 /// A state in `area` of `level`, at `x` along one axis.
-fn standing_in(level: u8, area: u8, x: f32) -> PlayerState {
-    let mut state = standing(level, x);
-    state[1] = area;
-    state
+fn standing_in(level: i16, area: u8, x: f32) -> PlayerState {
+    Whereabouts {
+        level,
+        area,
+        position: [x, 0.0, 0.0],
+    }
+    .state()
 }
 
 /// The pings each tick sends to the player at `port`, over `ticks` ticks.

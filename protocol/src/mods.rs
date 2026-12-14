@@ -53,7 +53,7 @@ pub const MARIO_BYTES: usize = 48;
 /// A game's Mario, as `MARIO_BYTES` carry him.
 pub type Mario = [u8; MARIO_BYTES];
 /// The most other players' Marios one `Marios` carries: every other player of a session.
-pub const MARIOS_MOST: usize = 15;
+pub const MARIOS_MOST: usize = crate::SESSION_SIZE - 1;
 
 /// In place of a player number: the global table, or no player.
 const NOBODY: u8 = u8::MAX;

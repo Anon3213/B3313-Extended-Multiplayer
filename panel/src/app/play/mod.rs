@@ -34,7 +34,7 @@ use game_files::emulator_blocker;
 use gpui::{AnyElement, Context, Entity, Subscription, prelude::*};
 use server_fields::{Filled, Secret, SecretField};
 use server_mods::ModsOffer;
-use status::{chat_refusal, hit_noted, hit_text};
+use status::{hit_noted, hit_text};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -837,7 +837,7 @@ impl Panel {
         if typed.is_empty() || self.play.bridge.is_none() {
             return;
         }
-        if let Some(why) = chat_refusal(&typed) {
+        if let Some(why) = b3313_protocol::Message::refusal(&typed) {
             self.show_toast(ToastTone::Error, why);
             cx.notify();
             return;

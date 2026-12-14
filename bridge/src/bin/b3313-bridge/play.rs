@@ -17,7 +17,7 @@ use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{chat_lines, chat_seconds, key_or_off};
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
-use b3313_protocol::{Outfit, PlayerId, Rule, Rules};
+use b3313_protocol::{Message, Outfit, PlayerId, Rule, Rules};
 use b3313_server::address::{Reach, local_network_ip, place_to_give, port_to_open, reach};
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::console::with_numbers;
@@ -66,7 +66,7 @@ pub fn setup(vanilla: &Path, patch: &Path) -> Result<(), String> {
     println!(
         "Built B3313 {} at {}.\nJoin a session with it: b3313-bridge play <server address or \
          join code>",
-        built.game.name,
+        built.game.name(),
         built.rom.display()
     );
     Ok(())
@@ -544,7 +544,11 @@ fn run_session(
         for line in typed.try_iter() {
             match (&hosted, line.trim().strip_prefix('!')) {
                 (Some(hosted), Some(command)) => console(&hosted.host, command, &reporter),
-                _ => bridge.say(line),
+                _ if line.trim().is_empty() => {}
+                _ => match Message::refusal(&line) {
+                    Some(why) => eprintln!("{why}: not sent."),
+                    None => bridge.say(line),
+                },
             }
         }
         if stop.load(Ordering::Relaxed) && !leaving {

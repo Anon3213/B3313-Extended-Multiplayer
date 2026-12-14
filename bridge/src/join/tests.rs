@@ -150,8 +150,8 @@ fn a_game_that_another_versions_patch_cannot_renew_is_not_played() -> std::io::R
         unreachable!("the old game must not be played as though it were new");
     };
     // Both versions are named, so the player knows which patch to choose.
-    assert!(refusal.contains(game.name), "{refusal}");
-    assert!(refusal.contains(other.name), "{refusal}");
+    assert!(refusal.contains(game.name()), "{refusal}");
+    assert!(refusal.contains(other.name()), "{refusal}");
     Ok(())
 }
 

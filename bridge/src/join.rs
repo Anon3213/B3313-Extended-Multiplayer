@@ -484,7 +484,8 @@ fn current_rom(
                     "This program is newer than its game, B3313 {}, and the patch chosen is for \
                      B3313 {}. Choose the patch of the version you play, and set the game up \
                      again.",
-                    game.name, built.game.name
+                    game.name(),
+                    built.game.name()
                 ));
             }
             read()

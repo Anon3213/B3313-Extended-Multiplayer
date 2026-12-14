@@ -1,7 +1,7 @@
 //! `b3313-server`: a session server run on its own, from a console or a service manager, with
 //! everything the panel's hosting does that a server needs no window for.
 //!
-//! The server's owner types commands into its console; `console::HELP` lists them.
+//! The server's owner types commands into its console; `console::help` lists them.
 
 mod clock;
 mod console;

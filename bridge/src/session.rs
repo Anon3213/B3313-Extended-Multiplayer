@@ -43,7 +43,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-const WORLD_OFFER_INTERVAL: Duration = Duration::from_secs(1);
+/// How often a bridge without the session's world offers its own; the load test's clients do
+/// as a bridge does.
+pub const WORLD_OFFER_INTERVAL: Duration = Duration::from_secs(1);
 /// A game that has not published its Mario for this many send slots, half a second, has
 /// stopped running its objects. It publishes once a frame, about once a slot, so a slot or
 /// two without is nothing.

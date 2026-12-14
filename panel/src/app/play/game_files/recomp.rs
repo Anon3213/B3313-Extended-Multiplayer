@@ -304,7 +304,7 @@ impl Panel {
                  Parallel Launcher's emulator, or choose the patch of a version it plays.",
                 RELEASE.version,
                 recomp_plays(),
-                game.name
+                game.name()
             )
         })
     }
@@ -350,7 +350,7 @@ fn recomp_plays() -> String {
     let names: Vec<&str> = game_setup::GAMES
         .iter()
         .filter(|game| RELEASE.plays(game.number()))
-        .map(|game| game.name)
+        .map(game_setup::Game::name)
         .collect();
     names.join(" and ")
 }

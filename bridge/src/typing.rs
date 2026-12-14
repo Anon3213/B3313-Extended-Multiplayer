@@ -139,8 +139,7 @@ impl Draft {
         match key {
             // What the font has no glyph for is not typed; nor more than a message holds.
             Key::Character(character) => {
-                if (character == ' ' || character.is_ascii_graphic())
-                    && line.len() < MAX_MESSAGE_LENGTH
+                if b3313_protocol::chat::is_printable(character) && line.len() < MAX_MESSAGE_LENGTH
                 {
                     line.push(character);
                 }
