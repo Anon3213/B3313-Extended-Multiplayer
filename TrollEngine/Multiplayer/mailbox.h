@@ -26,6 +26,10 @@
 #define MP_COPIES_ADDR 0x807CC000
 #define MP_COPIES_END 0x807D0000
 #define MP_PRIVATE_ADDR 0x807D0100
+// struct MpPrivate (puppet.c) begins with one struct PuppetRuntime per puppet: its object, then
+// the last whole copy of its slot. Tools and the recompiled game's mods read them at this stride.
+#define MP_PUPPET_RUNTIME_SLOT 4
+#define MP_PUPPET_RUNTIME_SIZE 0x84
 #define MP_WORLD_STASH_ADDR 0x807D0A00
 #define MP_OBJECT_IDS_ADDR 0x807D0C00
 // A second segment loaded from the ROM, as the first is full: the font names and chat are

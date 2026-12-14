@@ -9,6 +9,8 @@ pub const CODE_END: u32 = 0x807C_C000;
 pub const COPIES_ADDR: u32 = 0x807C_C000;
 pub const COPIES_END: u32 = 0x807D_0000;
 pub const PRIVATE_ADDR: u32 = 0x807D_0100;
+pub const PUPPET_RUNTIME_SLOT: u32 = 4;
+pub const PUPPET_RUNTIME_SIZE: u32 = 0x84;
 pub const WORLD_STASH_ADDR: u32 = 0x807D_0A00;
 pub const OBJECT_IDS_ADDR: u32 = 0x807D_0C00;
 pub const CODE2_ADDR: u32 = 0x807D_1600;
@@ -249,6 +251,8 @@ pub mod len {
     pub const COPIES_ADDR: usize = 0x807C_C000;
     pub const COPIES_END: usize = 0x807D_0000;
     pub const PRIVATE_ADDR: usize = 0x807D_0100;
+    pub const PUPPET_RUNTIME_SLOT: usize = 4;
+    pub const PUPPET_RUNTIME_SIZE: usize = 0x84;
     pub const WORLD_STASH_ADDR: usize = 0x807D_0A00;
     pub const OBJECT_IDS_ADDR: usize = 0x807D_0C00;
     pub const CODE2_ADDR: usize = 0x807D_1600;
@@ -483,6 +487,8 @@ pub mod len {
 
 /// Those of the numbers that are a byte's worth, as bytes.
 pub mod byte {
+    pub const PUPPET_RUNTIME_SLOT: u8 = 4;
+    pub const PUPPET_RUNTIME_SIZE: u8 = 0x84;
     pub const MAILBOX_VERSION: u8 = 0x19;
     pub const PLAYER_SLOTS: u8 = 0x10;
     pub const PUPPETS: u8 = 0xF;

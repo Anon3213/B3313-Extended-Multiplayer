@@ -48,11 +48,47 @@ fn server_part() -> Part {
     vec![("TABLE_BYTES_MOST", Number::Size(most))]
 }
 
+/// The mailbox's part: what the game's mods read of the other players in this project's ROM,
+/// whose mailbox and puppets the recompiled game runs as the console would.
+fn mailbox_part() -> Part {
+    /// Each number of the layout under its own name.
+    macro_rules! words {
+        ($($name:ident),* $(,)?) => {
+            vec![$((stringify!($name), Number::Word(crate::layout::$name))),*]
+        };
+    }
+    words![
+        MAILBOX_ADDR,
+        MAILBOX_MAGIC_OFFSET,
+        MAILBOX_MAGIC,
+        MAILBOX_VERSION_OFFSET,
+        MAILBOX_VERSION,
+        MAILBOX_BRIDGE_LEASE_OFFSET,
+        MAILBOX_PLAYERS_OFFSET,
+        MAILBOX_PEOPLE_OFFSET,
+        PLAYER_SLOT_SIZE,
+        PLAYER_SLOT_ACTIVE_OFFSET,
+        PLAYER_SLOT_AREA_INDEX_OFFSET,
+        PLAYER_SLOT_LEVEL_NUM_OFFSET,
+        PLAYER_SLOT_POS_OFFSET,
+        PLAYER_SLOT_ANGLE_OFFSET,
+        PLAYER_SLOT_HEALTH_OFFSET,
+        PEOPLE_LOCAL_NAME_OFFSET,
+        PEOPLE_NAMES_OFFSET,
+        NAME_BYTES,
+        PRIVATE_ADDR,
+        PUPPET_RUNTIME_SLOT,
+        PUPPET_RUNTIME_SIZE,
+        PUPPETS,
+    ]
+}
+
 /// The header, each part under the file it is kept in, each name as the game writes it: the
 /// Rust name in small letters.
 fn render() -> String {
     let parts = [
         ("bridge/src/mod_link.rs", bridge_part()),
+        ("TrollEngine/Multiplayer/mailbox.h", mailbox_part()),
         ("protocol/src/mods.rs and offers.rs", contract::part()),
         ("server/src/mods/shared.rs", server_part()),
     ];
@@ -88,6 +124,9 @@ fn render() -> String {
             let _ = match number {
                 Number::Byte(value) => writeln!(text, "    constexpr uint8_t {name} = {value};"),
                 Number::Size(value) => writeln!(text, "    constexpr size_t {name} = {value};"),
+                Number::Word(value) => {
+                    writeln!(text, "    constexpr uint32_t {name} = 0x{value:X};")
+                }
                 Number::Text(value) => writeln!(text, "    constexpr char {name}[] = \"{value}\";"),
             };
         }

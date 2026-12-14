@@ -32,6 +32,30 @@ namespace b3313_link {
     constexpr char list_variable[] = "B3313_SESSION_MOD_LIST";
     constexpr char mods_folder[] = "lua-mods";
 
+    // TrollEngine/Multiplayer/mailbox.h
+    constexpr uint32_t mailbox_addr = 0x807C0200;
+    constexpr uint32_t mailbox_magic_offset = 0x0;
+    constexpr uint32_t mailbox_magic = 0x42334D50;
+    constexpr uint32_t mailbox_version_offset = 0x4;
+    constexpr uint32_t mailbox_version = 0x19;
+    constexpr uint32_t mailbox_bridge_lease_offset = 0x8;
+    constexpr uint32_t mailbox_players_offset = 0xD8;
+    constexpr uint32_t mailbox_people_offset = 0x5170;
+    constexpr uint32_t player_slot_size = 0x80;
+    constexpr uint32_t player_slot_active_offset = 0x0;
+    constexpr uint32_t player_slot_area_index_offset = 0x1;
+    constexpr uint32_t player_slot_level_num_offset = 0x2;
+    constexpr uint32_t player_slot_pos_offset = 0x4;
+    constexpr uint32_t player_slot_angle_offset = 0x10;
+    constexpr uint32_t player_slot_health_offset = 0x22;
+    constexpr uint32_t people_local_name_offset = 0x14;
+    constexpr uint32_t people_names_offset = 0x28;
+    constexpr uint32_t name_bytes = 0x14;
+    constexpr uint32_t private_addr = 0x807D0100;
+    constexpr uint32_t puppet_runtime_slot = 0x4;
+    constexpr uint32_t puppet_runtime_size = 0x84;
+    constexpr uint32_t puppets = 0xF;
+
     // protocol/src/mods.rs and offers.rs
     constexpr size_t mod_name_most = 64;
     constexpr size_t mods_most = 32;

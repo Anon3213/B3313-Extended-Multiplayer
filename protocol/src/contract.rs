@@ -11,6 +11,8 @@ pub enum Number {
     Byte(u8),
     /// A size or a count.
     Size(usize),
+    /// A word of the game's memory: an address, an offset in it, a mark.
+    Word(u32),
     /// A name, as of an environment variable.
     Text(&'static str),
 }
