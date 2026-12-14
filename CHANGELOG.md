@@ -62,6 +62,12 @@ It does not play with the versions before it: its servers and players' programs 
   mod is needed to join. The game's side comes with a later release of B3313 Recompiled.
 - `/rules` and the console's `status` now say the rules allowed and those turned off as two
   lists, "Allowed: warps, bots and hits. Turned off: mods.", which fits a line of the chat.
+- `/goto` and `/follow`, and a bot's `goto` and `follow`, take a player's number from `/list`
+  as well as their name, as `/track` does.
+- The game modes' clocks show an hour as `1:00:00`, as the timer does.
+- `b3313-bridge` says why it refuses a chat line it cannot send, in the panel's words.
+- **Crash reports no longer show the server's mods folder.** The panel's crash report left the
+  `mods_folder` setting's path in, where it leaves every other path out.
 
 ## 0.6.1
 

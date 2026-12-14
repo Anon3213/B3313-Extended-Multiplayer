@@ -271,8 +271,8 @@ is refused while much of what the bot was sent waits unread: read, and ask again
 | `{"type":"warp","level":9,"area":2}` | `ok`, then `done` | Takes Mario to that area of that level, or to where the level starts if no area is named |
 | `{"type":"exit","node":25}` | `ok`, then `done` | Takes Mario out of the area he is in by its exit of that node, to the level, area and node the exit names: what the game does when he walks through that door or into that painting |
 | `{"type":"teleport","x":100,"y":0,"z":-2500}` | `ok` | Puts Mario at that point of the area he is in, from where he falls to the floor. `{"type":"teleport","object":17}` puts him in front of an object, by its `id` from `objects`, and `{"type":"teleport","node":25}` in front of an exit. The answer's `pos` is where he was put |
-| `{"type":"goto","player":"Luigi"}` | `ok`, then `done` | Takes Mario to the area that player is in, and puts him beside them |
-| `{"type":"follow","player":"Luigi"}` | `ok` | Has Mario follow that player until stopped (below); `done` comes only if it fails |
+| `{"type":"goto","player":"Luigi"}` | `ok`, then `done` | Takes Mario to the area that player is in, and puts him beside them. The player is named as in the chat's `/goto`: by name, whole or its beginning, or by the number `/list` shows |
+| `{"type":"follow","player":"Luigi"}` | `ok` | Has Mario follow that player, named as for `goto`, until stopped (below); `done` comes only if it fails |
 | `{"type":"go","x":100,"y":0,"z":-2500}` | `ok`, then `done` | Walks Mario to that point of the area he is in, jumping when he is stuck or the way goes up |
 | `{"type":"stop"}` | `ok` | Ends a `warp`, `exit`, `goto`, `follow`, `go` or `press`, whose sender is told `done` with `"ok":false`, and lets go of the controller a `pad` held |
 | `{"type":"heal","lives":9}` | `ok` | Fills Mario's power meter, and gives him that many lives, from 1 to 99, if `lives` is given. Refused during a hunt and hide-and-seek, which count deaths |

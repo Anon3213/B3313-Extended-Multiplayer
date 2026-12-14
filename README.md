@@ -323,8 +323,8 @@ These eight are carried out by your own game, and only change your own game:
 | Command | What it does |
 |---|---|
 | `/warp <level> [area]` | Takes you to that level, where it starts, or to that area of it, as `/warp 9 2` |
-| `/goto <player>` | Takes you to the area a player is in, and puts you beside them |
-| `/follow <player>` | Has Mario follow a player by himself, through the paintings and doors they take, until you type `/stop`; your controller does nothing meanwhile |
+| `/goto <player>` | Takes you to the area a player is in, by name or a number from `/list`, and puts you beside them |
+| `/follow <player>` | Has Mario follow a player, by name or a number from `/list`, by himself, through the paintings and doors they take, until you type `/stop`; your controller does nothing meanwhile |
 | `/stop` | Stops a `/warp`, `/goto` or `/follow` |
 | `/map` | Hides the minimap, or shows it again, as its key does |
 | `/health` | Hides the others' health after their names, or shows it again |
