@@ -3,17 +3,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// `0:42`, `12:05` or `3:02:09`.
-#[must_use]
-pub fn clock(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
-}
+/// `0:42`, `12:05` or `3:02:09`, as the session's timer shows a time.
+pub use b3313_protocol::clock;
 
 /// A time of day, given as time since midnight: `21:05:09`, or `9:05:09 PM` on the 12-hour
 /// clock.
@@ -163,7 +154,7 @@ pub fn scale_count(count: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        RateUnit, clock, millis, rate_in, scale_count, scale_millis, scale_percent, scale_rate_in,
+        RateUnit, millis, rate_in, scale_count, scale_millis, scale_percent, scale_rate_in,
         time_of_day,
     };
     use std::time::Duration;
@@ -188,13 +179,6 @@ mod tests {
         assert_eq!(time_of_day(midnight, false), "12:00:30 AM");
         let noon = Duration::from_hours(12);
         assert_eq!(time_of_day(noon, false), "12:00:00 PM");
-    }
-
-    #[test]
-    fn clocks_show_hours_only_when_there_are_some() {
-        assert_eq!(clock(Duration::from_secs(42)), "0:42");
-        assert_eq!(clock(Duration::from_secs(725)), "12:05");
-        assert_eq!(clock(Duration::from_secs(3 * 3600 + 129)), "3:02:09");
     }
 
     #[test]

@@ -2,7 +2,21 @@
 //! name, and why it ended.
 
 use b3313_bridge::session::{self, Event};
-use b3313_protocol::{PlayerId, Role, RosterEntry};
+use b3313_protocol::{Message, PlayerId, Role, RosterEntry};
+
+/// A line typed into the console for the chat, trimmed, if the chat carries it as it is: a
+/// line it would cut or drop is not sent, and the player is told why.
+pub fn chat_line(typed: &str) -> Option<String> {
+    let line = typed.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if let Some(why) = Message::refusal(line) {
+        eprintln!("{why}: not sent.");
+        return None;
+    }
+    Some(line.to_owned())
+}
 
 pub struct Reporter {
     /// The server as given, as the player knows it.

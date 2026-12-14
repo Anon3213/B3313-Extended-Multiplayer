@@ -7,16 +7,17 @@
 //! server's.
 
 use crate::layout::len::PING_BYTES;
+use crate::layout::{LIST_NAME_LEFT, LIST_PING_RIGHT};
 use crate::text;
 use b3313_protocol::{PlayerId, Timer, clock};
 use std::time::{Duration, Instant};
 
 /// How wide the player's own row of the list may have its name and what follows it drawn: the
 /// list (`draw_list_row` and `draw_list` in `Multiplayer/people.c`) draws the name
-/// `LIST_NAME_LEFT` (9) pixels into the row and the player's round trip, of up to three digits,
-/// ending `LIST_PING_RIGHT` (100) pixels in, and two pixels are kept between them.
+/// `LIST_NAME_LEFT` pixels into the row and the player's round trip, of up to three digits,
+/// ending `LIST_PING_RIGHT` pixels in, and two pixels are kept between them.
 fn own_row_pixels() -> u32 {
-    (100 - 9 - 2_u32).saturating_sub(text::widest(PING_BYTES - 1))
+    (LIST_PING_RIGHT - LIST_NAME_LEFT - 2).saturating_sub(text::widest(PING_BYTES - 1))
 }
 
 /// Whether `line` is `/timer show` or `/timer hide`, in any case, and which: the bridge's own,

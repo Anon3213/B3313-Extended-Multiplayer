@@ -5,6 +5,7 @@
 //! command. `/track` alone, or naming the same player again, stops it, and it stops by itself
 //! when the roster no longer has them.
 
+use crate::named::{self, Unnamed};
 use crate::travel::Other;
 use b3313_protocol::{PlayerId, RosterEntry};
 
@@ -31,34 +32,21 @@ pub(crate) fn command(line: &str) -> Option<Track> {
     })
 }
 
-/// The player `wanted` names in the roster: by the number `/list` shows, as the server's own
-/// commands take one, else by name whatever the case, or the only one whose name begins so.
+/// The player `wanted` names in the roster, as `named::find` finds one.
 fn find<'a>(roster: &'a [RosterEntry], wanted: &str) -> Result<&'a RosterEntry, String> {
-    if let Ok(number) = wanted.parse::<u8>() {
-        return roster
-            .iter()
-            .find(|entry| entry.player.get() == number)
-            .ok_or_else(|| format!("There is no player {number}; /list shows who is here."));
-    }
-    let lower = wanted.to_ascii_lowercase();
-    let is_called = |entry: &&RosterEntry| entry.name.as_str().eq_ignore_ascii_case(wanted);
-    if let Some(exact) = roster.iter().find(is_called) {
-        return Ok(exact);
-    }
-    let begun: Vec<&RosterEntry> = roster
-        .iter()
-        .filter(|entry| entry.name.as_str().to_ascii_lowercase().starts_with(&lower))
-        .collect();
-    match begun.as_slice() {
-        [only] => Ok(only),
-        [] => Err(format!(
-            "Nobody here is called {wanted}; /list shows who is."
-        )),
-        several => {
-            let names: Vec<&str> = several.iter().map(|entry| entry.name.as_str()).collect();
-            Err(format!("{wanted} could be {}.", names.join(" or ")))
+    named::find(
+        roster,
+        wanted,
+        |entry| entry.player,
+        |entry| entry.name.as_str(),
+    )
+    .map_err(|unnamed| match unnamed {
+        Unnamed::NoNumber(number) => {
+            format!("There is no player {number}; /list shows who is here.")
         }
-    }
+        Unnamed::NoName => format!("Nobody here is called {wanted}; /list shows who is."),
+        Unnamed::Several(names) => format!("{wanted} could be {}.", names.join(" or ")),
+    })
 }
 
 /// The player the minimap tracks, if any.

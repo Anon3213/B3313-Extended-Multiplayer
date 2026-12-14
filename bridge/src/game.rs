@@ -104,7 +104,7 @@ const OBJECT_BEHAVIOR: u32 = 0x20C;
 /// The object pool, where every object the game runs lives.
 const OBJECT_POOL: u32 = 0x8033_D488;
 const OBJECT_SIZE: u32 = 0x260;
-const OBJECT_POOL_SLOTS: u32 = 240;
+pub(crate) const OBJECT_POOL_SLOTS: u32 = 240;
 /// `sSegmentTable`, where each segment is loaded, as an address without its top bit; the
 /// segment of the game's behavior scripts; and more than the scripts in it take.
 const SEGMENT_TABLE: u32 = 0x8033_B400;

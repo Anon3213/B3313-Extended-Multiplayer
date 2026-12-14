@@ -338,4 +338,23 @@ mod tests {
             assert!(parsed(wrong).is_err(), "{wrong:?}");
         }
     }
+
+    /// The numbers the usage names are those the bridge and the server hold to.
+    #[test]
+    fn the_usage_names_the_limits_kept() {
+        use b3313_bridge::typing::{
+            CHAT_LINES_MIN, CHAT_SECONDS_MAX, CHAT_SECONDS_MIN, DEFAULT_CHAT_LINES,
+        };
+        let listen = b3313_server::config::DEFAULT_LISTEN;
+        for named in [
+            format!("--chat-seconds <{CHAT_SECONDS_MIN}-{CHAT_SECONDS_MAX}>"),
+            format!("--chat-lines <{CHAT_LINES_MIN}-{DEFAULT_CHAT_LINES}>"),
+            format!("--bots <1-{}>", super::bot_games::MOST),
+            format!("{listen} unless given"),
+            format!("0.0.0.0:{} lets in", listen.port()),
+            format!("else {}.", b3313_bridge::bots::DEFAULT_PORT),
+        ] {
+            assert!(super::USAGE.contains(&named), "{named}");
+        }
+    }
 }

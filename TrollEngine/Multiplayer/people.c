@@ -46,7 +46,7 @@
 #define SCREEN_CENTER_X (SCREEN_WIDTH / 2)
 #define SCREEN_CENTER_Y (SCREEN_HEIGHT / 2)
 // From one line's top to the next: a cell and a pixel of air.
-#define LINE_HEIGHT (CELL_HEIGHT + 1)
+#define LINE_HEIGHT MP_LINE_HEIGHT
 // How near the screen's edge text may come.
 #define SCREEN_EDGE 2
 
@@ -61,18 +61,14 @@
 #define MIN_DEPTH 100.0f
 #define DEFAULT_FOV 45.0f
 
-// The chat is in the lower left corner, clear of the camera's mark in the lower right: the row
-// being typed at CHAT_DRAFT_BOTTOM, and over it the rows, from CHAT_BOTTOM up, the newest
-// lowest. In large text (MpChat's `large`, 1 here) every glyph is twice the size, which moves
-// the rows up and spaces them twice as far.
-#define CHAT_LEFT 12
-#define CHAT_DRAFT_BOTTOM 17
-// The strip behind the row being typed, which reaches CHAT_PAD above and below the row and
-// stops CHAT_GAP short of the rows above. The box they are all in reaches CHAT_SIDE past the
-// text at each side.
-#define CHAT_PAD 3
-#define CHAT_GAP 2
-#define CHAT_SIDE 5
+// The chat and the list are laid out as Multiplayer/mailbox.h has it, for the bridge: the rows
+// of the chat go from CHAT_BOTTOM up. In large text (MpChat's `large`, 1 here) every glyph is
+// twice the size, which moves the rows up and spaces them twice as far.
+#define CHAT_LEFT MP_CHAT_LEFT
+#define CHAT_DRAFT_BOTTOM MP_CHAT_DRAFT_BOTTOM
+#define CHAT_PAD MP_CHAT_PAD
+#define CHAT_GAP MP_CHAT_GAP
+#define CHAT_SIDE MP_CHAT_SIDE
 #define CHAT_BOTTOM(large) (CHAT_DRAFT_BOTTOM + (CELL_HEIGHT << (large)) + CHAT_PAD + CHAT_GAP)
 #define CHAT_LINE(large) (LINE_HEIGHT << (large))
 #define CHAT_BOX_LEFT (CHAT_LEFT - CHAT_SIDE)
@@ -82,20 +78,18 @@
 // Large rows reach as high as the minimap, so their box must end before it.
 typedef char ChatClearOfMapCheck[CHAT_BOX_RIGHT_LARGE <= MP_MAP_LEFT ? 1 : -1];
 // The list is held up with the D-pad's down, which neither the game nor B3313 uses in play; L,
-// the other spare button, B3313 does use. It is two columns of eight rows, below the HUD's own
-// row at the top of the screen, which is drawn after it and would cover it.
+// the other spare button, B3313 does use. The HUD's own row at the top of the screen is drawn
+// after it and would cover it, so the list is below.
 #define LIST_BUTTON D_JPAD
-#define LIST_LEFT 20
-#define LIST_TOP 176
-#define LIST_COLUMN_ROWS 8
+#define LIST_LEFT MP_LIST_LEFT
+#define LIST_TOP MP_LIST_TOP
+#define LIST_COLUMN_ROWS MP_LIST_COLUMN_ROWS
 #define LIST_COLUMN_WIDTH 144
-// In a row of the list: where the name starts, after the mark, and the room kept at the
-// column's right for where the player is, as "13-1".
-#define LIST_NAME_LEFT 9
+// In a row of the list, the room kept at the column's right for where the player is, as "13-1".
+#define LIST_NAME_LEFT MP_LIST_NAME_LEFT
 #define LIST_COLUMN_GAP 8
-// Where the local player's round trip ends, in their row: clear of a place as wide as "13-11".
-#define LIST_PING_RIGHT 100
-#define LIST_SHADE_EDGE 6
+#define LIST_PING_RIGHT MP_LIST_PING_RIGHT
+#define LIST_SHADE_EDGE MP_LIST_SHADE_EDGE
 #define LIST_SHADE_ALPHA 150
 // A level and an area of up to three digits each, the dash between them, and the end.
 #define PLACE_BYTES 8

@@ -14,10 +14,13 @@ use b3313_bridge::process::{EMULATOR, find_processes};
 use b3313_bridge::server_mods::Taking;
 use b3313_bridge::session::{End, Event};
 use b3313_bridge::text::ChatSize;
-use b3313_bridge::typing::{chat_lines, chat_seconds, key_or_off};
+use b3313_bridge::typing::{
+    CHAT_LINES_MIN, CHAT_SECONDS_MAX, CHAT_SECONDS_MIN, DEFAULT_CHAT_LINES, chat_lines,
+    chat_seconds, key_or_off,
+};
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
-use b3313_protocol::{Message, Outfit, PlayerId, Rule, Rules};
+use b3313_protocol::{Outfit, PlayerId, Rule, Rules};
 use b3313_server::address::{Reach, local_network_ip, place_to_give, port_to_open, reach};
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::console::with_numbers;
@@ -167,11 +170,13 @@ pub fn player_request(
         None => saved.outfit,
     };
     let chat_seconds = match chosen(flags.chat_seconds.as_ref(), "B3313_CHAT_SECONDS") {
-        Some(named) => chat_seconds(&named).ok_or("--chat-seconds is 3 to 120")?,
+        Some(named) => chat_seconds(&named)
+            .ok_or_else(|| format!("--chat-seconds is {CHAT_SECONDS_MIN} to {CHAT_SECONDS_MAX}"))?,
         None => saved.chat_seconds,
     };
     let chat_lines = match chosen(flags.chat_lines.as_ref(), "B3313_CHAT_LINES") {
-        Some(named) => chat_lines(&named).ok_or("--chat-lines is 1 to 6")?,
+        Some(named) => chat_lines(&named)
+            .ok_or_else(|| format!("--chat-lines is {CHAT_LINES_MIN} to {DEFAULT_CHAT_LINES}"))?,
         None => saved.chat_lines,
     };
     let chat_size = match chosen(flags.chat_size.as_ref(), "B3313_CHAT_SIZE") {
@@ -544,11 +549,11 @@ fn run_session(
         for line in typed.try_iter() {
             match (&hosted, line.trim().strip_prefix('!')) {
                 (Some(hosted), Some(command)) => console(&hosted.host, command, &reporter),
-                _ if line.trim().is_empty() => {}
-                _ => match Message::refusal(&line) {
-                    Some(why) => eprintln!("{why}: not sent."),
-                    None => bridge.say(line),
-                },
+                _ => {
+                    if let Some(line) = crate::report::chat_line(&line) {
+                        bridge.say(line);
+                    }
+                }
             }
         }
         if stop.load(Ordering::Relaxed) && !leaving {

@@ -421,8 +421,7 @@ const fn hit_word(kind: HitKind) -> &'static str {
 
 /// How long is left until `until`, as minutes and seconds: "1:40".
 fn time_left(until: Instant) -> String {
-    let left = until.saturating_duration_since(Instant::now()).as_secs();
-    format!("{}:{:02}", left / 60, left % 60)
+    crate::format::clock(until.saturating_duration_since(Instant::now()))
 }
 
 /// That this PC's player is in a session as `who`, in the few words the sidebar has room

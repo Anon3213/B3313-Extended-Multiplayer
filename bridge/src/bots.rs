@@ -92,7 +92,10 @@ pub const BUTTONS: [(&str, u16); 14] = [
 /// bot asks for another number, which may be as many as the game has room for.
 pub const PRESS_STEPS_MOST: usize = 32;
 const OBJECTS_USUAL: usize = 40;
-const OBJECTS_MOST: usize = 240;
+/// Every slot of the game's object pool (`game::OBJECT_POOL_SLOTS`).
+pub(crate) const OBJECTS_MOST: usize = 240;
+/// The most lives `heal` gives: as many as the game's HUD shows.
+pub(crate) const LIVES_MOST: i8 = 99;
 /// The quality of a JPEG picture whose bot names none: the game's HUD and text still plain.
 const PICTURE_QUALITY_USUAL: u8 = 85;
 
@@ -589,8 +592,8 @@ pub fn read_request(request: &Value) -> Result<Request, String> {
         "stop" => Request::Travel(Order::Stop),
         "heal" => {
             let lives = whole::<i8>(request, "lives")?;
-            if lives.is_some_and(|lives| !(1..=99).contains(&lives)) {
-                return Err("lives is from 1 to 99".to_owned());
+            if lives.is_some_and(|lives| !(1..=LIVES_MOST).contains(&lives)) {
+                return Err(format!("lives is from 1 to {LIVES_MOST}"));
             }
             Request::Heal(lives)
         }

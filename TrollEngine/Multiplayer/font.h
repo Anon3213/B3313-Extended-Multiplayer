@@ -7,8 +7,8 @@
 #include "Multiplayer/mailbox.h"
 
 // The font names and chat are drawn in, as scripts/make_font.py packs it from the drawing in
-// Multiplayer/font.txt: each cell's advance, then a texture of 96 cells of 7 by 12 pixels,
-// then two palettes. Cell n is the character 0x20 + n; a space is never drawn and 0x7F is no
+// Multiplayer/font.txt: each cell's advance, then a texture of MP_FONT_CELLS cells of
+// MP_CELL_WIDTH by MP_CELL_HEIGHT pixels (Multiplayer/mailbox.h), then two palettes. Cell n is the character 0x20 + n; a space is never drawn and 0x7F is no
 // character, so their cells hold the player list's two marks.
 //
 // A glyph's pixel needs two bits, so the texture is two images in one, of FONT_LAYER_CELLS
@@ -17,12 +17,12 @@
 // low, so a cell of the second image is drawn through a second tile, which has the second
 // palette, from the same place as the cell of the first.
 #define FONT_ADVANCES ((const u8 *) MP_FONT_ADDR)
-#define FONT_CELLS 96
+#define FONT_CELLS MP_FONT_CELLS
 #define FONT_LAYER_CELLS (FONT_CELLS / 2)
 #define FONT_TEXTURE (MP_FONT_ADDR + FONT_CELLS)
-#define FONT_COLUMNS 16
-#define CELL_WIDTH 7
-#define CELL_HEIGHT 12
+#define FONT_COLUMNS MP_FONT_COLUMNS
+#define CELL_WIDTH MP_CELL_WIDTH
+#define CELL_HEIGHT MP_CELL_HEIGHT
 #define FONT_WIDTH (FONT_COLUMNS * CELL_WIDTH)
 #define FONT_HEIGHT (FONT_LAYER_CELLS / FONT_COLUMNS * CELL_HEIGHT)
 #define FONT_PALETTES (FONT_TEXTURE + FONT_WIDTH * FONT_HEIGHT / 2)

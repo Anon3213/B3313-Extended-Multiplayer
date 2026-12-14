@@ -297,8 +297,32 @@ mod system {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chat, is_over_chat};
+    use super::{CHAT_RIGHT, CHAT_TOP_FROM_BOTTOM, Chat, is_over_chat};
+    use crate::layout::len;
     use crate::text::ChatSize;
+
+    /// The corner the pointer shows the chat in holds all of the box the ROM draws it in, as
+    /// `Multiplayer/mailbox.h` lays it out, in each size of text: as wide as its widest row and
+    /// as high as its shown rows over the row being typed.
+    #[test]
+    fn the_roms_chat_box_is_inside_its_corner() {
+        let widths = [len::CHAT_ROW_PIXELS, 2 * len::CHAT_ROW_PIXELS_LARGE];
+        for (twice, width) in widths.into_iter().enumerate() {
+            let right = len::CHAT_LEFT + width + len::CHAT_SIDE;
+            let first_row = len::CHAT_DRAFT_BOTTOM
+                + (len::CELL_HEIGHT << twice)
+                + len::CHAT_PAD
+                + len::CHAT_GAP;
+            let top = first_row + len::CHAT_SHOWN_MOST * (len::LINE_HEIGHT << twice);
+            let whole = |pixels: usize| f64::from(u32::try_from(pixels).unwrap_or(u32::MAX));
+            let corner = (CHAT_RIGHT.get(twice), CHAT_TOP_FROM_BOTTOM.get(twice));
+            let (Some(&corner_right), Some(&corner_top)) = corner else {
+                unreachable!("a corner for each size")
+            };
+            assert!(corner_right >= whole(right), "right, size {twice}");
+            assert!(corner_top >= whole(top), "top, size {twice}");
+        }
+    }
 
     #[test]
     fn the_chat_is_the_lower_left_of_the_picture_however_the_window_is_shaped() {

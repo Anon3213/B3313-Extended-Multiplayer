@@ -345,19 +345,20 @@ fn object(seen: &Seen<'_>, exits: &[WarpNode], thing: &Thing) -> Value {
 pub const PICTURE_SCALE_MOST: u8 = 4;
 pub const PICTURE_BITS_MOST: u8 = 5;
 
-/// Where the game draws the chat, as `Multiplayer/people.c` has it, in the picture's pixels
-/// from its lower left corner: the box begins `CHAT_BOX_LEFT` in and `CHAT_BOX_BOTTOM` up,
-/// its rows begin at `CHAT_LEFT`, the row being typed is `CHAT_ROW_BOTTOM` up with the
-/// `CHAT_ROW_GAP` between it and the rows, a row is `CHAT_LINE` high and the box reaches
-/// `CHAT_SIDE` past the text. Large text is twice all of a row's own measures.
-const CHAT_BOX_LEFT: usize = 7;
-const CHAT_BOX_BOTTOM: usize = 14;
-const CHAT_LEFT: usize = 12;
-const CHAT_SIDE: usize = 5;
-const CHAT_ROW_BOTTOM: usize = 17;
-const CHAT_CELL: usize = 12;
-const CHAT_ROW_GAP: usize = 5;
-const CHAT_LINE: usize = 13;
+/// Where the game draws the chat, as `Multiplayer/mailbox.h` has it for `people.c`, in the
+/// picture's pixels from its lower left corner: the box begins `CHAT_BOX_LEFT` in and
+/// `CHAT_BOX_BOTTOM` up, its rows begin at `CHAT_LEFT`, the row being typed is
+/// `CHAT_ROW_BOTTOM` up with the `CHAT_ROW_GAP` between it and the rows, a row is `CHAT_LINE`
+/// high and the box reaches `CHAT_SIDE` past the text. Large text is twice all of a row's own
+/// measures.
+const CHAT_BOX_LEFT: usize = len::CHAT_LEFT - len::CHAT_SIDE;
+const CHAT_BOX_BOTTOM: usize = len::CHAT_DRAFT_BOTTOM - len::CHAT_PAD;
+const CHAT_LEFT: usize = len::CHAT_LEFT;
+const CHAT_SIDE: usize = len::CHAT_SIDE;
+const CHAT_ROW_BOTTOM: usize = len::CHAT_DRAFT_BOTTOM;
+const CHAT_CELL: usize = len::CELL_HEIGHT;
+const CHAT_ROW_GAP: usize = len::CHAT_PAD + len::CHAT_GAP;
+const CHAT_LINE: usize = len::LINE_HEIGHT;
 /// How far past the box the picture is blanked, for a line drawn a pixel out of it.
 const CHAT_MARGIN: usize = 2;
 
@@ -365,10 +366,10 @@ const CHAT_MARGIN: usize = 2;
 /// left `LIST_LEFT`, with its shade `LIST_EDGE` past the text all round; its rows of `CHAT_LINE`
 /// downward from the top one, which is `LIST_TOP` up, `LIST_ROWS` of them at most in a column.
 /// The shade's right edge is as far in from the right.
-const LIST_LEFT: usize = 20;
-const LIST_EDGE: usize = 6;
-const LIST_TOP: usize = 176;
-const LIST_ROWS: usize = 8;
+const LIST_LEFT: usize = len::LIST_LEFT;
+const LIST_EDGE: usize = len::LIST_SHADE_EDGE;
+const LIST_TOP: usize = len::LIST_TOP;
+const LIST_ROWS: usize = len::LIST_COLUMN_ROWS;
 /// How far past a name's box the picture is blanked: its outline is inside the box, so this is
 /// for a Mario who moved a little between the frames the game said and the picture.
 const NAME_MARGIN: usize = 2;

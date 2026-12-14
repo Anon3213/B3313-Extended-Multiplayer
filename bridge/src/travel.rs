@@ -33,6 +33,7 @@ pub use steer::{flat_distance, stick_toward, stick_value};
 
 use crate::game::Mario;
 use crate::mailbox::HeldPad;
+use crate::named::{self, Unnamed};
 use b3313_protocol::PlayerId;
 use places::{cannot_enter, cannot_start};
 use std::f32::consts::TAU;
@@ -148,28 +149,19 @@ fn find_again<'a>(others: &'a [Other], player: &mut PlayerId, name: &str) -> Opt
     Some(other)
 }
 
-/// The player named `name` of those in a level: the one whose name it is, whatever the case,
-/// or the only one whose name begins with it.
+/// The player `name` names of those in a level, as `named::find` finds one.
 pub(crate) fn find<'a>(others: &'a [Other], name: &str) -> Result<&'a Other, String> {
-    let wanted = name.trim().to_ascii_lowercase();
-    if let Some(exact) = others
-        .iter()
-        .find(|other| other.name.to_ascii_lowercase() == wanted)
-    {
-        return Ok(exact);
-    }
-    let begun: Vec<&Other> = others
-        .iter()
-        .filter(|other| other.name.to_ascii_lowercase().starts_with(&wanted))
-        .collect();
-    match begun.as_slice() {
-        [only] => Ok(only),
-        [] => Err(format!("Nobody in a level is called {name}.")),
-        several => {
-            let names: Vec<&str> = several.iter().map(|other| other.name.as_str()).collect();
-            Err(format!("{name} could be {}.", names.join(" or ")))
-        }
-    }
+    named::find(
+        others,
+        name,
+        |other| other.player,
+        |other| other.name.as_str(),
+    )
+    .map_err(|unnamed| match unnamed {
+        Unnamed::NoNumber(number) => format!("Player {number} is in no level."),
+        Unnamed::NoName => format!("Nobody in a level is called {name}."),
+        Unnamed::Several(names) => format!("{name} could be {}.", names.join(" or ")),
+    })
 }
 
 /// A walk that is not getting nearer, by its best distance so far and when that was.

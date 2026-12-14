@@ -730,7 +730,8 @@ impl People {
         if self.told_left == Some(left) {
             return Ok(());
         }
-        let words = format!("Joining again, {}:{:02} left.", left / 60, left % 60);
+        let left_for = b3313_protocol::clock(std::time::Duration::from_secs(left));
+        let words = format!("Joining again, {left_for} left.");
         self.game_chat.add(Line {
             speaker: Speaker::Bridge,
             text: words.clone(),

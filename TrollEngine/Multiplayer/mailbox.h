@@ -401,6 +401,40 @@ struct MpPeople {
 #define MP_CHAT_SHOWN_MOST 6
 // About a second of play.
 #define MP_TYPING_LEASE 30
+
+// Where the game draws text, in pixels of its 320 by 240 picture from the lower left. Given here
+// for the bridge, which blanks the chat and the list out of a bot's picture, fits the player's
+// own row of the list and finds the chat under the pointer by them.
+//
+// The font's cells (Multiplayer/font.h; scripts/make_font.py packs font.bin in them): 96, of 7
+// by 12 pixels, 16 to a row of its texture; a line of text is a pixel more than a cell.
+#define MP_FONT_CELLS 96
+#define MP_FONT_COLUMNS 16
+#define MP_CELL_WIDTH 7
+#define MP_CELL_HEIGHT 12
+#define MP_LINE_HEIGHT 13
+typedef char MpLineHeightCheck[MP_LINE_HEIGHT == MP_CELL_HEIGHT + 1 ? 1 : -1];
+// The chat is in the lower left corner, clear of the camera's mark in the lower right: the row
+// being typed at MP_CHAT_DRAFT_BOTTOM, and over it the rows, the newest lowest. The strip
+// behind the row being typed reaches MP_CHAT_PAD above and below the row and stops MP_CHAT_GAP
+// short of the rows above; the box they are all in reaches MP_CHAT_SIDE past the text at each
+// side (Multiplayer/people.c).
+#define MP_CHAT_LEFT 12
+#define MP_CHAT_DRAFT_BOTTOM 17
+#define MP_CHAT_PAD 3
+#define MP_CHAT_GAP 2
+#define MP_CHAT_SIDE 5
+// The list of players: two columns of eight rows, the first row's text MP_LIST_TOP up, below
+// the HUD's own row at the top of the screen; its shade reaches MP_LIST_SHADE_EDGE past the
+// text. In a row, the name starts MP_LIST_NAME_LEFT in, after the mark, and the local player's
+// round trip ends MP_LIST_PING_RIGHT in, clear of a place as wide as "13-11".
+#define MP_LIST_LEFT 20
+#define MP_LIST_TOP 176
+#define MP_LIST_COLUMN_ROWS 8
+#define MP_LIST_NAME_LEFT 9
+#define MP_LIST_PING_RIGHT 100
+#define MP_LIST_SHADE_EDGE 6
+
 struct MpChat {
     /*0x000*/ u32 count;
     /*0x004*/ u8 shown;

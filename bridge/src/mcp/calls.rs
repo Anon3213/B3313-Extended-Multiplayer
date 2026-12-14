@@ -21,7 +21,7 @@ const ARRIVE_WITHIN: Duration = Duration::from_secs(60);
 /// news.
 const OBJECTS_USUAL: u8 = 25;
 const WAIT_USUAL: f64 = 30.0;
-const WAIT_MOST: f64 = 60.0;
+pub(super) const WAIT_MOST: f64 = 60.0;
 /// The most pieces of news told at the end of one result.
 const NEWS_TOLD_MOST: usize = 20;
 /// How many times the game's own size a screenshot is unless the model asks, and the most a

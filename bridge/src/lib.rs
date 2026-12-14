@@ -33,6 +33,7 @@ pub mod minimap;
 #[cfg(any(windows, target_os = "linux"))]
 mod minimap_turn;
 pub mod mod_link;
+mod named;
 pub mod object_motion;
 pub mod objects;
 pub mod pacing;

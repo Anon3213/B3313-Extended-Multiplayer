@@ -472,8 +472,11 @@ pub(super) fn list() -> Value {
 #[cfg(test)]
 mod tests {
     use super::{INSTRUCTIONS, TOOLS, list};
-    use crate::bots::PICTURE_SCALE_MOST;
+    use crate::bots::{LIVES_MOST, OBJECTS_MOST, PICTURE_SCALE_MOST};
+    use crate::game::{AREA_SLOTS, OBJECT_POOL_SLOTS};
     use crate::json::Value;
+    use crate::mcp::calls::WAIT_MOST;
+    use crate::travel::LEVELS;
 
     /// A client leaves out a tool whose name or schema it cannot take, and cuts what is too
     /// long, so each is held to what clients are known to take.
@@ -520,18 +523,37 @@ mod tests {
         }
     }
 
-    /// The picture's sizes are the bridge's, told to the model as its limits.
+    /// Every bound told to the model is the bridge's own limit, so that nothing within it is
+    /// refused and nothing the bridge takes is said to be out of bounds.
     #[test]
-    fn the_screenshots_scale_is_the_bridges() {
+    fn the_limits_told_are_the_bridges() {
         let listed = list();
-        let scale = listed
-            .as_array()
-            .unwrap_or_default()
-            .iter()
-            .find(|tool| tool.get("name").and_then(Value::as_str) == Some("screenshot"))
-            .and_then(|tool| tool.get("inputSchema")?.get("properties")?.get("scale"))
-            .and_then(|scale| scale.get("maximum"))
-            .and_then(Value::as_f64);
-        assert_eq!(scale, Some(f64::from(PICTURE_SCALE_MOST)));
+        let bounds = |tool: &str, key: &str| {
+            let schema = listed
+                .as_array()
+                .unwrap_or_default()
+                .iter()
+                .find(|listed| listed.get("name").and_then(Value::as_str) == Some(tool))
+                .and_then(|listed| listed.get("inputSchema")?.get("properties")?.get(key));
+            let end = |end: &str| schema.and_then(|s| s.get(end)).and_then(Value::as_f64);
+            (end("minimum"), end("maximum"))
+        };
+        let whole = |count: usize| f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+        let (first, last) = (f64::from(*LEVELS.start()), f64::from(*LEVELS.end()));
+        let limits = [
+            ("warp", "level", first, last),
+            ("warp", "area", 0.0, f64::from(AREA_SLOTS - 1)),
+            ("objects", "limit", 1.0, whole(OBJECTS_MOST)),
+            ("teleport", "object", 0.0, f64::from(OBJECT_POOL_SLOTS - 1)),
+            ("take_exit", "node", 0.0, f64::from(u8::MAX)),
+            ("heal", "lives", 1.0, f64::from(LIVES_MOST)),
+            ("wait_for_events", "seconds", 1.0, WAIT_MOST),
+            ("screenshot", "scale", 1.0, f64::from(PICTURE_SCALE_MOST)),
+        ];
+        for (tool, key, least, most) in limits {
+            assert_eq!(bounds(tool, key), (Some(least), Some(most)), "{tool} {key}");
+        }
+        // The objects a bot may list are every one the game has room for.
+        assert_eq!(u32::try_from(OBJECTS_MOST).ok(), Some(OBJECT_POOL_SLOTS));
     }
 }

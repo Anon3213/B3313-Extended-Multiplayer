@@ -11,6 +11,7 @@ pub const TEXT_END: u8 = byte::TEXT_END;
 /// A name's field in the mailbox: up to `NAME_BYTES - 1` characters and the end code, room
 /// for the protocol's longest name and a number after it.
 pub const NAME_BYTES: usize = len::NAME_BYTES;
+const _: () = assert!(b3313_protocol::MAX_NAME_LENGTH < NAME_BYTES);
 /// A chat row's field in the mailbox: up to `ROW_BYTES - 1` characters and the end code.
 pub const ROW_BYTES: usize = len::CHAT_ROW_BYTES;
 /// The widest a row of chat may be drawn, in the game's pixels: the chat has the lower left of
