@@ -649,11 +649,7 @@ fn player_table(players: &[Listed]) -> String {
             let (sent, received) = link.byte_rates();
             format!("{} / {}", byte_rate(sent), byte_rate(received))
         });
-        let role = match listed.role {
-            Role::Host => "host",
-            Role::Moderator => "moderator",
-            Role::Player => "player",
-        };
+        let role = listed.role.word();
         [
             listed.player.get().to_string(),
             listed.name.clone(),

@@ -140,6 +140,27 @@ impl Role {
         }
     }
 
+    /// The role's name: "player", "moderator" or "host".
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Player => "player",
+            Self::Moderator => "moderator",
+            Self::Host => "host",
+        }
+    }
+
+    /// What follows a player's name in a list of who is here: their role, as " (host)", but
+    /// nothing for an ordinary player.
+    #[must_use]
+    pub const fn after_name(self) -> &'static str {
+        match self {
+            Self::Player => "",
+            Self::Moderator => " (moderator)",
+            Self::Host => " (host)",
+        }
+    }
+
     /// Whether this role may kick and ban.
     #[must_use]
     pub const fn moderates(self) -> bool {

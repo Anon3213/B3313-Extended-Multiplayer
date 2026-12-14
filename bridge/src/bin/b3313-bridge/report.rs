@@ -2,7 +2,7 @@
 //! name, and why it ended.
 
 use b3313_bridge::session::{self, Event};
-use b3313_protocol::{Message, PlayerId, Role, RosterEntry};
+use b3313_protocol::{Message, PlayerId, RosterEntry};
 
 /// A line typed into the console for the chat, trimmed, if the chat carries it as it is: a
 /// line it would cut or drop is not sent, and the player is told why.
@@ -105,10 +105,5 @@ impl Reporter {
 
 /// A player as the roster line names them, with their role.
 fn listed(entry: &RosterEntry) -> String {
-    let role = match entry.role {
-        Role::Host => " (host)",
-        Role::Moderator => " (moderator)",
-        Role::Player => "",
-    };
-    format!("{}{role}", entry.name.as_str())
+    format!("{}{}", entry.name.as_str(), entry.role.after_name())
 }

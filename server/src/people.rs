@@ -575,11 +575,7 @@ impl People {
     pub fn listing(&self) -> Vec<String> {
         let mut lines = vec![String::new()];
         for entry in self.roster() {
-            let role = match entry.role {
-                Role::Player => "",
-                Role::Moderator => " (moderator)",
-                Role::Host => " (host)",
-            };
+            let role = entry.role.after_name();
             let item = format!("{} {}{role}", entry.player.get(), entry.name.as_str());
             match lines.last_mut() {
                 Some(line) if line.is_empty() => *line = item,
