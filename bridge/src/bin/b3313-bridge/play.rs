@@ -21,7 +21,7 @@ use b3313_bridge::typing::{
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
 use b3313_protocol::{Outfit, PlayerId, Rule, Rules};
-use b3313_server::address::{Reach, local_network_ip, place_to_give, port_to_open, reach};
+use b3313_server::address::{Reach, invite_place, local_network_ip, port_to_open, reach};
 use b3313_server::bans::{BanList, read_ban_file};
 use b3313_server::console::with_numbers;
 use b3313_server::port_map::{self, PortMap};
@@ -375,18 +375,14 @@ pub fn host(address: Option<SocketAddr>, flags: &Flags, stop: &AtomicBool) -> Re
     let heard = host.address();
     let reach = reach(heard, local_network_ip());
     let router = ask_router(reach, standalone.open_port);
-    let (found, port) = match (&router, reach) {
-        (Some(map), _) => (Some(map.public), map.public.port()),
-        (None, Reach::ThisPc(place) | Reach::Network(place)) => (Some(place), place.port()),
-        (None, Reach::Unknown { port }) => (None, port),
-    };
-    // A server that hears this machine alone cannot be reached by a name.
-    let name = match reach {
-        Reach::ThisPc(_) => "",
-        Reach::Network(_) | Reach::Unknown { .. } => &standalone.invite_address,
-    };
-    let place = place_to_give(name, port, found)
-        .unwrap_or_else(|| format!("<this machine's address>:{port}"));
+    let opened = router.as_ref().map(|map| map.public);
+    let found = opened.or(match reach {
+        Reach::ThisPc(place) | Reach::Network(place) => Some(place),
+        Reach::Unknown { .. } => None,
+    });
+    // Found nowhere only for a server on every network of a machine with none known.
+    let place = invite_place(reach, opened, &standalone.invite_address, found)
+        .unwrap_or_else(|| format!("<this machine's address>:{}", heard.port()));
     let code = join_code(&place, &host.key());
     println!(
         "Hosting a session on {heard}. Give players this join code:\n  {code}\nYou join as its \

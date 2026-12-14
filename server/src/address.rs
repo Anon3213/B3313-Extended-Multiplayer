@@ -111,6 +111,31 @@ pub fn place_to_give(name: &str, port: u16, address: Option<SocketAddr>) -> Opti
     })
 }
 
+/// Where an invite says a server is, as `place_to_give` writes it: a server that `reach`
+/// says is where it is, whose port the router opened at `opened` if it did. It is at `name`,
+/// the owner's name for it, unless the server hears this machine alone, which no name leads
+/// to; else at `address`, the one found for it. Players reach the port the router opened, or
+/// else the one the server hears.
+#[must_use]
+pub fn invite_place(
+    reach: Reach,
+    opened: Option<SocketAddr>,
+    name: &str,
+    address: Option<SocketAddr>,
+) -> Option<String> {
+    let port = match (reach, opened) {
+        (_, Some(public)) => public.port(),
+        (Reach::ThisPc(heard) | Reach::Network(heard), None) => heard.port(),
+        (Reach::Unknown { port }, None) => port,
+    };
+    let name = if matches!(reach, Reach::ThisPc(_)) {
+        ""
+    } else {
+        name
+    };
+    place_to_give(name, port, address)
+}
+
 /// Why `address` cannot be listened on, for the server's owner: the two usual reasons in
 /// words that fit a line and say what to do, and any other in the system's.
 #[must_use]
@@ -130,8 +155,30 @@ pub fn listen_error(address: &str, error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reach, is_public, place_to_give, port_to_open, reach};
+    use super::{Reach, invite_place, is_public, place_to_give, port_to_open, reach};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    #[test]
+    fn an_invite_names_the_server_unless_only_this_machine_reaches_it() {
+        let lan: SocketAddr = (Ipv4Addr::new(192, 168, 1, 5), 41313).into();
+        let public: SocketAddr = (Ipv4Addr::new(203, 0, 113, 5), 50000).into();
+        let home = "home.example";
+        // The router's port goes with the name, and the address found stands without one.
+        let opened = invite_place(Reach::Network(lan), Some(public), home, Some(public));
+        assert_eq!(opened.as_deref(), Some("home.example:50000"));
+        let heard = invite_place(Reach::Network(lan), None, home, Some(lan));
+        assert_eq!(heard.as_deref(), Some("home.example:41313"));
+        let unnamed = invite_place(Reach::Network(lan), None, "", Some(lan));
+        assert_eq!(unnamed.as_deref(), Some("192.168.1.5:41313"));
+        let unknown = invite_place(Reach::Unknown { port: 41313 }, None, home, None);
+        assert_eq!(unknown.as_deref(), Some("home.example:41313"));
+        let nowhere = invite_place(Reach::Unknown { port: 1 }, None, "", None);
+        assert_eq!(nowhere, None);
+        // No name leads to a server that hears this machine alone.
+        let loopback: SocketAddr = (Ipv4Addr::LOCALHOST, 41313).into();
+        let alone = invite_place(Reach::ThisPc(loopback), None, home, Some(loopback));
+        assert_eq!(alone.as_deref(), Some("127.0.0.1:41313"));
+    }
 
     #[test]
     fn the_router_is_asked_only_for_a_private_address_and_only_if_wanted() {

@@ -17,7 +17,7 @@ use crate::widgets::{
 };
 use b3313_protocol::invite::Invite;
 use b3313_protocol::secure::join_code;
-use b3313_server::address::{Reach, is_public, place_to_give};
+use b3313_server::address::{Reach, invite_place, is_public};
 use b3313_server::health::{self, Health};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, FontWeight, SharedString, Window, div, prelude::*,
@@ -227,13 +227,12 @@ impl Panel {
     /// panel found for it, if it found one.
     fn invite_place(&self, running: &Running) -> Option<String> {
         let (_, _, address) = where_to_join(running.reach, &running.port);
-        // The port players reach it at: the one the router opened, or the one it hears.
-        let port = match (running.reach, &running.port) {
-            (_, RouterPort::Open(map)) => map.public.port(),
-            (Reach::ThisPc(heard) | Reach::Network(heard), _) => heard.port(),
-            (Reach::Unknown { port }, _) => port,
+        let opened = match &running.port {
+            RouterPort::Open(map) => Some(map.public),
+            _ => None,
         };
-        place_to_give(self.invite_name_for(running), port, address)
+        let name = self.preferences.invite_name.as_deref().unwrap_or_default();
+        invite_place(running.reach, opened, name, address)
     }
 
     /// The field for the name invites give for the server, and what such a name is for.
