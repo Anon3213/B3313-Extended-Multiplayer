@@ -88,6 +88,16 @@ impl TimerShown {
         Some(timer.counted + if timer.running { since } else { Duration::ZERO })
     }
 
+    /// What follows the player's own name, `me`, in a list a recompiled game draws: their
+    /// stars and what the timer reads, as " 3* 12:34", or nothing while neither is shown.
+    pub(crate) fn own_after(&self, me: PlayerId, now: Instant) -> String {
+        let stars = self.after_name(me);
+        match self.reads(now) {
+            Some(time) => format!("{stars} {}", clock(time)),
+            None => stars,
+        }
+    }
+
     /// What follows `player`'s name for their stars, as " 3*", if they collected any since
     /// the reset and the player wants it shown; nothing otherwise.
     pub(crate) fn after_name(&self, player: PlayerId) -> String {

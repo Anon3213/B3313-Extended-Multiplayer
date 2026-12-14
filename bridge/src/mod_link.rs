@@ -44,6 +44,12 @@
 //!     two bytes, high byte first, the line being typed.
 //!   - `Notice`: kind 6, the color, the name, then what became of them, which may hold a line
 //!     end.
+//! - `Players`, who is in the session for the list and the names a game linked draws itself
+//!   (`crate::game_people`), sent with the chat whenever it changes: kind 7, flags (1 the
+//!   others' health is shown over their names), then a row for each player to the frame's end,
+//!   the game's own first: the remote slot their state is in (255 for the game's own player),
+//!   the role (0 a player, 1 a moderator, 2 the host), the color, the name, then what follows
+//!   it, as a name is.
 
 use crate::client::Connection;
 use b3313_protocol::mods::{
@@ -68,7 +74,7 @@ pub const SECRET_VARIABLE: &str = "B3313_MOD_LINK_SECRET";
 /// The version of the link: raised by one whenever its frames, or the mod messages it carries,
 /// change, in the bridge and the recompiled game together (the game's `link_version` in
 /// `src/lua/lua_net.cpp`).
-const LINK_VERSION: u8 = 2;
+const LINK_VERSION: u8 = 3;
 const SECRET_SIZE: usize = 16;
 const KIND_HELLO: u8 = 1;
 const KIND_SESSION: u8 = 2;
@@ -76,6 +82,11 @@ const KIND_REFUSED: u8 = 3;
 const KIND_CHAT_LINE: u8 = 4;
 const KIND_CHAT_VIEW: u8 = 5;
 const KIND_NOTICE: u8 = 6;
+const KIND_PLAYERS: u8 = 7;
+/// The slot a `Players` row names for the game's own player.
+const OWN_ROW: u8 = 255;
+/// The most bytes of what follows a name in a `Players` row: " 120* 1:23:45" fits.
+const AFTER_MOST: usize = 16;
 /// The longest frame: every mod message fits a bundle.
 const FRAME_MOST: usize = MAX_BUNDLE_SIZE;
 /// The most of a lane's items that a game keeps sent and not yet taken, each counted as the
@@ -521,6 +532,35 @@ pub(crate) fn chat_view_frame(view: &crate::game_chat::View) -> Vec<u8> {
     put_text(&mut frame, view.draft.as_deref().unwrap_or_default());
     frame
 }
+
+/// The `Players` frame of who is in the session. A row is at most 39 bytes, as a name is at
+/// most `MAX_NAME_LENGTH` and what follows it is cut to `AFTER_MOST`, so a session's whole
+/// list fits a frame.
+pub(crate) fn players_frame(players: &crate::game_people::Players) -> Vec<u8> {
+    use b3313_protocol::Role;
+    let mut frame = vec![KIND_PLAYERS, u8::from(players.health_shown)];
+    for row in &players.rows {
+        frame.push(row.slot.map_or(OWN_ROW, crate::mailbox::RemoteSlot::index));
+        frame.push(match row.role {
+            Role::Player => 0,
+            Role::Moderator => 1,
+            Role::Host => 2,
+        });
+        frame.extend_from_slice(&row.color);
+        put_name(&mut frame, &row.name);
+        let mut end = row.after.len().min(AFTER_MOST);
+        while !row.after.is_char_boundary(end) {
+            end -= 1;
+        }
+        put_name(&mut frame, row.after.get(..end).unwrap_or_default());
+    }
+    frame
+}
+
+const _: () = assert!(
+    2 + b3313_protocol::SESSION_SIZE * (5 + 2 + b3313_protocol::MAX_NAME_LENGTH + AFTER_MOST)
+        <= FRAME_MOST
+);
 
 impl ModLink {
     #[must_use]

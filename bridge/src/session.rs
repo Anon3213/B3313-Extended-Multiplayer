@@ -762,12 +762,13 @@ impl Session {
             self.take_world(mailbox, world)?;
         }
         people.receive(connection.player(), &mut received, events);
-        // A recompiled game linked to the bridge draws the chat itself, from the lines whole.
+        // A recompiled game linked to the bridge draws the chat and the players itself, from
+        // the lines whole and the roster.
         let mods = self.mods.as_mut().filter(|mods| mods.draws_chat());
         people.set_game_draws(mods.is_some());
         if let Some(mods) = mods {
             let whole = mods.take_chat_owed();
-            mods.tell_chat(&people.game_chat_frames(whole, over_chat));
+            mods.tell_chat(&people.game_frames(whole, over_chat, connection.player(), now));
         }
         if ready {
             people.show(mailbox, connection.player(), now, over_chat)?;
