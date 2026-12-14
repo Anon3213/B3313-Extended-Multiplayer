@@ -116,8 +116,9 @@ typedef char MpPrivateSizeCheck[sizeof(struct MpPrivate) <= MP_WORLD_STASH_ADDR 
 // In Mario's model state, what says he is see-through, as under the vanish cap; the low byte is
 // how opaque he still is.
 #define MODEL_STATE_ALPHA 0x100
-// Tools that test a running game, and the recompiled game's mods, read puppets at this stride and
-// their slots at MP_PUPPET_RUNTIME_SLOT: the size leaves no room for padding before the slot.
+// Tools that test a running game, and the recompiled game's mods, read puppets at this stride, the
+// object first and the slot at MP_PUPPET_RUNTIME_SLOT. The size leaves no room for padding, so the
+// slot is there while it follows the object in struct PuppetRuntime above.
 typedef char PuppetRuntimeSizeCheck[sizeof(struct PuppetRuntime) == MP_PUPPET_RUNTIME_SIZE
     && MP_PUPPET_RUNTIME_SIZE == MP_PUPPET_RUNTIME_SLOT + sizeof(struct MpPlayerSlot) ? 1 : -1];
 // The engine's dma_read rounds a load up to 16 bytes, past the size the cache checks room for:
