@@ -512,7 +512,7 @@ impl Panel {
         let pages: Vec<AnyElement> = StartPage::ALL
             .into_iter()
             .map(|page| {
-                let label = super::Page::from(page).title();
+                let label = page.title();
                 choice(
                     SharedString::from(format!("start-page-{}", page.key())),
                     label,

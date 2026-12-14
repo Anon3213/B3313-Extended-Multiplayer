@@ -30,7 +30,8 @@ use crate::dashboard::{Dashboard, Kind, LogColumn, LogEntry, PlayerColumn, Seat}
 use crate::format;
 use crate::icons::IconName;
 use crate::page_layout::ArrangedPage;
-use crate::preferences::{Preferences, StartPage};
+// The panel's pages, each of which it may open on.
+use crate::preferences::{Preferences, StartPage as Page};
 use crate::settings::SettingsForm;
 use crate::sort::{Sort, SortOrder};
 use crate::system;
@@ -151,49 +152,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// What every page calls settings that have no file yet, so they read as one state.
 const NOT_SAVED: &str = "Not saved to a file";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
-    /// Joining a session with this PC's game, as a player.
-    Play,
-    Overview,
-    Players,
-    Bans,
-    /// The server's settings file.
-    Settings,
-    Log,
-    /// Bots playing in the player's session: their own game, and games beside it.
-    Bots,
-    /// The panel's own: how it looks, alerts and starts.
-    Preferences,
-}
-
-impl From<StartPage> for Page {
-    fn from(page: StartPage) -> Self {
-        match page {
-            StartPage::Play => Self::Play,
-            StartPage::Overview => Self::Overview,
-            StartPage::Players => Self::Players,
-            StartPage::Bans => Self::Bans,
-            StartPage::Settings => Self::Settings,
-            StartPage::Log => Self::Log,
-            StartPage::Bots => Self::Bots,
-            StartPage::Preferences => Self::Preferences,
-        }
-    }
-}
-
 impl Page {
-    const ALL: [Self; 8] = [
-        Self::Play,
-        Self::Overview,
-        Self::Players,
-        Self::Bans,
-        Self::Settings,
-        Self::Log,
-        Self::Bots,
-        Self::Preferences,
-    ];
-
     fn title(self) -> &'static str {
         match self {
             Self::Play => "Play",
@@ -386,7 +345,7 @@ impl Panel {
         let now = Instant::now();
         let mut panel = Self {
             focus: cx.focus_handle(),
-            page: Page::from(preferences.start_page),
+            page: preferences.start_page,
             address,
             invite_name,
             running: None,

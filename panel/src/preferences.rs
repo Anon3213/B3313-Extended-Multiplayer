@@ -238,15 +238,19 @@ impl Default for Preferences {
 /// The page shown when the panel opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StartPage {
-    /// Where a new player begins: most people who open the panel come to join a session.
+    /// Joining a session with this PC's game, as a player: where a new player begins, as most
+    /// people who open the panel come to join a session.
     #[default]
     Play,
     Overview,
     Players,
     Bans,
+    /// The server's settings file.
     Settings,
     Log,
+    /// Bots playing in the player's session: their own game, and games beside it.
     Bots,
+    /// The panel's own: how it looks, alerts and starts.
     Preferences,
 }
 
