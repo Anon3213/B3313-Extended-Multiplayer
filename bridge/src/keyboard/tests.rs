@@ -274,3 +274,33 @@ fn the_keys_held_as_the_chat_closes_are_waited_on_and_no_others() {
     assert!(keyboard.is_settling(start));
     assert!(!keyboard.is_settling(start + SETTLE_LIMIT));
 }
+
+#[test]
+fn the_keys_that_move_and_delete_take_ctrl_for_a_word_and_shift_to_select() {
+    use super::{modified, takes_ctrl};
+    use crate::typing::Reach;
+    let go = |to, select| Key::Move { to, select };
+    let left = go(Reach::Left, false);
+    assert_eq!(modified(left, false, false), left);
+    assert_eq!(modified(left, true, false), go(Reach::WordLeft, false));
+    assert_eq!(modified(left, true, true), go(Reach::WordLeft, true));
+    assert_eq!(
+        modified(go(Reach::End, false), false, true),
+        go(Reach::End, true)
+    );
+    assert_eq!(modified(Key::Backspace, true, false), Key::WordBackspace);
+    assert_eq!(modified(Key::Delete, true, true), Key::WordDelete);
+    assert_eq!(modified(Key::Backspace, false, true), Key::Backspace);
+    assert!(takes_ctrl(Key::Delete) && takes_ctrl(left));
+    // Ctrl with any other key is a shortcut, which the chat leaves alone.
+    for key in [
+        Key::Enter,
+        Key::Escape,
+        Key::Tab,
+        Key::Up,
+        Key::PageUp,
+        Key::Character('a'),
+    ] {
+        assert!(!takes_ctrl(key), "{key:?}");
+    }
+}

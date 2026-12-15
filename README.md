@@ -173,7 +173,22 @@ page also covers passwords, your server's key, and running a server without the 
 While you're typing, the game ignores your controller, so Mario doesn't move. The keyboard is
 only read while the game's window is in front. Chat lines stay on screen for 8 seconds, and
 opening the chat shows the last six again. While it is open, **Page Up** and **Page Down**
-scroll back through earlier lines, and the **up** and **down arrows** bring back lines you sent.
+scroll back through earlier lines, and the **up** and **down arrows** bring back lines you sent
+(256 of them; the down arrow past the newest gives back what you had half typed).
+
+The line is edited as in sm64coopdx: **Left** and **Right** move the cursor, **Ctrl** with them
+by a word, **Home** and **End** to the ends, **Shift** with any of these selects, and **Ctrl+A**
+selects all. **Delete** and **Backspace** remove a character, with **Ctrl** a word, or the
+selection; what you type replaces it. **Tab** completes the word at the cursor: after **/**, the
+name of a command (the bridge's, the server's and your game's mods'); the option after a command
+that lists them, such as `/timer`; and anywhere else a player's name. Each further **Tab** goes
+to the next, and any other key ends it. In the emulator the row shows the cursor where it is,
+but no selection. Copying and pasting are not there.
+
+In the recompiled game, the commands that Lua mods add can be typed in the chat, and `/help`
+lists them after the bridge's own. A mod's command never takes the place of one of the
+bridge's or the server's. That needs B3313 Recompiled with link version 4; an older one still
+works, without them and without the cursor and selection being drawn.
 
 Under **Preferences → Chat and minimap in the game** you can change:
 

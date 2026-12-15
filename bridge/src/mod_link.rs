@@ -13,8 +13,9 @@
 //! goes first, as it is lost where a lane's item waits.
 //!
 //! A frame is its length in two bytes, high byte first, then a message:
-//! - `Hello`, the game's first: kind 1, the version of the link it speaks (`LINK_VERSION`),
-//!   then the secret's 16 bytes. Anything else first, or a wrong secret, closes the
+//! - `Hello`, the game's first: kind 1, the version of the link it speaks (`LINK_VERSION`, or
+//!   an older one back to `OLDEST_LINK_VERSION`, whose frames the bridge then sends it and no
+//!   other), then the secret's 16 bytes. Anything else first, or a wrong secret, closes the
 //!   connection. A few connections may wait to prove themselves at once, so that another
 //!   program connecting cannot keep the game out; the first to prove itself is the game's, and
 //!   the rest are closed.
@@ -41,7 +42,16 @@
 //!     bridge's own player), the color, the name (empty but for a player), the text.
 //!   - `ChatView`: kind 5, flags (1 the chat is open, 2 the mouse rests on it, 4 large text),
 //!     the most lines shown while closed, the seconds each shows, the pages scrolled back in
-//!     two bytes, high byte first, the line being typed.
+//!     two bytes, high byte first, then (version 4 and later only) `cursor` and `anchor`, two
+//!     bytes: offsets in bytes into the line, equal if nothing is selected, both 0 while the
+//!     chat is closed, then the line being typed.
+//!   - `ChatCommand`, version 4 and later: kind 8, the command line the player typed for one of
+//!     the game's mods, without its slash. Sent only to a game of version 4 or later.
+//!   - `ChatCommands`, version 4 and later, from the game: kind 9, then the chat commands its
+//!     mods gave, the whole list each time it changes: for each, the name's length in a byte
+//!     and the name, then the description's length and the description (the game cuts each
+//!     to 255 bytes). Names are printable ASCII without a space or slash, at most
+//!     `NAME_MOST` bytes; the bridge keeps the first `COMMANDS_MOST`.
 //!   - `Notice`: kind 6, the color, the name, then what became of them, which may hold a line
 //!     end.
 //! - `Players`, who is in the session for the list and the names a game linked draws itself
@@ -64,6 +74,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod commands;
 #[cfg(test)]
 mod contract;
 #[cfg(test)]
@@ -74,10 +85,18 @@ pub const ADDRESS_VARIABLE: &str = "B3313_MOD_LINK";
 /// The variable that tells the game the link's secret, as 32 hexadecimal digits.
 pub const SECRET_VARIABLE: &str = "B3313_MOD_LINK_SECRET";
 
+pub use commands::ModCommand;
+
 /// The version of the link: raised by one whenever its frames, or the mod messages it carries,
 /// change. The recompiled game takes it, with every other number it must agree on, from the
 /// link's header, `bridge/link/b3313_link.h`, which the test in `mod_link/contract.rs` writes.
-const LINK_VERSION: u8 = 3;
+const LINK_VERSION: u8 = 4;
+/// The oldest version a game may speak and still be linked: the bridge sends it the frames of
+/// its own version and none of a later one, which would close the link as an unknown kind.
+/// The game says its version first, in its `Hello`, so no more need be negotiated.
+const OLDEST_LINK_VERSION: u8 = 3;
+/// The first version with the chat's cursor in a `ChatView`, `ChatCommand` and `ChatCommands`.
+const COMMANDS_VERSION: u8 = 4;
 const SECRET_SIZE: usize = 16;
 const KIND_HELLO: u8 = 1;
 const KIND_SESSION: u8 = 2;
@@ -86,6 +105,8 @@ const KIND_CHAT_LINE: u8 = 4;
 const KIND_CHAT_VIEW: u8 = 5;
 const KIND_NOTICE: u8 = 6;
 const KIND_PLAYERS: u8 = 7;
+const KIND_CHAT_COMMAND: u8 = 8;
+const KIND_CHAT_COMMANDS: u8 = 9;
 /// The slot a `Players` row names for the game's own player.
 const OWN_ROW: u8 = 255;
 /// The most bytes of what follows a name in a `Players` row: " 120* 1:23:45" fits.
@@ -212,8 +233,8 @@ impl ModListener {
 /// What a connection's first frame proved it to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Proof {
-    /// The game, speaking this version of the link.
-    Game,
+    /// The game, speaking this version of the link, or an older one still taken.
+    Game(u8),
     /// The game, by the secret, speaking another version of the link.
     OtherVersion,
     /// Anything else.
@@ -302,8 +323,9 @@ impl GameLink {
                     .get(..SECRET_SIZE)
                     .is_some_and(|secret| listener.is_secret(secret)) =>
             {
-                match (*version == LINK_VERSION, rest.len() == SECRET_SIZE) {
-                    (true, true) => Proof::Game,
+                let taken = (OLDEST_LINK_VERSION..=LINK_VERSION).contains(version);
+                match (taken, rest.len() == SECRET_SIZE) {
+                    (true, true) => Proof::Game(*version),
                     (true, false) => Proof::Stranger,
                     // Another version may say more after the secret.
                     (false, _) => Proof::OtherVersion,
@@ -483,6 +505,10 @@ pub struct ModLink {
     turns: usize,
     /// Whether the game linked now is yet to be given the whole chat.
     chat_owed: bool,
+    /// The version of the link the game linked now speaks.
+    game_version: u8,
+    /// The chat commands the game's mods gave, as it last said them.
+    commands: Vec<ModCommand>,
 }
 
 /// Puts text at a frame's end, cut at a character's start to what the frame has room for.
@@ -538,6 +564,9 @@ pub(crate) fn chat_view_frame(view: &crate::game_chat::View) -> Vec<u8> {
         u8::from(view.draft.is_some()) | u8::from(view.hovering) << 1 | u8::from(view.large) << 2;
     let mut frame = vec![KIND_CHAT_VIEW, flags, view.lines_most, view.seconds];
     frame.extend_from_slice(&view.pages_back.to_be_bytes());
+    if let Some((cursor, anchor)) = view.cursor {
+        frame.extend_from_slice(&[cursor, anchor]);
+    }
     put_text(&mut frame, view.draft.as_deref().unwrap_or_default());
     frame
 }
@@ -595,6 +624,8 @@ impl ModLink {
             },
             turns: 0,
             chat_owed: false,
+            game_version: LINK_VERSION,
+            commands: Vec::new(),
         }
     }
 
@@ -608,6 +639,29 @@ impl ModLink {
     /// Whether the game linked now is yet to be given the whole chat: true once for each.
     pub fn take_chat_owed(&mut self) -> bool {
         std::mem::take(&mut self.chat_owed)
+    }
+
+    /// Whether the game linked speaks a version with the chat's cursor and commands.
+    #[must_use]
+    pub const fn knows_commands(&self) -> bool {
+        self.game_version >= COMMANDS_VERSION
+    }
+
+    /// The chat commands the game's mods gave, as it last said them.
+    #[must_use]
+    pub fn commands(&self) -> &[ModCommand] {
+        &self.commands
+    }
+
+    /// Gives the game a mod's command typed in the chat, the line without its slash: kind 8,
+    /// then the line. A game of an older version is given nothing, as it has no such frame.
+    pub fn send_chat_command(&mut self, line: &str) {
+        if !self.draws_chat() || !self.knows_commands() {
+            return;
+        }
+        let mut frame = vec![KIND_CHAT_COMMAND];
+        put_text(&mut frame, line);
+        self.tell_chat(&[frame]);
     }
 
     /// Gives the game frames of the chat (`crate::game_chat`), if it may be given them.
@@ -695,11 +749,11 @@ impl ModLink {
         while let Some(link) = self.pending.get_mut(index) {
             match link.proves(&self.listener) {
                 Ok(None) => index += 1,
-                Ok(Some(Proof::Game)) => {
+                Ok(Some(Proof::Game(version))) => {
                     let game = self.pending.swap_remove(index);
                     self.pending.clear();
                     self.game = Some(game);
-                    self.game_proven();
+                    self.game_proven(version);
                     return;
                 }
                 Ok(Some(Proof::OtherVersion)) => {
@@ -724,6 +778,12 @@ impl ModLink {
         while let Some(game) = &mut self.game
             && let Some(frame) = game.next_frame()?
         {
+            if let [KIND_CHAT_COMMANDS, body @ ..] = frame.as_slice()
+                && self.game_version >= COMMANDS_VERSION
+            {
+                self.commands = commands::parse(body)?;
+                continue;
+            }
             let message = ModMessage::from_bytes(&frame).map_err(io::Error::other)?;
             self.take_from_game(message)?;
         }
@@ -732,7 +792,9 @@ impl ModLink {
 
     /// A game proved itself: it is told its number, and whatever an earlier one ran is left
     /// first, so that this one begins in new rounds.
-    fn game_proven(&mut self) {
+    fn game_proven(&mut self, version: u8) {
+        self.game_version = version;
+        self.commands.clear();
         self.chat_owed = true;
         self.told = None;
         self.lanes.clear();
@@ -748,6 +810,7 @@ impl ModLink {
     /// The game is gone: the server is told it runs no mod.
     fn lose_game(&mut self) {
         self.game = None;
+        self.commands.clear();
         self.told = None;
         self.lanes.clear();
         self.applied.clear();

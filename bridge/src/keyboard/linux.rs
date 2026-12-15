@@ -1,5 +1,5 @@
-use super::Keys;
-use crate::typing::Key;
+use super::{Keys, modified, takes_ctrl};
+use crate::typing::{Key, Reach};
 use crate::x11::Display;
 use std::ops::RangeInclusive;
 use x11rb::connection::Connection as _;
@@ -15,6 +15,12 @@ const PAGE_UP: u32 = 0xff55;
 const PAGE_DOWN: u32 = 0xff56;
 const UP: u32 = 0xff52;
 const DOWN: u32 = 0xff54;
+const TAB: u32 = 0xff09;
+const LEFT: u32 = 0xff51;
+const RIGHT: u32 = 0xff53;
+const HOME: u32 = 0xff50;
+const END: u32 = 0xff57;
+const DELETE: u32 = 0xffff;
 /// And for the keys that are modifiers, as the modifier map holds them.
 const NUM_LOCK: u32 = 0xff7f;
 /// `AltGr`, which chooses a key's third level, by either of its names.
@@ -150,7 +156,7 @@ impl X11Keys {
             per_key: usize::from(mapping.keysyms_per_keycode),
             first,
             levels: Levels::default(),
-            shortcuts: CONTROL,
+            shortcuts: 0,
             typing: Vec::new(),
             last_window: None,
             listening: None,
@@ -202,6 +208,15 @@ impl X11Keys {
             || keysyms.iter().any(|&keysym| keysym_char(keysym).is_some())
     }
 
+    /// Whether `key` is the A key: by its letter, or where a US keyboard has it, as a layout
+    /// of another alphabet leaves no Latin A.
+    fn is_letter_a(&self, key: u16) -> bool {
+        self.keysyms_of(key)
+            .first()
+            .is_some_and(|&keysym| keysym == 0x61 || keysym == 0x41)
+            || us_key('a') == Some(key)
+    }
+
     /// Whether `window`, which has the keyboard, is the game's.
     fn is_games(&mut self, window: Window) -> bool {
         match self.last_window {
@@ -247,12 +262,30 @@ impl X11Keys {
 const fn editing(keysym: u32) -> Option<Key> {
     match keysym {
         BACKSPACE => Some(Key::Backspace),
+        TAB => Some(Key::Tab),
         RETURN | KEYPAD_ENTER => Some(Key::Enter),
         ESCAPE => Some(Key::Escape),
         PAGE_UP => Some(Key::PageUp),
         PAGE_DOWN => Some(Key::PageDown),
         UP => Some(Key::Up),
         DOWN => Some(Key::Down),
+        DELETE => Some(Key::Delete),
+        LEFT => Some(Key::Move {
+            to: Reach::Left,
+            select: false,
+        }),
+        RIGHT => Some(Key::Move {
+            to: Reach::Right,
+            select: false,
+        }),
+        HOME => Some(Key::Move {
+            to: Reach::Start,
+            select: false,
+        }),
+        END => Some(Key::Move {
+            to: Reach::End,
+            select: false,
+        }),
         _ => None,
     }
 }
@@ -303,14 +336,18 @@ impl Keys for X11Keys {
 
     fn typed(&self, key: u16) -> Option<Key> {
         let state = self.state_for(key);
-        // With Control, Alt or the system's key, a key is a shortcut: the emulator's, as
-        // Alt+Enter is, or the desktop's. AltGr, which types, is a modifier of its own.
+        // With Alt or the system's key, a key is a shortcut: the emulator's, as Alt+Enter is,
+        // or the desktop's. AltGr, which types, is a modifier of its own.
         if state & self.shortcuts != 0 {
             return None;
         }
+        let (ctrl, shift) = (state & CONTROL != 0, state & SHIFT != 0);
         let keysyms = self.keysyms_of(key);
         match keysyms.first().copied().and_then(editing) {
-            Some(edit) => Some(edit),
+            Some(plain) if ctrl && !takes_ctrl(plain) => None,
+            Some(plain) => Some(modified(plain, ctrl, shift)),
+            // With Control a letter is a shortcut, which types nothing; only A selects all.
+            None if ctrl => (!shift && self.is_letter_a(key)).then_some(Key::SelectAll),
             None => character(keysyms, state, self.levels).map(Key::Character),
         }
     }

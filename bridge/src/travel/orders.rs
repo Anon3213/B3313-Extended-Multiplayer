@@ -74,6 +74,20 @@ pub const COMMANDS_HELP: &str = "In your own game: /warp <level> [area], /goto <
                                  /track <player> (marks them out on it), /timer show \
                                  or /timer hide (the timer and everyone's stars).";
 
+/// The commands the bridge reads itself (`command`, and `crate::people` for the rest), by
+/// their words without the slash, each with a line that says what it does, options in square
+/// brackets as the server's do (`b3313_protocol::commands`). `/timer` is the server's too: the
+/// bridge takes only `show` and `hide` of it, and sends the rest on.
+pub const BRIDGE_COMMANDS: [(&str, &str); 7] = [
+    ("warp", "to a level and area"),
+    ("goto", "to a player"),
+    ("follow", "after a player"),
+    ("stop", "ends a warp, goto or follow"),
+    ("map", "shows or hides the minimap"),
+    ("track", "marks a player out on the minimap"),
+    ("timer", "the timer and stars in the list [show|hide]"),
+];
+
 fn warp_command(words: &[&str]) -> Result<Order, String> {
     const USAGE: &str = "Usage: /warp <level> [area], as /warp 9 or /warp 9 2.";
     let (level, area) = match words {

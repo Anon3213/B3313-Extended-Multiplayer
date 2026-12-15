@@ -15,6 +15,19 @@ play together, and the next that does not will be 0.8.0.
 
 ## Not yet released
 
+- **The chat's line is edited as in sm64coopdx, and Lua mods' commands can be typed in the
+  chat.** In the game and the emulator, the line has a cursor and a selection: Left and Right
+  (with Ctrl, by word), Home, End, Delete, Ctrl+Backspace and Ctrl+Delete, Shift to select,
+  Ctrl+A, and typing over a selection. A Ctrl combination never types its letter. Backspace on
+  an empty line no longer closes the chat, and the down arrow past the newest line sent gives
+  back what was half typed; 256 lines are kept, not 20. Tab completes command names (the
+  bridge's, the server's and the mods'), the options a command's description lists in square
+  brackets, and players' names, one at a time. A typed `/name` that is the name of a Lua mod's
+  command, and of no command of the bridge's or the server's, goes to the recompiled game; `/help`
+  lists the mods' commands. The link to the recompiled game is version 4, and the bridge still
+  links the released game's version 3, to which it sends no new frame. Copying and pasting are
+  not there: no safe clipboard library is among the dependencies.
+
 - **The others' health no longer follows their names.** Names show no wedges of the power
   meter any more, in the game and in the player list. The chat's `/health`, the bridge's
   `--no-health` and `B3313_HEALTH`, and the panel's switch for it are gone; a `health` line

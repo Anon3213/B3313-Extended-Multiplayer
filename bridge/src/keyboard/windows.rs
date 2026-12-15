@@ -1,8 +1,9 @@
 use super::windows_codes::{
-    ARROW_DOWN, ARROW_UP, BACKSPACE, ENTER, ESCAPE, PAGE_DOWN, PAGE_UP, TYPING_KEYS,
+    ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, BACKSPACE, DELETE, END, ENTER, ESCAPE, HOME,
+    LETTER_A, PAGE_DOWN, PAGE_UP, TAB, TYPING_KEYS,
 };
-use super::{KEY_CODES, Keys};
-use crate::typing::Key;
+use super::{KEY_CODES, Keys, modified, takes_ctrl};
+use crate::typing::{Key, Reach};
 use std::mem::MaybeUninit;
 use std::ptr;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -132,21 +133,49 @@ impl Keys for WindowsKeys {
     }
 
     fn typed(&self, key: u16) -> Option<Key> {
-        // With Ctrl, Alt or the Windows key, a key is a shortcut: the emulator's, as
-        // Alt+Enter is, or Windows' own. Ctrl and Alt together are AltGr, which types.
-        if is_held(VK_CONTROL) != is_held(VK_MENU) || is_held(VK_LWIN) || is_held(VK_RWIN) {
+        // With Alt or the Windows key, a key is a shortcut: the emulator's, as Alt+Enter is,
+        // or Windows' own. Ctrl and Alt together are AltGr, which types.
+        let (ctrl, alt) = (is_held(VK_CONTROL), is_held(VK_MENU));
+        if (alt && !ctrl) || is_held(VK_LWIN) || is_held(VK_RWIN) {
             return None;
         }
-        match key {
-            BACKSPACE => Some(Key::Backspace),
-            ENTER => Some(Key::Enter),
-            ESCAPE => Some(Key::Escape),
-            PAGE_UP => Some(Key::PageUp),
-            PAGE_DOWN => Some(Key::PageDown),
-            ARROW_UP => Some(Key::Up),
-            ARROW_DOWN => Some(Key::Down),
-            _ => self.character(key).map(Key::Character),
+        let ctrl = ctrl && !alt;
+        let shift = is_held(VK_SHIFT);
+        let plain = match key {
+            BACKSPACE => Key::Backspace,
+            TAB => Key::Tab,
+            ENTER => Key::Enter,
+            ESCAPE => Key::Escape,
+            PAGE_UP => Key::PageUp,
+            PAGE_DOWN => Key::PageDown,
+            ARROW_UP => Key::Up,
+            ARROW_DOWN => Key::Down,
+            ARROW_LEFT => Key::Move {
+                to: Reach::Left,
+                select: false,
+            },
+            ARROW_RIGHT => Key::Move {
+                to: Reach::Right,
+                select: false,
+            },
+            HOME => Key::Move {
+                to: Reach::Start,
+                select: false,
+            },
+            END => Key::Move {
+                to: Reach::End,
+                select: false,
+            },
+            DELETE => Key::Delete,
+            // With Ctrl a letter is a shortcut, which types nothing; only A selects all.
+            LETTER_A if ctrl => return (!shift).then_some(Key::SelectAll),
+            _ if ctrl => return None,
+            _ => return self.character(key).map(Key::Character),
+        };
+        if ctrl && !takes_ctrl(plain) {
+            return None;
         }
+        Some(modified(plain, ctrl, shift))
     }
 
     fn key_for(&self, character: char) -> Option<u16> {

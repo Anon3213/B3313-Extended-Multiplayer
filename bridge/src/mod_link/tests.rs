@@ -3,10 +3,11 @@
 //! for.
 
 use super::{
-    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_CHAT_LINE, KIND_CHAT_VIEW,
-    KIND_HELLO, KIND_REFUSED, KIND_SESSION, LANE_BYTES_HELD, LINK_VERSION, MARIO_EVERY,
-    MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener, OUT_AGAIN_AFTER, PENDING_MOST, Pace,
-    RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
+    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_CHAT_COMMAND,
+    KIND_CHAT_COMMANDS, KIND_CHAT_LINE, KIND_CHAT_VIEW, KIND_HELLO, KIND_REFUSED, KIND_SESSION,
+    LANE_BYTES_HELD, LINK_VERSION, MARIO_EVERY, MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink,
+    ModListener, OLDEST_LINK_VERSION, OUT_AGAIN_AFTER, PENDING_MOST, Pace, RUN_AGAIN_AFTER,
+    SECRET_VARIABLE, ToServer,
 };
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, Key, MARIO_BYTES, ModId, ModMessage, Out, Share, Table, Value};
@@ -275,7 +276,10 @@ fn a_game_of_another_version_is_told_this_one_and_let_go() -> io::Result<()> {
     let mut server = Server::new();
     let refusal = Some(vec![KIND_REFUSED, LINK_VERSION]);
 
-    for (version, more) in [(LINK_VERSION - 1, &[][..]), (LINK_VERSION + 1, &[7, 7][..])] {
+    for (version, more) in [
+        (OLDEST_LINK_VERSION - 1, &[][..]),
+        (LINK_VERSION + 1, &[7, 7][..]),
+    ] {
         let mut other = Game::connect(&listener)?;
         other.hello_as(version, &secret, more)?;
         turns(&mut link, &mut server, now);
@@ -806,6 +810,88 @@ fn chat_frames_reach_a_game_only_after_its_number_and_in_order() -> io::Result<(
     link.tell_chat(&[hi.clone(), view.clone()]);
     assert_eq!(game.frame(), Some(hi));
     assert_eq!(game.frame(), Some(view));
+    Ok(())
+}
+
+/// A game of `version` that connects to `link` and proves itself, told its number.
+fn proven_as(
+    version: u8,
+    link: &mut ModLink,
+    server: &mut Server,
+    now: Instant,
+) -> io::Result<Game> {
+    let mut game = Game::connect(&link.listener.clone())?;
+    game.hello_as(version, &link.listener.secret, &[])?;
+    assert!(turn_until(link, server, now, is_proven));
+    assert_eq!(game.frame(), Some(vec![KIND_SESSION, server.me.get()]));
+    Ok(game)
+}
+
+/// A game of the released version 3 links as before, is sent no kind it does not know, and is
+/// cut off if it says one of the later versions' kinds.
+#[test]
+fn a_game_of_version_3_is_linked_and_given_none_of_version_4() -> io::Result<()> {
+    let now = Instant::now();
+    let mut link = ModLink::new(ModListener::open()?, now);
+    let mut server = Server::new();
+    let mut game = proven_as(OLDEST_LINK_VERSION, &mut link, &mut server, now)?;
+    assert!(link.draws_chat());
+    assert!(!link.knows_commands());
+    link.send_chat_command("score 3");
+    assert_eq!(game.frame(), None);
+
+    game.send_frame(&[KIND_CHAT_COMMANDS, 1, b'a', 0])?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.game.is_none()
+    }));
+    assert_eq!(link.commands(), []);
+    Ok(())
+}
+
+/// A game of version 4 is sent the commands typed for its mods, and its list of them is kept
+/// until it is replaced or the game goes.
+#[test]
+fn a_game_of_version_4_gets_mod_commands_and_gives_its_own() -> io::Result<()> {
+    let now = Instant::now();
+    let mut link = ModLink::new(ModListener::open()?, now);
+    let mut server = Server::new();
+    let mut game = proven_as(LINK_VERSION, &mut link, &mut server, now)?;
+    assert!(link.knows_commands());
+    link.send_chat_command("score 3");
+    let mut said = vec![KIND_CHAT_COMMAND];
+    said.extend_from_slice(b"score 3");
+    assert_eq!(game.frame(), Some(said));
+
+    game.send_frame(&[
+        KIND_CHAT_COMMANDS,
+        5,
+        b's',
+        b'c',
+        b'o',
+        b'r',
+        b'e',
+        2,
+        b'[',
+        b']',
+    ])?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        !link.commands().is_empty()
+    }));
+    assert_eq!(link.commands().len(), 1);
+    assert_eq!(
+        link.commands().first().map(|c| c.about.as_str()),
+        Some("[]")
+    );
+    // Said whole each time: an empty list takes them all back.
+    game.send_frame(&[KIND_CHAT_COMMANDS])?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.commands().is_empty()
+    }));
+    // An entry cut short breaks the link.
+    game.send_frame(&[KIND_CHAT_COMMANDS, 5, b's'])?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.game.is_none()
+    }));
     Ok(())
 }
 

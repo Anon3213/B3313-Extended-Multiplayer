@@ -18,13 +18,15 @@ use crate::game_chat::{self, GameChat, Line, Speaker};
 use crate::game_mode::GameMode;
 use crate::game_people::{Listed, Players, PlayersTold};
 use crate::mailbox::{self, CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
+use crate::mod_link::ModCommand;
 use crate::ram::ProcessMemory;
 use crate::session::{Event, Input, Options};
 use crate::text::{self, ChatSize, ROW_BYTES, TEXT_END};
 use crate::timer::{self, TimerShown};
 use crate::tracking::{self, Track};
-use crate::travel::{self, Order};
-use crate::typing::{CHAT_LINES_MIN, Draft, Key};
+use crate::travel::{self, BRIDGE_COMMANDS, Order};
+use crate::typing::{CHAT_LINES_MIN, Candidates, Draft, Key};
+use b3313_protocol::commands::SERVER_COMMANDS;
 use b3313_protocol::{Message, Name, Outfit, Ping, PlayerId, RosterEntry, Rules, Vitals};
 use std::collections::VecDeque;
 use std::io;
@@ -93,6 +95,12 @@ pub(crate) struct People {
     told_left: Option<u64>,
     /// The line the player is typing in the game.
     draft: Draft,
+    /// The chat commands the linked game's mods gave, if its link speaks a version that has
+    /// them, which is also the one that is told the draft's cursor and selection; none for
+    /// no game, and for one of an older version. And the lines typed for the mods that the
+    /// link has not yet given the game, each without its slash.
+    mod_commands: Option<Vec<ModCommand>>,
+    for_mods: Vec<String>,
     /// Whether the keys are the chat's and not the game's: while a line is typed, and after it
     /// until the keys that were down as it ended are let go.
     holds_keys: bool,
@@ -308,6 +316,8 @@ impl People {
             shown_for: Duration::from_secs(u64::from(options.chat_seconds)),
             told_left: None,
             draft: Draft::default(),
+            mod_commands: None,
+            for_mods: Vec::new(),
             holds_keys: false,
             told_draft: None,
             told_view: None,
@@ -342,6 +352,20 @@ impl People {
         }
     }
 
+    /// Takes in what the linked game gives of the chat's commands: the commands its mods
+    /// gave, or none if there is no game, or its link has no such frame.
+    pub(crate) fn set_game_commands(&mut self, commands: Option<&[ModCommand]>) {
+        if self.mod_commands.as_deref() != commands {
+            self.mod_commands = commands.map(<[ModCommand]>::to_vec);
+        }
+    }
+
+    /// The lines the player typed for the game's mods since the last call, without their
+    /// slashes, for the link to give the game.
+    pub(crate) fn take_for_mods(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.for_mods)
+    }
+
     /// The frames that give a game that draws the chat and the players what is new of them
     /// (`crate::game_chat`, `crate::game_people`): everything if it is `whole`, as for one
     /// linked anew, the game's own player being `me`. `hovering` says the mouse rests on the
@@ -360,6 +384,7 @@ impl People {
             lines_most: self.shown_most,
             seconds: u8::try_from(self.shown_for.as_secs()).unwrap_or(u8::MAX),
             pages_back: self.game_chat.pages_back(),
+            cursor: self.mod_commands.is_some().then(|| self.draft.cursor()),
         };
         let mut frames = self.game_chat.frames(whole, view);
         let players = self.game_players(me, now);
@@ -593,10 +618,56 @@ impl People {
             self.tracks.push(asked);
             return;
         }
+        if let Some(typed) = self.mod_command(line.as_str()) {
+            self.for_mods.push(typed);
+            return;
+        }
         if line.as_str().trim().eq_ignore_ascii_case("/help") {
             self.say_here(travel::COMMANDS_HELP);
+            let lines: Vec<String> = (self.mod_commands.iter().flatten())
+                .map(|command| format!("/{}: {}", command.name, command.about))
+                .collect();
+            for line in lines {
+                self.say_here(&line);
+            }
         }
         connection.queue_say(line);
+    }
+
+    /// The line without its slash, if it is a command one of the game's mods gave and neither
+    /// the bridge's nor the server's, which win over a mod's of the same name.
+    fn mod_command(&self, line: &str) -> Option<String> {
+        let typed = line.trim().strip_prefix('/')?;
+        let name = typed.split_whitespace().next()?;
+        let is_name = |known: &str| known.eq_ignore_ascii_case(name);
+        let is_ours = BRIDGE_COMMANDS.iter().any(|(known, _)| is_name(known))
+            || SERVER_COMMANDS
+                .iter()
+                .any(|command| command.names.iter().any(|known| is_name(known)));
+        let is_mods = (self.mod_commands.iter().flatten()).any(|command| is_name(&command.name));
+        (is_mods && !is_ours).then(|| typed.to_owned())
+    }
+
+    /// What Tab may complete to: the words of the bridge's, the server's and the mods'
+    /// commands, and the players the roster lists.
+    fn candidates(&self) -> Candidates {
+        let bridge = BRIDGE_COMMANDS
+            .iter()
+            .map(|(name, about)| ((*name).to_owned(), (*about).to_owned()));
+        let server = SERVER_COMMANDS.iter().flat_map(|command| {
+            command
+                .names
+                .iter()
+                .map(|name| ((*name).to_owned(), command.about.to_owned()))
+        });
+        let mods = (self.mod_commands.iter().flatten())
+            .map(|command| (command.name.clone(), command.about.clone()));
+        Candidates {
+            commands: bridge.chain(server).chain(mods).collect(),
+            players: (self.roster.iter())
+                .map(|entry| entry.name.as_str().to_owned())
+                .collect(),
+        }
     }
 
     /// Whether the player is typing a line in the game.
@@ -741,6 +812,10 @@ impl People {
                 }
                 Key::PageUp | Key::PageDown => self.scroll.page(key == Key::PageUp),
                 Key::Map => self.map_toggles.push(MapToggle::Key),
+                Key::Tab => {
+                    let candidates = self.candidates();
+                    self.draft.complete(&candidates, now);
+                }
                 _ => {
                     if let Some(line) = self.draft.press(key, now) {
                         self.route(line, connection);
@@ -1784,6 +1859,65 @@ mod tests {
         people.draft.press(Key::Chat, Instant::now());
         people.show(&mailbox, me, Instant::now(), false)?;
         assert_eq!(raw(&process, CHAT_SHOWN, 4)?.get(2), Some(&1));
+        Ok(())
+    }
+
+    #[test]
+    fn a_mods_command_is_found_unless_the_bridge_or_server_has_the_word() {
+        use crate::mod_link::ModCommand;
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let command = |name: &str, about: &str| ModCommand {
+            name: name.to_owned(),
+            about: about.to_owned(),
+        };
+        people.set_game_commands(Some(&[
+            command("score", "shows [all|mine]"),
+            command("Warp", "the mod's own"),
+            command("list", "the mod's own"),
+        ]));
+        assert_eq!(people.mod_command("/score 3").as_deref(), Some("score 3"));
+        assert_eq!(people.mod_command(" /SCORE ").as_deref(), Some("SCORE"));
+        // The bridge's and the server's words win, aliases too, and what is no command.
+        for line in ["/warp 9", "/list", "/timer", "/nope", "score 3", "/", ""] {
+            assert_eq!(people.mod_command(line), None, "{line}");
+        }
+        let candidates = people.candidates();
+        let has = |name: &str| candidates.commands.iter().any(|(each, _)| each == name);
+        assert!(has("warp") && has("colour") && has("score"));
+        // Without the game, a mod's command is none.
+        people.set_game_commands(None);
+        assert_eq!(people.mod_command("/score 3"), None);
+    }
+
+    #[test]
+    fn the_cursor_is_told_only_to_a_game_whose_link_has_it() -> io::Result<()> {
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let me = PlayerId::new(0).ok_or_else(|| io::Error::other("no player 0"))?;
+        let now = Instant::now();
+        people.draft.press(Key::Chat, now);
+        for letter in ['a', 'b'] {
+            people.draft.press(Key::Character(letter), now);
+        }
+        let left = Key::Move {
+            to: crate::typing::Reach::Left,
+            select: false,
+        };
+        people.draft.press(left, now);
+        let view = |people: &mut People, whole: bool| {
+            let frames = people.game_frames(whole, false, me, now);
+            frames
+                .into_iter()
+                .find(|frame| frame.first() == Some(&5))
+                .and_then(|frame| frame.get(6..).map(<[u8]>::to_vec))
+        };
+        // Version 3: the line alone, as the released game reads it.
+        assert_eq!(view(&mut people, true), Some(b"ab".to_vec()));
+        people.set_game_commands(Some(&[]));
+        assert_eq!(view(&mut people, false), Some(vec![1, 1, b'a', b'b']));
+        people.draft.press(Key::SelectAll, now);
+        assert_eq!(view(&mut people, false), Some(vec![2, 0, b'a', b'b']));
+        people.draft.close();
+        assert_eq!(view(&mut people, false), Some(vec![0, 0]));
         Ok(())
     }
 

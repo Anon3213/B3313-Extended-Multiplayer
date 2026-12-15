@@ -767,11 +767,7 @@ impl Session {
         // A recompiled game linked to the bridge draws the chat and the players itself, from
         // the lines whole and the roster.
         let mods = self.mods.as_mut().filter(|mods| mods.draws_chat());
-        people.set_game_draws(mods.is_some());
-        if let Some(mods) = mods {
-            let whole = mods.take_chat_owed();
-            mods.tell_chat(&people.game_frames(whole, over_chat, connection.player(), now));
-        }
+        tell_game_chat(mods, people, over_chat, connection.player(), now);
         if ready {
             people.show(mailbox, connection.player(), now, over_chat)?;
         }
@@ -788,6 +784,29 @@ impl Session {
             self.progress.receive(mailbox, &received)?;
         }
         Ok(received.removed)
+    }
+}
+
+/// Gives the people and the linked game, `mods`, what they have of each other's for the chat:
+/// the mods' commands to the people, if the game's link has them, and the lines typed for those
+/// commands, and what is new of the chat and the players, to the game.
+fn tell_game_chat(
+    mods: Option<&mut ModLink>,
+    people: &mut People,
+    over_chat: bool,
+    me: PlayerId,
+    now: Instant,
+) {
+    people.set_game_draws(mods.is_some());
+    let commands = mods.as_deref().filter(|mods| mods.knows_commands());
+    people.set_game_commands(commands.map(ModLink::commands));
+    let for_mods = people.take_for_mods();
+    if let Some(mods) = mods {
+        for line in for_mods {
+            mods.send_chat_command(&line);
+        }
+        let whole = mods.take_chat_owed();
+        mods.tell_chat(&people.game_frames(whole, over_chat, me, now));
     }
 }
 

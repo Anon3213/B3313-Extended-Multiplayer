@@ -24,8 +24,8 @@ mod warping;
 
 pub use moves::{GameMoves, Moves};
 pub use orders::{
-    COMMANDS_HELP, Order, Origin, Report, STOPPED_FOR_GAME, STOPPED_FOR_WARPS, WARPS_OFF_FOR_GAME,
-    WARPS_TURNED_OFF, command,
+    BRIDGE_COMMANDS, COMMANDS_HELP, Order, Origin, Report, STOPPED_FOR_GAME, STOPPED_FOR_WARPS,
+    WARPS_OFF_FOR_GAME, WARPS_TURNED_OFF, command,
 };
 pub(crate) use places::check_place;
 pub use places::{LEVELS, warp_levels};

@@ -78,6 +78,9 @@ pub(crate) struct View {
     pub seconds: u8,
     /// How many times the player paged back through the open chat.
     pub pages_back: u16,
+    /// Where the cursor and the other end of the selection are in the draft, as byte offsets;
+    /// none for a game that speaks a version of the link without them.
+    pub cursor: Option<(u8, u8)>,
 }
 
 /// The chat as a game that draws it is given it.
@@ -347,6 +350,7 @@ mod tests {
             lines_most: 6,
             seconds: 8,
             pages_back: 0,
+            cursor: None,
         }
     }
 

@@ -5,8 +5,16 @@
 //! line as it stands, with a prompt and a cursor, to draw under its chat
 //! (`TrollEngine/Multiplayer/people.c`).
 
+mod completion;
+mod field;
+
+pub use completion::Candidates;
+pub use field::Reach;
+
 use crate::text::{self, ChatSize, ROW_BYTES};
-use b3313_protocol::{MAX_MESSAGE_LENGTH, Message};
+use b3313_protocol::Message;
+use completion::Completion;
+use field::Field;
 use std::time::{Duration, Instant};
 
 /// What starts the row the game draws, and the cursor that ends it.
@@ -86,7 +94,21 @@ pub enum Key {
     Map,
     /// A character typed into the open chat.
     Character(char),
+    /// Backspace, and Ctrl+Backspace, which takes the word before the cursor.
     Backspace,
+    WordBackspace,
+    /// Delete, and Ctrl+Delete, which takes up to the next word.
+    Delete,
+    WordDelete,
+    /// The cursor moved, and the selection grown with it if `select`, which Shift does.
+    Move {
+        to: Reach,
+        select: bool,
+    },
+    /// Ctrl+A.
+    SelectAll,
+    /// Tab, which completes the word at the cursor.
+    Tab,
     Enter,
     Escape,
     /// Page Up and Page Down in the open chat: they scroll it back through earlier lines and
@@ -99,17 +121,22 @@ pub enum Key {
 }
 
 /// How many of the lines a player sent the arrow keys can bring back.
-const SENT_KEPT: usize = 20;
+const SENT_KEPT: usize = 256;
 
 /// The line being typed, if one is.
 #[derive(Debug, Default)]
 pub struct Draft {
-    line: Option<String>,
+    line: Option<Field>,
     /// When a key last changed it, which the cursor's blinking starts over from.
     touched: Option<Instant>,
     /// The lines sent, oldest first, and which of them the up arrow last brought back.
     sent: Vec<String>,
     recalled: Option<usize>,
+    /// What was half typed when the up arrow first brought a line back, which the down arrow
+    /// gives back after the newest.
+    stash: String,
+    /// The Tab completion in progress, which any other key ends.
+    completion: Option<Completion>,
 }
 
 impl Draft {
@@ -121,46 +148,46 @@ impl Draft {
 
     /// Takes a key pressed at `now`, and returns the line to send if the key finished one.
     ///
-    /// Enter sends the line and closes the chat; an empty line just closes it, as do Escape
-    /// and a Backspace with nothing left to remove. The up arrow puts the line sent before the
-    /// one shown in its place, and the down arrow the one after, or an empty line after the
-    /// last.
+    /// Enter sends the line and closes the chat; an empty line just closes it, as does Escape.
+    /// Backspace on an empty line does nothing. The up arrow puts the line sent before the one
+    /// shown in its place, and the down arrow the one after, or after the newest what was half
+    /// typed. The keys that edit and move the cursor act as sm64coopdx's do; a key other than
+    /// Tab ends a completion (`complete`).
     pub fn press(&mut self, key: Key, now: Instant) -> Option<Message> {
         let Some(line) = &mut self.line else {
             match key {
-                Key::Chat => self.line = Some(String::new()),
-                Key::Command => self.line = Some("/".to_owned()),
+                Key::Chat => self.line = Some(Field::default()),
+                Key::Command => self.line = Some(Field::new("/")),
                 _ => return None,
             }
             self.recalled = None;
+            self.completion = None;
             self.touched = Some(now);
             return None;
         };
         self.touched = Some(now);
+        if key != Key::Tab {
+            self.completion = None;
+        }
         match key {
-            // What the font has no glyph for is not typed; nor more than a message holds.
-            Key::Character(character) => {
-                if b3313_protocol::chat::is_printable(character) && line.len() < MAX_MESSAGE_LENGTH
-                {
-                    line.push(character);
-                }
-                None
-            }
-            Key::Backspace => {
-                if line.pop().is_none() {
-                    self.line = None;
-                }
-                None
-            }
+            Key::Character(character) => line.insert(character),
+            Key::Backspace => line.backspace(false),
+            Key::WordBackspace => line.backspace(true),
+            Key::Delete => line.delete(false),
+            Key::WordDelete => line.delete(true),
+            Key::Move { to, select } => line.move_to(to, select),
+            Key::SelectAll => line.select_all(),
             Key::Enter => {
-                let sent = self.line.take().as_deref().and_then(Message::new)?;
+                let sent = self
+                    .line
+                    .take()
+                    .as_ref()
+                    .map(Field::text)
+                    .and_then(Message::new)?;
                 self.remember(sent.as_str());
-                Some(sent)
+                return Some(sent);
             }
-            Key::Escape => {
-                self.line = None;
-                None
-            }
+            Key::Escape => self.line = None,
             Key::Up => {
                 let before = match self.recalled {
                     Some(shown) => shown.checked_sub(1),
@@ -169,27 +196,62 @@ impl Draft {
                 if let Some(index) = before
                     && let Some(earlier) = self.sent.get(index)
                 {
-                    line.clone_from(earlier);
+                    if self.recalled.is_none() {
+                        self.stash = line.text().to_owned();
+                    }
+                    *line = Field::new(earlier);
                     self.recalled = Some(index);
                 }
-                None
             }
             Key::Down => {
                 if let Some(shown) = self.recalled {
                     let after = shown + 1;
                     if let Some(later) = self.sent.get(after) {
-                        line.clone_from(later);
+                        *line = Field::new(later);
                         self.recalled = Some(after);
                     } else {
-                        line.clear();
+                        *line = Field::new(&self.stash);
                         self.recalled = None;
                     }
                 }
-                None
             }
-            // Only pressed while the chat is closed, or for the chat's rows and not the line.
-            Key::Chat | Key::Command | Key::Map | Key::PageUp | Key::PageDown => None,
+            // Tab is `complete`'s, which has the names to complete with. The others are only
+            // pressed while the chat is closed, or are for the chat's rows and not the line.
+            Key::Tab | Key::Chat | Key::Command | Key::Map | Key::PageUp | Key::PageDown => {}
         }
+        None
+    }
+
+    /// Takes a Tab pressed at `now`: the word at the cursor becomes the first of what
+    /// `candidates` offer for it, and each Tab that follows, with no other key between, the
+    /// next, round to the first again. Nothing is completed over a selection.
+    pub fn complete(&mut self, candidates: &Candidates, now: Instant) {
+        let Some(line) = &mut self.line else {
+            return;
+        };
+        self.touched = Some(now);
+        match &mut self.completion {
+            Some(completion) => {
+                completion.advance(line);
+            }
+            None => self.completion = Completion::begin(line, candidates),
+        }
+    }
+
+    /// Whether a completion is in progress, that the next Tab goes on with.
+    #[must_use]
+    pub const fn is_completing(&self) -> bool {
+        self.completion.is_some()
+    }
+
+    /// Where the cursor and the other end of the selection are in the line, as bytes into it;
+    /// both 0 while no line is open.
+    #[must_use]
+    pub fn cursor(&self) -> (u8, u8) {
+        let byte = |offset: usize| u8::try_from(offset).unwrap_or(u8::MAX);
+        self.line
+            .as_ref()
+            .map_or((0, 0), |line| (byte(line.cursor()), byte(line.anchor())))
     }
 
     /// Keeps a line sent for the arrow keys, unless it is the one sent just before.
@@ -207,22 +269,24 @@ impl Draft {
     /// The line being typed, if one is, as a game that draws its own field for it shows it.
     #[must_use]
     pub fn text(&self) -> Option<&str> {
-        self.line.as_deref()
+        self.line.as_ref().map(Field::text)
     }
 
     /// Closes the chat and forgets the line, as when the player turns to another window.
     pub fn close(&mut self) {
         self.line = None;
+        self.completion = None;
     }
 
     /// The row the game draws for the line at `now` in chat text of `size`, if one is being
-    /// typed: the prompt, the line, or its end if it is too long for a row, and the cursor,
-    /// which blinks.
+    /// typed: the prompt, the line with the cursor, which blinks, where it is, and no
+    /// selection, which the row has no room to show. A line too long for a row shows the
+    /// end of what is before the cursor, so that the cursor is in view.
     #[must_use]
     pub fn row(&self, now: Instant, size: ChatSize) -> Option<[u8; ROW_BYTES]> {
-        let line = self.line.as_deref()?;
-        // The cursor's room is kept while it is hidden, so a long line does not shift.
-        let shown = text::ending(line, PROMPT, CURSOR, size);
+        let field = self.line.as_ref()?;
+        let line = field.text();
+        let (before, after) = line.split_at(field.cursor().min(line.len()));
         let since = self
             .touched
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
@@ -231,13 +295,24 @@ impl Draft {
         } else {
             ""
         };
-        Some(text::field(&format!("{PROMPT}{shown}{cursor}")))
+        // The cursor's room is kept while it is hidden, so a long line does not shift.
+        let fits = text::ending(line, PROMPT, CURSOR, size).len() == line.len();
+        let shown = if fits {
+            format!("{PROMPT}{before}{cursor}{after}")
+        } else {
+            let end = text::ending(before, PROMPT, CURSOR, size);
+            format!("{PROMPT}{end}{cursor}")
+        };
+        Some(text::field(&shown))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BLINK, Draft, Key, SENT_KEPT, chat_key, chat_lines, chat_seconds, key_or_off};
+    use super::{
+        BLINK, Candidates, Draft, Key, Reach, SENT_KEPT, chat_key, chat_lines, chat_seconds,
+        key_or_off,
+    };
     use crate::text::{ChatSize, ROW_BYTES, TEXT_END};
     use b3313_protocol::MAX_MESSAGE_LENGTH;
     use std::time::Instant;
@@ -303,10 +378,10 @@ mod tests {
         assert_eq!(shown(&draft, now).as_deref(), Some("> first_"));
         draft.press(Key::Down, now);
         assert_eq!(shown(&draft, now).as_deref(), Some("> second_"));
-        // Past the newest, an empty line, and a recalled line is sent as typed anew.
+        // Past the newest, what was half typed, and a recalled line is sent as typed anew.
         draft.press(Key::Down, now);
         draft.press(Key::Down, now);
-        assert_eq!(shown(&draft, now).as_deref(), Some("> _"));
+        assert_eq!(shown(&draft, now).as_deref(), Some("> half_"));
         draft.press(Key::Up, now);
         typed(&mut draft, "!", now);
         let sent = draft.press(Key::Enter, now);
@@ -341,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn the_chat_closes_without_sending_in_three_ways() {
+    fn the_chat_closes_without_sending_in_two_ways() {
         let now = Instant::now();
         let mut draft = Draft::default();
 
@@ -356,13 +431,15 @@ mod tests {
         assert_eq!(draft.press(Key::Enter, now), None);
         assert!(!draft.is_open());
 
-        // Backspace removes what was typed, and then, with nothing left, closes.
+        // Backspace removes what was typed, and with nothing left does nothing, as in
+        // sm64coopdx.
         draft.press(Key::Chat, now);
         typed(&mut draft, "a", now);
         draft.press(Key::Backspace, now);
-        assert!(draft.is_open());
         draft.press(Key::Backspace, now);
-        assert!(!draft.is_open());
+        assert!(draft.is_open());
+        assert_eq!(draft.text(), Some(""));
+        draft.press(Key::Escape, now);
 
         // What was typed before is gone when the chat opens again.
         draft.press(Key::Chat, now);
@@ -439,6 +516,100 @@ mod tests {
         assert_eq!(chat_lines("0"), None);
         assert_eq!(chat_lines("7"), None);
         assert_eq!(chat_lines("few"), None);
+    }
+
+    fn go(draft: &mut Draft, to: Reach, select: bool, now: Instant) {
+        draft.press(Key::Move { to, select }, now);
+    }
+
+    #[test]
+    fn the_cursor_and_selection_edit_the_line_where_they_are() {
+        let now = Instant::now();
+        let mut draft = Draft::default();
+        draft.press(Key::Chat, now);
+        typed(&mut draft, "hello world", now);
+        assert_eq!(draft.cursor(), (11, 11));
+        go(&mut draft, Reach::WordLeft, false, now);
+        typed(&mut draft, "big ", now);
+        assert_eq!(shown(&draft, now).as_deref(), Some("> hello big _world"));
+        assert_eq!(draft.cursor(), (10, 10));
+        go(&mut draft, Reach::Start, false, now);
+        assert_eq!(draft.cursor(), (0, 0));
+    }
+
+    #[test]
+    fn a_selection_is_replaced_by_what_is_typed_and_removed_by_backspace() {
+        let now = Instant::now();
+        let mut draft = Draft::default();
+        draft.press(Key::Chat, now);
+        typed(&mut draft, "hello world", now);
+        draft.press(Key::SelectAll, now);
+        assert_eq!(draft.cursor(), (11, 0));
+        typed(&mut draft, "x", now);
+        assert_eq!(draft.text(), Some("x"));
+        typed(&mut draft, "yz", now);
+        go(&mut draft, Reach::Left, true, now);
+        go(&mut draft, Reach::Left, true, now);
+        assert_eq!(draft.cursor(), (1, 3));
+        draft.press(Key::Backspace, now);
+        assert_eq!(draft.text(), Some("x"));
+        draft.press(Key::WordBackspace, now);
+        assert_eq!(draft.text(), Some(""));
+        typed(&mut draft, "ab cd", now);
+        go(&mut draft, Reach::Start, false, now);
+        draft.press(Key::WordDelete, now);
+        draft.press(Key::Delete, now);
+        assert_eq!(draft.text(), Some("d"));
+    }
+
+    #[test]
+    fn the_row_shows_the_cursor_where_it_is_and_a_long_line_its_part_before_it() {
+        let now = Instant::now();
+        let mut draft = Draft::default();
+        draft.press(Key::Chat, now);
+        typed(&mut draft, "abcd", now);
+        go(&mut draft, Reach::Left, false, now);
+        go(&mut draft, Reach::Left, false, now);
+        assert_eq!(shown(&draft, now).as_deref(), Some("> ab_cd"));
+        assert_eq!(shown(&draft, now + BLINK).as_deref(), Some("> abcd"));
+
+        typed(&mut draft, &"m".repeat(70), now);
+        go(&mut draft, Reach::Left, false, now);
+        let row = shown(&draft, now).unwrap_or_default();
+        assert!(row.starts_with("> m") && row.ends_with("m_"), "{row}");
+        assert!(!row.contains("cd"), "{row}");
+    }
+
+    #[test]
+    fn tab_goes_through_what_completes_the_word_and_any_other_key_ends_it() {
+        let now = Instant::now();
+        let candidates = Candidates {
+            commands: vec![("goto".to_owned(), "to a player".to_owned())],
+            players: vec!["Luigi".to_owned(), "Lucas".to_owned()],
+        };
+        let mut draft = Draft::default();
+        draft.press(Key::Command, now);
+        typed(&mut draft, "goto lu", now);
+        assert!(!draft.is_completing());
+        draft.complete(&candidates, now);
+        assert_eq!(draft.text(), Some("/goto Lucas"));
+        assert!(draft.is_completing());
+        draft.complete(&candidates, now);
+        assert_eq!(draft.text(), Some("/goto Luigi"));
+        draft.complete(&candidates, now);
+        assert_eq!(draft.text(), Some("/goto Lucas"));
+        // A key between ends it, so the next Tab begins with what is now typed.
+        draft.press(Key::Backspace, now);
+        assert!(!draft.is_completing());
+        draft.complete(&candidates, now);
+        assert_eq!(draft.text(), Some("/goto Lucas"));
+        // Nothing is completed over a selection, and Tab closed does nothing.
+        draft.press(Key::SelectAll, now);
+        draft.complete(&candidates, now);
+        assert_eq!(draft.text(), Some("/goto Lucas"));
+        draft.close();
+        draft.complete(&candidates, now);
+        assert!(!draft.is_open());
     }
 
     #[test]

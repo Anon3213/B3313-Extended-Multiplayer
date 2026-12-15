@@ -13,7 +13,7 @@
 
 namespace b3313_link {
     // bridge/src/mod_link.rs
-    constexpr uint8_t link_version = 3;
+    constexpr uint8_t link_version = 4;
     constexpr uint8_t kind_hello = 1;
     constexpr uint8_t kind_session = 2;
     constexpr uint8_t kind_refused = 3;
@@ -21,6 +21,10 @@ namespace b3313_link {
     constexpr uint8_t kind_chat_view = 5;
     constexpr uint8_t kind_notice = 6;
     constexpr uint8_t kind_players = 7;
+    constexpr uint8_t kind_chat_command = 8;
+    constexpr uint8_t kind_chat_commands = 9;
+    constexpr size_t chat_commands_most = 64;
+    constexpr size_t chat_command_name_most = 32;
     constexpr size_t secret_size = 16;
     constexpr uint8_t own_row = 255;
     constexpr uint8_t remote_slots = 15;

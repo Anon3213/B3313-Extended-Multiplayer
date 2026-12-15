@@ -25,7 +25,7 @@ pub use linux::X11Keys as SystemKeys;
 #[cfg(windows)]
 pub use windows::WindowsKeys as SystemKeys;
 
-use crate::typing::Key;
+use crate::typing::{Key, Reach};
 use std::time::{Duration, Instant};
 
 /// How long a key is held before it repeats, and how often it does from then on.
@@ -46,12 +46,20 @@ mod windows_codes {
     pub const BACKSPACE: u16 = 0x08;
     pub const ENTER: u16 = 0x0D;
     pub const ESCAPE: u16 = 0x1B;
+    pub const TAB: u16 = 0x09;
     const SPACE: u16 = 0x20;
     /// The keys that scroll the open chat, and bring back the lines sent before.
     pub const PAGE_UP: u16 = 0x21;
     pub const PAGE_DOWN: u16 = 0x22;
     pub const ARROW_UP: u16 = 0x26;
     pub const ARROW_DOWN: u16 = 0x28;
+    /// The keys that move the cursor and delete, and A, which Ctrl turns into select all.
+    pub const END: u16 = 0x23;
+    pub const HOME: u16 = 0x24;
+    pub const ARROW_LEFT: u16 = 0x25;
+    pub const ARROW_RIGHT: u16 = 0x27;
+    pub const DELETE: u16 = 0x2E;
+    pub const LETTER_A: u16 = 0x41;
 
     /// The keys watched while a line is open: those that edit it or scroll the chat, and
     /// every key that types a character on one keyboard layout or another. These are the
@@ -59,7 +67,20 @@ mod windows_codes {
     /// layout.
     pub static TYPING_KEYS: LazyLock<Vec<u16>> = LazyLock::new(|| {
         [
-            BACKSPACE, ENTER, ESCAPE, SPACE, PAGE_UP, PAGE_DOWN, ARROW_UP, ARROW_DOWN,
+            BACKSPACE,
+            TAB,
+            ENTER,
+            ESCAPE,
+            SPACE,
+            PAGE_UP,
+            PAGE_DOWN,
+            END,
+            HOME,
+            ARROW_LEFT,
+            ARROW_UP,
+            ARROW_RIGHT,
+            ARROW_DOWN,
+            DELETE,
         ]
         .into_iter()
         .chain(0x30..=0x39)
@@ -86,11 +107,38 @@ pub trait Keys {
     /// Whether `key` is down, or was pressed and let go since it was last asked about.
     fn is_down(&self, key: u16) -> bool;
     /// What pressing `key` does to a line now, with Shift, Caps Lock and the like as they are:
-    /// a character, or one of the keys that edit. Nothing for a key that types nothing, or
-    /// one pressed as a shortcut.
+    /// a character, or one of the keys that edit (`modified` says how Ctrl and Shift change
+    /// them). Nothing for a key that types nothing, or one pressed as a shortcut: with Ctrl, a
+    /// letter types nothing, and only A and the keys that edit and move are the chat's; with
+    /// Alt or the system's key, nothing is.
     fn typed(&self, key: u16) -> Option<Key>;
     /// The key that types `character`, alone or with Shift, if the keyboard has one.
     fn key_for(&self, character: char) -> Option<u16>;
+}
+
+/// What an editing key that was read plain becomes with Ctrl and Shift held: Ctrl takes a
+/// word where the key takes a character, and Shift selects as the cursor moves. Which keys
+/// Ctrl may go with is `takes_ctrl`'s.
+pub(crate) const fn modified(key: Key, ctrl: bool, shift: bool) -> Key {
+    match key {
+        Key::Backspace if ctrl => Key::WordBackspace,
+        Key::Delete if ctrl => Key::WordDelete,
+        Key::Move { to, .. } => {
+            let to = match (to, ctrl) {
+                (Reach::Left, true) => Reach::WordLeft,
+                (Reach::Right, true) => Reach::WordRight,
+                (to, _) => to,
+            };
+            Key::Move { to, select: shift }
+        }
+        key => key,
+    }
+}
+
+/// Whether `key` is one of those Ctrl may go with in the chat: the keys that edit a line and
+/// move the cursor in it.
+pub(crate) const fn takes_ctrl(key: Key) -> bool {
+    matches!(key, Key::Backspace | Key::Delete | Key::Move { .. })
 }
 
 /// Turns the keys' states into the keys pressed for the chat, and for the minimap.

@@ -3,9 +3,9 @@
 //! game includes it in place of copies of its own. A test holds the committed header to them.
 
 use super::{
-    ADDRESS_VARIABLE, FRAME_MOST, KIND_CHAT_LINE, KIND_CHAT_VIEW, KIND_HELLO, KIND_NOTICE,
-    KIND_PLAYERS, KIND_REFUSED, KIND_SESSION, LANE_BYTES_MOST, LINK_VERSION, OWN_ROW, SECRET_SIZE,
-    SECRET_VARIABLE,
+    ADDRESS_VARIABLE, FRAME_MOST, KIND_CHAT_COMMAND, KIND_CHAT_COMMANDS, KIND_CHAT_LINE,
+    KIND_CHAT_VIEW, KIND_HELLO, KIND_NOTICE, KIND_PLAYERS, KIND_REFUSED, KIND_SESSION,
+    LANE_BYTES_MOST, LINK_VERSION, OWN_ROW, SECRET_SIZE, SECRET_VARIABLE,
 };
 use crate::mailbox::REMOTE_SLOTS;
 use b3313_protocol::contract::{self, Number, Part};
@@ -29,6 +29,10 @@ fn bridge_part() -> Part {
         ("KIND_CHAT_VIEW", Byte(KIND_CHAT_VIEW)),
         ("KIND_NOTICE", Byte(KIND_NOTICE)),
         ("KIND_PLAYERS", Byte(KIND_PLAYERS)),
+        ("KIND_CHAT_COMMAND", Byte(KIND_CHAT_COMMAND)),
+        ("KIND_CHAT_COMMANDS", Byte(KIND_CHAT_COMMANDS)),
+        ("CHAT_COMMANDS_MOST", Size(super::commands::COMMANDS_MOST)),
+        ("CHAT_COMMAND_NAME_MOST", Size(super::commands::NAME_MOST)),
         ("SECRET_SIZE", Size(SECRET_SIZE)),
         ("OWN_ROW", Byte(OWN_ROW)),
         ("REMOTE_SLOTS", Byte(REMOTE_SLOTS)),

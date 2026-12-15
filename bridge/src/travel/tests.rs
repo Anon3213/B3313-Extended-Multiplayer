@@ -1,8 +1,8 @@
 use super::warping::node_into;
 use super::{
-    A_BUTTON, ENTER_LIMIT, ENTER_PRESS_EVERY, EXIT_PATIENCE, GIVE_UP_AFTER, Moves, Order, Origin,
-    Other, Report, START_BUTTON, Seen, Travel, WARP_AGAIN_AFTER, WARP_LIMIT, command, find_again,
-    stick_toward,
+    A_BUTTON, BRIDGE_COMMANDS, COMMANDS_HELP, ENTER_LIMIT, ENTER_PRESS_EVERY, EXIT_PATIENCE,
+    GIVE_UP_AFTER, Moves, Order, Origin, Other, Report, START_BUTTON, Seen, Travel,
+    WARP_AGAIN_AFTER, WARP_LIMIT, command, find_again, stick_toward,
 };
 use crate::game::{Area, Mario, PAINTING_ENTRY_NODE, WarpNode};
 use crate::mailbox::HeldPad;
@@ -108,6 +108,14 @@ fn numbered(number: u8, name: &str) -> Other {
 }
 
 /// Paused, pressing A would choose in the pause menu for the player, as to leave the course.
+#[test]
+fn the_help_names_every_command_the_bridge_reads() {
+    for (name, about) in BRIDGE_COMMANDS {
+        assert!(COMMANDS_HELP.contains(&format!("/{name}")), "/{name}");
+        assert!(!about.is_empty(), "/{name}");
+    }
+}
+
 #[test]
 fn an_order_in_a_paused_game_is_refused_and_stop_is_not() -> io::Result<()> {
     let now = Instant::now();
