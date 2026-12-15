@@ -2,7 +2,7 @@
 
 What each version changed, newest first. Versions of the same protocol play together. A
 version that changed it says it does not play with the ones before it, as 0.2.1, 0.3.0, 0.4.1,
-0.5.1 and 0.6.1 do, and every version after it plays with it until the next that says so:
+0.5.1, 0.6.1 and 0.7.0 do, and every version after it plays with it until the next that says so:
 0.1.0 to 0.1.4 join each other's servers, as do 0.2.0 to 0.2.2.
 
 From 0.5.1 on, versions follow [Semantic Versioning](https://semver.org/). What a version
@@ -10,10 +10,10 @@ number is about is what players, server owners and bot writers depend on: which 
 together, the game the panel builds, the bots' API and the MCP tools, the settings files, the
 save and progress files, the chat's and the console's commands, and the programs' command
 lines. While the first number is 0, only a version that breaks any of those raises the second
-number, and every other, one that adds a feature included, raises the third: 0.6.x versions
-play together, and the next that does not will be 0.7.0.
+number, and every other, one that adds a feature included, raises the third: 0.7.x versions
+play together, and the next that does not will be 0.8.0.
 
-## Not yet released
+## 0.7.0
 
 It does not play with the versions before it: its servers and players' programs must both be
 0.7.0 or newer.
@@ -38,20 +38,20 @@ It does not play with the versions before it: its servers and players' programs 
   game longest in it. The host changes them with `/forbid mods`, `/forbid modwrites` and
   `/allow`, as the other rules; the panel shows them under **Mods** on **Server settings**. The
   panel and `b3313-bridge play --recomp` start the recompiled game with a private link on
-  your own PC to pass its mods' data on through; the game's side of it comes with a later
-  release of B3313 Recompiled.
+  your own PC to pass its mods' data on through; the game's side of it is in B3313
+  Recompiled 0.4.0, which the Play page's **Download** or **Update** now gets.
 - **The recompiled game's chat looks as sm64coopdx's does.** The player's program now gives
   the recompiled game the session's chat whole, and the game draws it itself: each line in a
   box at the lower left, names in their players' colors, the whole history while you type,
   and popups at the upper right when a player connects, leaves, dies, or comes into your level
   or leaves it, with sm64coopdx's sounds, in Super Mario 64's own lettering read from your
-  ROM. It needs a later release of B3313 Recompiled; with an older one, and in the emulator,
+  ROM. It needs B3313 Recompiled 0.4.0; with an older one, and in the emulator,
   the chat is as it was.
 - **The recompiled game's list of players and names look as sm64coopdx's do.** Holding D-pad
   down, or Tab, shows the players in a panel in sm64coopdx's style, with the crown and the
   shield before the host's and the moderators' names, and the names over the others' Marios
   are sm64coopdx's, outlined, shrinking with distance, with their health over them. It needs
-  the same later release of B3313 Recompiled.
+  B3313 Recompiled 0.4.0 too.
 - **A server can offer its mods.** The `mods_folder` setting (**Mods offered** on **Server
   settings**) names a folder of Lua mods, laid out as the game's `lua-mods`, to offer the
   players who lack them: up to 32, 1 MB each and 4 MB in all. As a player joins with the
@@ -59,7 +59,7 @@ It does not play with the versions before it: its servers and players' programs 
   as they choose; `--server-mods` and `B3313_SERVER_MODS` for `b3313-bridge play`). A mod taken
   is checked against what the server listed before it is kept, runs for that session in place
   of the player's own of the same name, and never changes their own mods or saved values. No
-  mod is needed to join. The game's side comes with a later release of B3313 Recompiled.
+  mod is needed to join. The game's side needs B3313 Recompiled 0.4.0 too.
 - `/rules` and the console's `status` now say the rules allowed and those turned off as two
   lists, "Allowed: warps, bots and hits. Turned off: mods.", which fits a line of the chat.
 - `/goto` and `/follow`, and a bot's `goto` and `follow`, take a player's number from `/list`
