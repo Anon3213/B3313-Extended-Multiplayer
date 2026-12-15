@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 pub mod chat;
+pub mod commands;
 pub mod contract;
 pub mod features;
 pub mod game;

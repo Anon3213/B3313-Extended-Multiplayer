@@ -356,6 +356,7 @@ mod tests {
     use crate::console::{self, Command};
     use crate::hide_and_seek::Start;
     use crate::people::{ChatCommand, Target, help};
+    use b3313_protocol::commands::SERVER_COMMANDS;
     use b3313_protocol::{Role, Rule};
     use std::time::Duration;
 
@@ -570,6 +571,16 @@ mod tests {
         // Its own help answers these, as anything it does not know.
         for line in ["help", "color red", "list 3", "kick", "kick 1 2"] {
             assert_eq!(Command::parse(line), Err(console::help()), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_protocols_list_of_commands_is_this_table() {
+        let shared: Vec<&[&str]> = SERVER_COMMANDS.iter().map(|each| each.names).collect();
+        let table: Vec<&[&str]> = WORDS.iter().map(|word| word.names).collect();
+        assert_eq!(shared, table);
+        for each in SERVER_COMMANDS {
+            assert!(!each.about.is_empty(), "{:?}", each.names);
         }
     }
 
