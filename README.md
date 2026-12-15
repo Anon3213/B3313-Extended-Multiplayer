@@ -102,10 +102,11 @@ Its players and the emulator's play together.
 
 It can run Lua mods written for [sm64coopdx](https://github.com/coop-deluxe/sm64coopdx):
 **Mods…** beside it opens its `lua-mods` folder, where each mod is a `.lua` file or a folder
-with a `main.lua`, and the game runs them the next time it starts. A mod changes your own
-game alone. Nothing it adds is sent to anyone else, so you can play with mods beside players
-in the emulator, players without mods and players with other mods; a mod that needs every
-game to agree, as a game mode does, runs in yours by itself. [Its page on
+with a `main.lua`, and the game runs them the next time it starts. What a mod shares, its sync
+tables and messages, reaches the other players whose games run the same mod, unless the server
+turned that off; that needs B3313 Recompiled 0.4.0 or newer. Nothing else a mod does is sent
+to anyone, so you can play with mods beside players in the emulator, players without mods and
+players with other mods. [Its page on
 mods](https://github.com/Anon3213/B3313-Recompiled/blob/main/docs/LUA.md) says which work.
 
 A server may offer mods of its own. **Server's mods**, beside the recompiled game, says what
@@ -114,13 +115,13 @@ version, to tick before the game starts, and remembers each choice; **Take** tak
 unasked; **Never** takes none. A mod taken runs for that session alone, in place of yours of
 the same name, and keeps its saved values apart from yours; it is kept in `server-mods` in
 the panel's folder, so it is fetched only once. The mod list in the game marks it as the
-server's. Running them needs a release of B3313 Recompiled newer than 0.3.0.
+server's. Running them needs B3313 Recompiled 0.4.0 or newer.
 
 In the recompiled game the chat and the news of players look as they do in sm64coopdx: each
 line in a box of its own at the lower left, the whole history behind the line you type, and
 a box at the upper right when someone connects, leaves, dies or moves to your level or away
-from it, all in Super Mario 64's own lettering, read from your ROM. That too needs a release
-newer than 0.3.0; an older one, and the emulator, show the chat as before.
+from it, all in Super Mario 64's own lettering, read from your ROM. That too needs
+0.4.0 or newer; an older one, and the emulator, show the chat as before.
 
 A bot can't take the recompiled game's picture, and it can't
 join a server that keeps the save its players play. Where one of B3313's own traps stops the

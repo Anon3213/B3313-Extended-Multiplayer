@@ -26,8 +26,8 @@ use std::time::Duration;
 /// What the recompiled game's mods are, said on the button that opens their folder.
 const MODS_MEANING: &str = "Opens the folder the recompiled game runs Lua mods from, made if \
     it is not there: mods written for sm64coopdx, each a .lua file or a folder with a main.lua. \
-    B3313 Recompiled 0.3.0 and later runs them. A mod changes your own game alone: the other \
-    players see nothing it adds, whatever they play.";
+    B3313 Recompiled 0.3.0 and later runs them. From 0.4.0 on, what a mod shares reaches the \
+    other players whose games run the same mod; nothing else it adds is sent to anyone.";
 
 impl Panel {
     /// Downloads the recompiled game this panel pins, on a thread of its own, and chooses it
