@@ -31,8 +31,8 @@ pub enum Chat {
 }
 
 impl Chat {
-    /// How far right and how far up from the picture's lower left corner the chat reaches, in
-    /// the game's pixels.
+    /// How far right and how far up from its lower left corner the chat reaches, in the game's
+    /// pixels.
     fn reach(self) -> (f64, f64) {
         match self {
             Self::Rom(size) => {
@@ -62,7 +62,11 @@ pub fn is_over_chat(width: i32, height: i32, x: i32, y: i32, chat: Chat) -> bool
     }
     let (width, height) = (f64::from(width), f64::from(height));
     let scale = (width / PICTURE_WIDTH).min(height / PICTURE_HEIGHT);
-    let left = (width - PICTURE_WIDTH * scale) / 2.0;
+    let left = match chat {
+        Chat::Rom(_) => (width - PICTURE_WIDTH * scale) / 2.0,
+        // The recompiled game fills a wide window and draws its chat at the window's own edge.
+        Chat::Game(_) => 0.0,
+    };
     let top = (height - PICTURE_HEIGHT * scale) / 2.0;
     let across = (f64::from(x) - left) / scale;
     let up = PICTURE_HEIGHT - (f64::from(y) - top) / scale;
@@ -361,6 +365,9 @@ mod tests {
             !is_over_chat(640, 480, 40, 280, normal),
             "above the box, where the ROM's chat reaches"
         );
+        // In a wide window it is at the window's own left edge, not the picture's.
+        assert!(is_over_chat(1280, 480, 40, 460, normal));
+        assert!(!is_over_chat(1280, 480, 360, 460, normal));
         // Large text has a box half as large again: 400 by 267 here.
         let large = Chat::Game(ChatSize::Large);
         assert!(is_over_chat(640, 480, 380, 460, large));
