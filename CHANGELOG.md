@@ -13,6 +13,14 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.7.x versions
 play together, and the next that does not will be 0.8.0.
 
+## Not yet released
+
+- **The others' health no longer follows their names.** Names show no wedges of the power
+  meter any more, in the game and in the player list. The chat's `/health`, the bridge's
+  `--no-health` and `B3313_HEALTH`, and the panel's switch for it are gone; a `health` line
+  in a saved settings file does nothing. Stars after names, `/timer` and the server's health
+  ratings are as they were.
+
 ## 0.7.0
 
 It does not play with the versions before it: its servers and players' programs must both be

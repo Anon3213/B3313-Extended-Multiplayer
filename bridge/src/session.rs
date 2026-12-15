@@ -454,8 +454,8 @@ impl Session {
         self.objects.draw(mailbox, &self.interpolator, now)
     }
 
-    /// Takes the players' states that arrived: to draw them from, and their health for the
-    /// names over them.
+    /// Takes the players' states that arrived: to draw them from, and their deaths for the
+    /// popups.
     fn take_snapshots(&mut self, received: &mut Received, people: &mut People) {
         for snapshot in received.snapshots.drain(..) {
             for update in &snapshot.players {
@@ -867,7 +867,6 @@ pub(crate) mod testing {
             chat_size: crate::text::ChatSize::Normal,
             minimap: true,
             map_key: Some(crate::typing::DEFAULT_MAP_KEY),
-            health: true,
             timer: true,
             bot_port: None,
             save: None,

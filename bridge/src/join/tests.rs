@@ -286,7 +286,6 @@ fn a_host_password_that_cannot_be_sent_is_refused_before_anything_starts() -> io
         chat_size: crate::text::ChatSize::Normal,
         minimap: true,
         map_key: None,
-        health: true,
         timer: true,
         bot_port: None,
         hosting: None,

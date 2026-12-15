@@ -1,6 +1,6 @@
 //! The player's own health and deaths, which their bridge puts into each state it sends
 //! (`b3313_protocol::Vitals`): the server judges a game's catches and deaths by them, and the
-//! other players' bridges show the health over their Mario's name.
+//! other players' bridges count their deaths for the popups of a game that draws the chat.
 //!
 //! The game keeps no count of deaths, so one is counted here from his lives: each time they
 //! are one fewer than a moment before, he died, whether to an enemy, a fall out of the level or

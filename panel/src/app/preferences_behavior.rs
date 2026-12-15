@@ -151,21 +151,6 @@ impl Panel {
             .child(self.render_map_key(theme, cx))
             .child(switch(
                 theme,
-                "health",
-                "Show the others' health after their names",
-                "Each other player's name over their Mario ends with the wedges left of their \
-                 power meter, as \"Peach 6/8\", and so do their rows of the player list. A \
-                 long name is cut short to make room. /health in the chat shows or hides it \
-                 in the game. Applies the next time you join.",
-                self.preferences.health,
-                cx.listener(|this, _, _, cx| {
-                    this.preferences.health = !this.preferences.health;
-                    this.save_preferences();
-                    cx.notify();
-                }),
-            ))
-            .child(switch(
-                theme,
                 "timer",
                 "Show the timer and everyone's stars",
                 "The session's timer, which the host or the server's owner starts, stops and \

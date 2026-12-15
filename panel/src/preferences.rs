@@ -135,8 +135,6 @@ pub struct Preferences {
     pub minimap: bool,
     /// The key that shows or hides the minimap in the game; none leaves that to `/map`.
     pub map_key: Option<char>,
-    /// Whether the game shows the others' health after their names as a session begins.
-    pub health: bool,
     /// Whether the game shows the session's timer and everyone's stars as a session begins.
     pub timer: bool,
     /// The port a bot on this PC may play the player's game through, while they are in a
@@ -216,7 +214,6 @@ impl Default for Preferences {
             chat_size: ChatSize::Normal,
             minimap: true,
             map_key: Some(DEFAULT_MAP_KEY),
-            health: true,
             timer: true,
             bot_port: None,
             server_mods: Taking::default(),
@@ -460,7 +457,6 @@ impl Preferences {
             "chat_size" => self.chat_size = ChatSize::named(value).unwrap_or_default(),
             "minimap" => set_flag(&mut self.minimap, value),
             "map_key" => self.map_key = chat_key(value),
-            "health" => set_flag(&mut self.health, value),
             "timer" => set_flag(&mut self.timer, value),
             // A port; anything else, as the "off" this writes, is none.
             "bot_port" => self.bot_port = value.parse().ok().filter(|&port| port != 0),
@@ -536,7 +532,6 @@ impl Preferences {
         let _ = writeln!(text, "chat_size = {}", self.chat_size.name());
         let _ = writeln!(text, "minimap = {}", self.minimap);
         let _ = writeln!(text, "map_key = {}", key(self.map_key));
-        let _ = writeln!(text, "health = {}", self.health);
         let _ = writeln!(text, "timer = {}", self.timer);
     }
 

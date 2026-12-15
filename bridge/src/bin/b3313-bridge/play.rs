@@ -250,8 +250,6 @@ pub fn player_request(
         minimap: !flags.no_minimap
             && variable_is("B3313_MINIMAP", "off").map_or(saved.minimap, |off| !off),
         map_key,
-        health: !flags.no_health
-            && variable_is("B3313_HEALTH", "off").map_or(saved.health, |off| !off),
         timer: !flags.no_timer && variable_is("B3313_TIMER", "off").map_or(saved.timer, |off| !off),
         bot_port,
         hosting: None,

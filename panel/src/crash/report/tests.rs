@@ -361,7 +361,6 @@ fn private_preferences() -> Preferences {
         chat_size: usual.chat_size,
         minimap: usual.minimap,
         map_key: usual.map_key,
-        health: usual.health,
         timer: usual.timer,
         bot_port: usual.bot_port,
         reopen_settings: usual.reopen_settings,

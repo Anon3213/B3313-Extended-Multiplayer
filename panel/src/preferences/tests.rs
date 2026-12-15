@@ -35,7 +35,6 @@ fn the_command_line_bridge_reads_the_player_settings_written_here() {
         chat_size: ChatSize::Large,
         minimap: false,
         map_key: None,
-        health: false,
         timer: false,
         bot_port: Some(33200),
         server_mods: Taking::Never,
@@ -57,7 +56,6 @@ fn the_command_line_bridge_reads_the_player_settings_written_here() {
         chat_size: ChatSize::Large,
         minimap: false,
         map_key: None,
-        health: false,
         timer: false,
         bot_port: Some(33200),
         server_mods: Taking::Never,
@@ -121,19 +119,34 @@ fn fewer_chat_lines_and_the_chat_on_hover_read_back_and_hover_is_off_unless_name
 fn the_minimap_is_shown_unless_turned_off_and_its_key_is_m_unless_named() {
     let usual = Preferences::parse("");
     assert_eq!((usual.minimap, usual.map_key), (true, Some('m')));
-    assert!(
-        usual.health,
-        "the others' health is shown unless turned off"
-    );
     assert!(usual.timer, "the timer is shown unless turned off");
     let off = Preferences {
         minimap: false,
         map_key: None,
-        health: false,
         timer: false,
         ..Preferences::default()
     };
     assert_eq!(Preferences::parse(&off.format()), off);
+    // The health switch of earlier versions in a saved file changes no setting, in either
+    // parser; the panel keeps a line it does not know, as it does of a newer version's.
+    let old = format!("health = false\n{}", off.format());
+    let read = Preferences::parse(&old);
+    assert_eq!(
+        read.unknown,
+        [("health".to_owned(), "false".to_owned())],
+        "kept, not acted on"
+    );
+    assert_eq!(
+        Preferences {
+            unknown: Vec::new(),
+            ..read
+        },
+        off
+    );
+    assert_eq!(
+        PlayerSettings::parse(&old),
+        PlayerSettings::parse(&off.format())
+    );
     assert_eq!(Preferences::parse("map_key = N\n").map_key, Some('n'));
 }
 

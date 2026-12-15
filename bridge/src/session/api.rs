@@ -15,10 +15,6 @@ use std::time::Duration;
 /// What a session needs: the start of the multiplayer ROM, to find the game in the emulator's
 /// memory, the emulator's process, and the server to join.
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent on/off preferences of the player's, each its own switch"
-)]
 pub struct Options {
     /// The multiplayer ROM's first 0x1040 bytes (`join::rom_for_session`), which hold the
     /// game's code the session knows the game by in the emulator's memory; more is not read.
@@ -61,9 +57,6 @@ pub struct Options {
     /// The key that shows or hides the minimap while the game's window is in front and the
     /// chat is closed, as `/map` does; none leaves that to `/map`.
     pub map_key: Option<char>,
-    /// Whether the game shows the others' health after their names when the session begins;
-    /// `/health` turns it on and off.
-    pub health: bool,
     /// Whether the game shows the session's timer and everyone's stars, in the list of
     /// players and after the others' names, when the session begins; `/timer show` and
     /// `/timer hide` turn them on and off.

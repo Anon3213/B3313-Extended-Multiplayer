@@ -789,7 +789,6 @@ impl Panel {
             chat_size: self.preferences.chat_size,
             minimap: self.preferences.minimap,
             map_key: self.preferences.map_key,
-            health: self.preferences.health,
             timer: self.preferences.timer,
             bot_port: self.preferences.bot_port,
             server: server.clone(),

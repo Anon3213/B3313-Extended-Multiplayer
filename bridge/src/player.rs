@@ -37,10 +37,6 @@ impl LastServer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent on/off preferences of the player's, each its own switch"
-)]
 pub struct PlayerSettings {
     /// The multiplayer ROM the player plays.
     pub rom: Option<PathBuf>,
@@ -59,7 +55,6 @@ pub struct PlayerSettings {
     pub chat_size: ChatSize,
     pub minimap: bool,
     pub map_key: Option<char>,
-    pub health: bool,
     pub timer: bool,
     pub bot_port: Option<u16>,
     /// What they do with the Lua mods a server offers, and what they chose of those offered
@@ -84,7 +79,6 @@ impl Default for PlayerSettings {
             chat_size: ChatSize::default(),
             minimap: true,
             map_key: Some(DEFAULT_MAP_KEY),
-            health: true,
             timer: true,
             bot_port: None,
             server_mods: Taking::default(),
@@ -129,7 +123,6 @@ impl PlayerSettings {
                 "chat_size" => settings.chat_size = ChatSize::named(value).unwrap_or_default(),
                 "minimap" => settings.minimap = flag(value, settings.minimap),
                 "map_key" => settings.map_key = chat_key(value),
-                "health" => settings.health = flag(value, settings.health),
                 "timer" => settings.timer = flag(value, settings.timer),
                 "bot_port" => settings.bot_port = value.parse().ok().filter(|&port| port != 0),
                 "server_mods" => {

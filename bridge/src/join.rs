@@ -330,10 +330,6 @@ fn not_joined(error: &io::Error) -> (&'static str, String, Option<String>) {
 
 /// What the Play page asks to join with, as the player gave it.
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent on/off preferences of the player's, each its own switch"
-)]
 pub struct Request {
     pub rom: PathBuf,
     /// The player's Super Mario 64 ROM and the B3313 patch, if they are known: what the ROM
@@ -374,8 +370,6 @@ pub struct Request {
     pub minimap: bool,
     /// The key that shows or hides the minimap in the game, if any.
     pub map_key: Option<char>,
-    /// Whether the game shows the others' health after their names as the session begins.
-    pub health: bool,
     /// Whether the game shows the session's timer and everyone's stars as the session begins.
     pub timer: bool,
     /// The port a bot on this PC may play the game through, if the player lets one.
@@ -765,7 +759,6 @@ impl Request {
             chat_size: self.chat_size,
             minimap: self.minimap,
             map_key: self.map_key,
-            health: self.health,
             timer: self.timer,
             bot_port: self.bot_port,
             save: terms.save,

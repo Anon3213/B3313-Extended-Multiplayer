@@ -45,8 +45,9 @@
 //!   - `Notice`: kind 6, the color, the name, then what became of them, which may hold a line
 //!     end.
 //! - `Players`, who is in the session for the list and the names a game linked draws itself
-//!   (`crate::game_people`), sent with the chat whenever it changes: kind 7, flags (1 the
-//!   others' health is shown over their names), then a row for each player to the frame's end,
+//!   (`crate::game_people`), sent with the chat whenever it changes: kind 7, flags (none
+//!   now, always 0: a game released before read 1 as the others' health shown over their
+//!   names, and so shows none), then a row for each player to the frame's end,
 //!   the game's own first: the remote slot their state is in (255 for the game's own player),
 //!   the role (0 a player, 1 a moderator, 2 the host), the color, the name, then what follows
 //!   it, as a name is.
@@ -546,7 +547,7 @@ pub(crate) fn chat_view_frame(view: &crate::game_chat::View) -> Vec<u8> {
 /// list fits a frame.
 pub(crate) fn players_frame(players: &crate::game_people::Players) -> Vec<u8> {
     use b3313_protocol::Role;
-    let mut frame = vec![KIND_PLAYERS, u8::from(players.health_shown)];
+    let mut frame = vec![KIND_PLAYERS, 0];
     for row in &players.rows {
         frame.push(row.slot.map_or(OWN_ROW, crate::mailbox::RemoteSlot::index));
         frame.push(match row.role {

@@ -1,14 +1,14 @@
 //! The list of players and the names over the others' Marios as a recompiled game draws them
 //! itself, in sm64coopdx's manner: the list a panel in the middle of the screen, a row for each
 //! player with their head, name, role and where they are, and each name over its Mario in the
-//! color of their cap, larger the nearer, with their health over it if the player wants it.
+//! color of their cap, larger the nearer. No health is shown over them.
 //!
 //! A game in an emulator draws both from the names the bridge writes into its mailbox
 //! (`crate::people`). A recompiled game linked to the bridge (`crate::mod_link`) is given who
 //! is in the session here instead, and meanwhile the bridge writes the emulator's code no
 //! names of the others, so that it draws none over them; the game keeps the list's button from
-//! that code itself. Where each player is and their health the game reads where the emulator's
-//! code keeps them, the slots of the others' states, so they are not sent here.
+//! that code itself. Where each player is the game reads where the emulator's code keeps
+//! them, the slots of the others' states, so it is not sent here.
 
 use crate::mailbox::RemoteSlot;
 use b3313_protocol::Role;
@@ -26,11 +26,9 @@ pub(crate) struct Listed {
     pub after: String,
 }
 
-/// Everyone in the list, the game's own player first, and whether the player wants the
-/// others' health shown over their names (`/health`).
+/// Everyone in the list, the game's own player first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Players {
-    pub health_shown: bool,
     pub rows: Vec<Listed>,
 }
 
