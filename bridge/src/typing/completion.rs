@@ -6,6 +6,7 @@
 
 use super::field::Field;
 use b3313_protocol::MAX_MESSAGE_LENGTH;
+use b3313_protocol::chat::is_printable;
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -98,6 +99,8 @@ fn options_for(text: &str, span: &Range<usize>, candidates: &Candidates) -> Vec<
             candidates.players.clone()
         }
     };
+    // A mod's description may name anything, and the line holds only what can be typed into it.
+    options.retain(|option| option.chars().all(is_printable));
     options.retain(|option| starts_with_ignoring_case(option, word));
     let room = MAX_MESSAGE_LENGTH + span.len();
     options.retain(|option| text.len() + option.len() <= room);
@@ -151,6 +154,7 @@ mod tests {
                 command("timer", "the time [show|hide]"),
                 command("timer", "the time [start|stop|reset]"),
                 command("goto", "to a player"),
+                command("drink", "one of [café|tea]"),
             ],
             players: ["luigi", "Mario", "LUCAS", "Mario", "wario"]
                 .map(str::to_owned)
@@ -201,6 +205,8 @@ mod tests {
             tabs("/timer s", 8, 3),
             ["/timer show", "/timer start", "/timer stop"]
         );
+        // Nor one the line cannot hold, whose letters are more than a byte.
+        assert_eq!(tabs("/drink ", 7, 2), ["/drink tea", "/drink tea"]);
         // No options named: a player is taken instead, as for any later word.
         assert_eq!(tabs("/goto lu", 8, 2), ["/goto LUCAS", "/goto luigi"]);
         assert_eq!(tabs("/warp x", 7, 1), Vec::<String>::new());

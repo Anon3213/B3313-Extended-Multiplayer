@@ -59,6 +59,7 @@ mod windows_codes {
     pub const ARROW_LEFT: u16 = 0x25;
     pub const ARROW_RIGHT: u16 = 0x27;
     pub const DELETE: u16 = 0x2E;
+    #[cfg(windows)]
     pub const LETTER_A: u16 = 0x41;
 
     /// The keys watched while a line is open: those that edit it or scroll the chat, and
