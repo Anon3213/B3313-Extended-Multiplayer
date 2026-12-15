@@ -160,7 +160,7 @@ page also covers passwords, your server's key, and running a server without the 
 - **Time a run and count stars:** the session's timer starts as its first player joins, and
   your own row of the player list shows it after your name, as "Mario 3* 12:34", with the
   stars you collected since it was last reset. Each other player's name ends with theirs, as
-  "Luigi 6/8 2*", once they have one. The host starts, stops and resets the timer with
+  "Luigi 2*", once they have one. The host starts, stops and resets the timer with
   `/timer start`, `/timer stop` and `/timer reset`, and anyone types `/timer` to hear it and
   everyone's stars. A star counts once for each player who collects it while the timer runs,
   even one their save had. Type `/timer hide` or `/timer show` to hide or show it in your game.
