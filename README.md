@@ -123,6 +123,12 @@ a box at the upper right when someone connects, leaves, dies or moves to your le
 from it, all in Super Mario 64's own lettering, read from your ROM. That too needs
 0.4.0 or newer; an older one, and the emulator, show the chat as before.
 
+In a release of B3313 Recompiled newer than 0.4.0, Escape (Back on a controller) opens the
+game's menu, which has the session too: your name and colors, the other players, the games, warps,
+the rules, the timer, and how the chat and the minimap show. It does nothing that the commands
+below do not, so what you may do there goes by your role. What you change of the chat and the
+minimap there is kept for your next session, as if changed in the panel.
+
 A bot can't take the recompiled game's picture, and it can't
 join a server that keeps the save its players play. Where one of B3313's own traps stops the
 game, the emulator freezes and the recompiled program closes.

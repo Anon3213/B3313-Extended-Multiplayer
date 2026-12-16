@@ -24,9 +24,18 @@ play together, and the next that does not will be 0.8.0.
   bridge's, the server's and the mods'), the options a command's description lists in square
   brackets, and players' names, one at a time. A typed `/name` that is the name of a Lua mod's
   command, and of no command of the bridge's or the server's, goes to the recompiled game; `/help`
-  lists the mods' commands. The link to the recompiled game is version 4, and the bridge still
-  links the released game's version 3, to which it sends no new frame. Copying and pasting are
+  lists the mods' commands, from link version 4 on; the bridge still links the released game's
+  version 3, to which it sends no new frame. Copying and pasting are
   not there: no safe clipboard library is among the dependencies.
+
+- **The recompiled game's own menu has every control of a session.** Your name and colors, the
+  other players (go to, follow and track them; kick, ban and roles for those who may), the
+  games, warps, the session's rules, its timer, and how the chat and the minimap show are in
+  the menu that Escape opens there, for the mouse, the keyboard and a controller. What it does is
+  said to the server as the commands are, which judges it by your role as before, and the panel
+  keeps what you change of the chat and the minimap. The chat's and the minimap's keys are not
+  read while that menu is open. It needs a newer B3313 Recompiled than 0.4.0, which is linked as
+  before: the link is version 5.
 
 - **The others' health no longer follows their names.** Names show no wedges of the power
   meter any more, in the game and in the player list. The chat's `/health`, the bridge's
