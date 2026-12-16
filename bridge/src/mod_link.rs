@@ -61,8 +61,17 @@
 //!   the game's own first: the remote slot their state is in (255 for the game's own player),
 //!   the role (0 a player, 1 a moderator, 2 the host), the color, the name, then what follows
 //!   it, as a name is.
+//! - The game's own menu (`crate::game_menu`), version 5 and later:
+//!   - `MenuState`, to the game: kind 10, how the session stands (`State::body`), whole, with the
+//!     chat and whenever it changes.
+//!   - `MenuLists`, to the game: kind 11, what the menus are made of (`lists_body`), once with
+//!     the chat whole.
+//!   - `Say`, from the game: kind 12, a line as if typed in the chat, a command with its slash.
+//!   - `Set`, from the game: kind 13, the number of one of the player's settings, its value.
+//!   - `MenuOpen`, from the game: kind 14, 1 as its menu opens and 0 as it closes.
 
 use crate::client::Connection;
+use crate::game_menu::{self, Change, FromGame};
 use b3313_protocol::mods::{
     ITEMS_BYTES_MOST, MODS_PER_MESSAGE, Mario, ModId, ModMessage, Out, Share, outs_that_fit,
 };
@@ -90,13 +99,15 @@ pub use commands::ModCommand;
 /// The version of the link: raised by one whenever its frames, or the mod messages it carries,
 /// change. The recompiled game takes it, with every other number it must agree on, from the
 /// link's header, `bridge/link/b3313_link.h`, which the test in `mod_link/contract.rs` writes.
-const LINK_VERSION: u8 = 4;
+const LINK_VERSION: u8 = 5;
 /// The oldest version a game may speak and still be linked: the bridge sends it the frames of
 /// its own version and none of a later one, which would close the link as an unknown kind.
 /// The game says its version first, in its `Hello`, so no more need be negotiated.
 const OLDEST_LINK_VERSION: u8 = 3;
 /// The first version with the chat's cursor in a `ChatView`, `ChatCommand` and `ChatCommands`.
 const COMMANDS_VERSION: u8 = 4;
+/// The first version whose game has the session in its menu (`crate::game_menu`).
+const MENU_VERSION: u8 = 5;
 const SECRET_SIZE: usize = 16;
 const KIND_HELLO: u8 = 1;
 const KIND_SESSION: u8 = 2;
@@ -107,6 +118,14 @@ const KIND_NOTICE: u8 = 6;
 const KIND_PLAYERS: u8 = 7;
 const KIND_CHAT_COMMAND: u8 = 8;
 const KIND_CHAT_COMMANDS: u8 = 9;
+const KIND_MENU_STATE: u8 = 10;
+const KIND_MENU_LISTS: u8 = 11;
+const KIND_SAY: u8 = 12;
+const KIND_SET: u8 = 13;
+const KIND_MENU_OPEN: u8 = 14;
+/// The most of the menu's acts kept from one turn to the next: a person does far fewer, and
+/// past these the rest are let go.
+const MENU_ACTS_MOST: usize = 32;
 /// The slot a `Players` row names for the game's own player.
 const OWN_ROW: u8 = 255;
 /// The most bytes of what follows a name in a `Players` row: " 120* 1:23:45" fits.
@@ -509,6 +528,37 @@ pub struct ModLink {
     game_version: u8,
     /// The chat commands the game's mods gave, as it last said them.
     commands: Vec<ModCommand>,
+    /// What the player did in the game's menu since the session last asked.
+    menu_acts: Vec<FromGame>,
+}
+
+/// The `MenuState` frame of how the session stands.
+pub(crate) fn menu_state_frame(state: &game_menu::State) -> Vec<u8> {
+    [vec![KIND_MENU_STATE], state.body()].concat()
+}
+
+/// The `MenuLists` frame for the version of B3313 numbered `game`.
+pub(crate) fn menu_lists_frame(game: u8) -> Vec<u8> {
+    [vec![KIND_MENU_LISTS], game_menu::lists_body(game)].concat()
+}
+
+/// What the player did in the game's menu, if `frame` is one that says so.
+///
+/// # Errors
+/// Fails for such a frame with another shape than its kind's.
+fn menu_act(frame: &[u8]) -> io::Result<Option<FromGame>> {
+    Ok(Some(match *frame {
+        [KIND_SAY, ref line @ ..] => {
+            let line = std::str::from_utf8(line).map_err(io::Error::other)?;
+            FromGame::Say(line.to_owned())
+        }
+        [KIND_SET, setting, value] => FromGame::Set(Change { setting, value }),
+        [KIND_MENU_OPEN, open @ (0 | 1)] => FromGame::Open(open == 1),
+        [KIND_SET | KIND_MENU_OPEN, ..] => {
+            return Err(io::Error::other("a frame of the menu's of another shape"));
+        }
+        _ => return Ok(None),
+    }))
 }
 
 /// Puts text at a frame's end, cut at a character's start to what the frame has room for.
@@ -626,6 +676,7 @@ impl ModLink {
             chat_owed: false,
             game_version: LINK_VERSION,
             commands: Vec::new(),
+            menu_acts: Vec::new(),
         }
     }
 
@@ -645,6 +696,17 @@ impl ModLink {
     #[must_use]
     pub const fn knows_commands(&self) -> bool {
         self.game_version >= COMMANDS_VERSION
+    }
+
+    /// Whether the game linked speaks a version whose menu has the session.
+    #[must_use]
+    pub const fn knows_menu(&self) -> bool {
+        self.game_version >= MENU_VERSION
+    }
+
+    /// What the player did in the game's menu since the last call, in order.
+    pub fn take_from_menu(&mut self) -> Vec<FromGame> {
+        std::mem::take(&mut self.menu_acts)
     }
 
     /// The chat commands the game's mods gave, as it last said them.
@@ -784,6 +846,16 @@ impl ModLink {
                 self.commands = commands::parse(body)?;
                 continue;
             }
+            if self.game_version >= MENU_VERSION
+                && let Some(act) = menu_act(&frame)?
+            {
+                // Whether it is open is kept whatever waits: one lost would leave the keys away
+                // from the chat.
+                if self.menu_acts.len() < MENU_ACTS_MOST || matches!(act, FromGame::Open(_)) {
+                    self.menu_acts.push(act);
+                }
+                continue;
+            }
             let message = ModMessage::from_bytes(&frame).map_err(io::Error::other)?;
             self.take_from_game(message)?;
         }
@@ -795,6 +867,7 @@ impl ModLink {
     fn game_proven(&mut self, version: u8) {
         self.game_version = version;
         self.commands.clear();
+        self.menu_acts.clear();
         self.chat_owed = true;
         self.told = None;
         self.lanes.clear();
@@ -811,6 +884,7 @@ impl ModLink {
     fn lose_game(&mut self) {
         self.game = None;
         self.commands.clear();
+        self.menu_acts.clear();
         self.told = None;
         self.lanes.clear();
         self.applied.clear();

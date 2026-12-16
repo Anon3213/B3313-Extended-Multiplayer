@@ -22,6 +22,7 @@ use crate::text_input::{InputEvent, TextInput};
 use crate::theme::Theme;
 use crate::widgets::{Button, Tone};
 use b3313_bridge::assist::BotNotice;
+use b3313_bridge::game_menu::Personal;
 use b3313_bridge::process::{EMULATOR, find_processes};
 use b3313_bridge::session::Event;
 use b3313_protocol::metrics::LinkReport;
@@ -589,6 +590,7 @@ impl Panel {
             Notice::Event(Event::Link(report)) => self.play.link = Some(report),
             Notice::Event(Event::Roster(roster)) => self.play.roster = roster,
             Notice::Event(Event::OwnOutfit(worn)) => self.keep_own_outfit(worn),
+            Notice::Event(Event::Personal(personal)) => self.keep_personal(personal),
             Notice::Event(Event::Said { from, name, text }) => self.play.hear(from, name, text),
             Notice::Event(Event::Bot(notice)) => {
                 let text = notice.describe().trim_end_matches('.').to_owned();
@@ -649,6 +651,21 @@ impl Panel {
             self.preferences.player_outfit = Some(chosen);
             self.save_preferences();
         }
+    }
+
+    /// Keeps what the player changed in the recompiled game's menu of how their game shows the
+    /// chat, the minimap and the timer, as if they had changed it in the preferences here.
+    fn keep_personal(&mut self, personal: Personal) {
+        let kept = &mut self.preferences;
+        kept.minimap = personal.minimap;
+        kept.timer = personal.timer;
+        kept.chat_size = personal.chat_size;
+        kept.chat_on_hover = personal.chat_on_hover;
+        kept.chat_lines = personal.chat_lines;
+        kept.chat_seconds = personal.chat_seconds;
+        kept.chat_key = personal.chat_key;
+        kept.map_key = personal.map_key;
+        self.save_preferences();
     }
 
     /// Puts on the record that the session started the game, and with how many changes to

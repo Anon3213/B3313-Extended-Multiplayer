@@ -19,11 +19,12 @@ use rejoin::{Faults, Link, rejoin};
 
 use crate::assist::Assist;
 use crate::client::{Connection, JOIN_TIMEOUT, Received, player_for, slot_for};
+use crate::game_menu::Personal;
 use crate::interpolation::Interpolator;
 use crate::keyboard::{Keyboard, SystemKeys};
 use crate::mailbox::{Mailbox, RemoteSlot};
 use crate::minimap_turn::Minimap;
-use crate::mod_link::ModLink;
+use crate::mod_link::{ModLink, menu_lists_frame, menu_state_frame};
 use crate::objects::ObjectSync;
 use crate::pacing::{FRAME_INTERVAL, SEND_INTERVAL, Schedule};
 use crate::people::People;
@@ -86,7 +87,7 @@ pub fn run(
     session.game = game;
     session.mods = (options.mod_link.clone()).map(|link| ModLink::new(link, Instant::now()));
     let mut people = People::new(options);
-    let (mut keyboard, mut pointer) = player_devices(options);
+    let (mut keyboard, mut pointer) = player_devices(options.pid, Personal::of(options));
     let mut assist = assist_for(options, &mut events);
     let mut minimap = Minimap::new(options.minimap);
     let mut faults = Faults::default();
@@ -104,6 +105,8 @@ pub fn run(
             now,
         );
         people.send(&mut connection, input, now);
+        let devices = (&mut keyboard, &mut pointer);
+        heed_personal(options.pid, devices, &mut people, &mut events);
         let stepped = session
             .step(
                 &mailbox,
@@ -213,19 +216,39 @@ fn assist_for(options: &Options, events: &mut impl FnMut(Event)) -> Assist {
         .keeping_no_picture(crate::recomp::runs_as(options.pid))
 }
 
+/// What the session reads of the player at the PC.
+type Devices = (Option<Keyboard<SystemKeys>>, Option<SystemPointer>);
+
+/// Reads the player at the PC by their settings as they now are, if they changed any in the
+/// recompiled game's menu, which whoever keeps the settings is told of.
+fn heed_personal(
+    pid: u32,
+    (keyboard, pointer): (
+        &mut Option<Keyboard<SystemKeys>>,
+        &mut Option<SystemPointer>,
+    ),
+    people: &mut People,
+    events: &mut impl FnMut(Event),
+) {
+    if let Some(personal) = people.take_personal() {
+        (*keyboard, *pointer) = player_devices(pid, personal);
+        events(Event::Personal(personal));
+    }
+}
+
 /// What the session reads of the player at the PC: the keyboard, for a player who types in the
 /// game or has a key for the minimap, and the mouse, for one who asked for the chat to show
 /// under it.
-fn player_devices(options: &Options) -> (Option<Keyboard<SystemKeys>>, Option<SystemPointer>) {
+fn player_devices(pid: u32, personal: Personal) -> Devices {
     // On Linux, none without an X server to ask, as on a Wayland desktop without XWayland:
     // the panel's or the console's chat is all there is then.
-    let keyboard = (options.chat_key.is_some() || options.map_key.is_some())
-        .then(|| SystemKeys::open(options.pid))
+    let keyboard = (personal.chat_key.is_some() || personal.map_key.is_some())
+        .then(|| SystemKeys::open(pid))
         .flatten()
-        .map(|keys| Keyboard::new(keys, options.chat_key).with_map_key(options.map_key));
-    let pointer = options
+        .map(|keys| Keyboard::new(keys, personal.chat_key).with_map_key(personal.map_key));
+    let pointer = personal
         .chat_on_hover
-        .then(|| SystemPointer::open(options.pid))
+        .then(|| SystemPointer::open(pid))
         .flatten();
     (keyboard, pointer)
 }
@@ -259,6 +282,15 @@ fn take_player_input(
     playing: bool,
     now: Instant,
 ) -> bool {
+    if people.is_menu_open() {
+        // What is typed there is the menu's, and so is the mouse. A line left open is closed,
+        // and a key still down as the menu closes opens nothing.
+        if let Some(keyboard) = keyboard {
+            keyboard.look_afresh();
+        }
+        people.take_keys(None, false, playing, connection, now);
+        return false;
+    }
     if let Some(keyboard) = keyboard {
         let keys = keyboard.poll(people.is_typing(), now);
         let keys = keyboard.has_keyboard().then_some(keys.as_slice());
@@ -767,7 +799,7 @@ impl Session {
         // A recompiled game linked to the bridge draws the chat and the players itself, from
         // the lines whole and the roster.
         let mods = self.mods.as_mut().filter(|mods| mods.draws_chat());
-        tell_game_chat(mods, people, over_chat, connection.player(), now);
+        tell_game_chat(mods, people, over_chat, (connection, self.game), now);
         if ready {
             people.show(mailbox, connection.player(), now, over_chat)?;
         }
@@ -789,14 +821,17 @@ impl Session {
 
 /// Gives the people and the linked game, `mods`, what they have of each other's for the chat:
 /// the mods' commands to the people, if the game's link has them, and the lines typed for those
-/// commands, and what is new of the chat and the players, to the game.
+/// commands, and what is new of the chat, the players and the session its menu shows to the
+/// game, the version of B3313 numbered `game`; and what the player did in that menu to the
+/// people.
 fn tell_game_chat(
     mods: Option<&mut ModLink>,
     people: &mut People,
     over_chat: bool,
-    me: PlayerId,
+    (connection, game): (&mut Connection, u8),
     now: Instant,
 ) {
+    let me = connection.player();
     people.set_game_draws(mods.is_some());
     let commands = mods.as_deref().filter(|mods| mods.knows_commands());
     people.set_game_commands(commands.map(ModLink::commands));
@@ -805,8 +840,16 @@ fn tell_game_chat(
         for line in for_mods {
             mods.send_chat_command(&line);
         }
+        people.take_from_menu(mods.take_from_menu(), connection);
         let whole = mods.take_chat_owed();
-        mods.tell_chat(&people.game_frames(whole, over_chat, me, now));
+        let mut frames = people.game_frames(whole, over_chat, me, now);
+        if mods.knows_menu() {
+            if whole {
+                frames.push(menu_lists_frame(game));
+            }
+            frames.extend(people.menu_state(whole, me).map(menu_state_frame));
+        }
+        mods.tell_chat(&frames);
     }
 }
 

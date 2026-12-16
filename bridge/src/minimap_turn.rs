@@ -99,7 +99,11 @@ impl Minimap {
         }
         take_in_pings(&mut self.pings, arrived, Instant::now());
         for toggle in people.take_map_toggles() {
-            self.wanted = !self.wanted;
+            self.wanted = match toggle {
+                MapToggle::Command | MapToggle::Key => !self.wanted,
+                MapToggle::To(wanted) => wanted,
+            };
+            people.note_minimap(self.wanted);
             // The key is seen to work; the command, typed into the chat, is answered there.
             if toggle == MapToggle::Command {
                 people.say_here(if self.wanted {

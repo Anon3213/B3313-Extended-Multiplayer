@@ -13,7 +13,7 @@
 
 namespace b3313_link {
     // bridge/src/mod_link.rs
-    constexpr uint8_t link_version = 4;
+    constexpr uint8_t link_version = 5;
     constexpr uint8_t kind_hello = 1;
     constexpr uint8_t kind_session = 2;
     constexpr uint8_t kind_refused = 3;
@@ -35,6 +35,36 @@ namespace b3313_link {
     constexpr char folder_variable[] = "B3313_SESSION_MODS";
     constexpr char list_variable[] = "B3313_SESSION_MOD_LIST";
     constexpr char mods_folder[] = "lua-mods";
+
+    // bridge/src/game_menu.rs
+    constexpr uint8_t kind_menu_state = 10;
+    constexpr uint8_t kind_menu_lists = 11;
+    constexpr uint8_t kind_say = 12;
+    constexpr uint8_t kind_set = 13;
+    constexpr uint8_t kind_menu_open = 14;
+    constexpr uint8_t set_minimap = 0;
+    constexpr uint8_t set_timer = 1;
+    constexpr uint8_t set_large_chat = 2;
+    constexpr uint8_t set_chat_on_hover = 3;
+    constexpr uint8_t set_chat_lines = 4;
+    constexpr uint8_t set_chat_seconds = 5;
+    constexpr uint8_t set_chat_key = 6;
+    constexpr uint8_t set_map_key = 7;
+    constexpr uint8_t flag_minimap = 1;
+    constexpr uint8_t flag_timer = 2;
+    constexpr uint8_t flag_large_chat = 4;
+    constexpr uint8_t flag_chat_on_hover = 8;
+    constexpr uint8_t game_none = 0;
+    constexpr uint8_t game_hide_and_seek = 1;
+    constexpr uint8_t game_race = 2;
+    constexpr uint8_t game_hunt = 3;
+    constexpr uint8_t game_where_am_i = 4;
+    constexpr uint8_t game_tag = 5;
+    constexpr uint8_t outfit_unknown = 255;
+    constexpr uint8_t chat_lines_least = 1;
+    constexpr uint8_t chat_lines_most = 6;
+    constexpr uint8_t chat_seconds_least = 3;
+    constexpr uint8_t chat_seconds_most = 120;
 
     // TrollEngine/Multiplayer/mailbox.h
     constexpr uint32_t mailbox_addr = 0x807C0200;

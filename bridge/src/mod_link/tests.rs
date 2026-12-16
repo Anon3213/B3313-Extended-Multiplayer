@@ -3,12 +3,13 @@
 //! for.
 
 use super::{
-    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, HELLO_WITHIN, KIND_CHAT_COMMAND,
-    KIND_CHAT_COMMANDS, KIND_CHAT_LINE, KIND_CHAT_VIEW, KIND_HELLO, KIND_REFUSED, KIND_SESSION,
-    LANE_BYTES_HELD, LINK_VERSION, MARIO_EVERY, MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink,
-    ModListener, OLDEST_LINK_VERSION, OUT_AGAIN_AFTER, PENDING_MOST, Pace, RUN_AGAIN_AFTER,
-    SECRET_VARIABLE, ToServer,
+    ADDRESS_VARIABLE, APPLIED_EVERY, CASTS_HELD, COMMANDS_VERSION, HELLO_WITHIN, KIND_CHAT_COMMAND,
+    KIND_CHAT_COMMANDS, KIND_CHAT_LINE, KIND_CHAT_VIEW, KIND_HELLO, KIND_MENU_OPEN, KIND_REFUSED,
+    KIND_SAY, KIND_SESSION, KIND_SET, LANE_BYTES_HELD, LINK_VERSION, MARIO_EVERY, MENU_VERSION,
+    MESSAGE_EVERY, MESSAGES_AT_ONCE, ModLink, ModListener, OLDEST_LINK_VERSION, OUT_AGAIN_AFTER,
+    PENDING_MOST, Pace, RUN_AGAIN_AFTER, SECRET_VARIABLE, ToServer,
 };
+use crate::game_menu::{Change, FromGame};
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, Key, MARIO_BYTES, ModId, ModMessage, Out, Share, Table, Value};
 use std::io::{self, Read, Write};
@@ -855,8 +856,9 @@ fn a_game_of_version_4_gets_mod_commands_and_gives_its_own() -> io::Result<()> {
     let now = Instant::now();
     let mut link = ModLink::new(ModListener::open()?, now);
     let mut server = Server::new();
-    let mut game = proven_as(LINK_VERSION, &mut link, &mut server, now)?;
+    let mut game = proven_as(COMMANDS_VERSION, &mut link, &mut server, now)?;
     assert!(link.knows_commands());
+    assert!(!link.knows_menu());
     link.send_chat_command("score 3");
     let mut said = vec![KIND_CHAT_COMMAND];
     said.extend_from_slice(b"score 3");
@@ -889,6 +891,41 @@ fn a_game_of_version_4_gets_mod_commands_and_gives_its_own() -> io::Result<()> {
     }));
     // An entry cut short breaks the link.
     game.send_frame(&[KIND_CHAT_COMMANDS, 5, b's'])?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.game.is_none()
+    }));
+    Ok(())
+}
+
+/// What the player does in the menu of a game of version 5 is kept in order until it is asked
+/// for, and a frame of it in another shape breaks the link.
+#[test]
+fn the_acts_of_the_games_menu_are_kept_in_order_and_one_misshapen_breaks_the_link() -> io::Result<()>
+{
+    let now = Instant::now();
+    let mut link = ModLink::new(ModListener::open()?, now);
+    let mut server = Server::new();
+    let mut game = proven_as(MENU_VERSION, &mut link, &mut server, now)?;
+    assert!(link.knows_menu());
+    game.send_frame(&[KIND_MENU_OPEN, 1])?;
+    game.send_frame(&[&[KIND_SAY], "/kick 3".as_bytes()].concat())?;
+    game.send_frame(&[KIND_SET, 4, 2])?;
+    assert!(turn_until(&mut link, &mut server, now, |link, _| {
+        link.menu_acts.len() == 3
+    }));
+    assert_eq!(
+        link.take_from_menu(),
+        [
+            FromGame::Open(true),
+            FromGame::Say("/kick 3".to_owned()),
+            FromGame::Set(Change {
+                setting: 4,
+                value: 2
+            }),
+        ]
+    );
+    assert_eq!(link.take_from_menu(), []);
+    game.send_frame(&[KIND_SET, 4])?;
     assert!(turn_until(&mut link, &mut server, now, |link, _| {
         link.game.is_none()
     }));

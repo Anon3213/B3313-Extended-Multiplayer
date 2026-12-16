@@ -4,9 +4,11 @@
 
 use super::{
     ADDRESS_VARIABLE, FRAME_MOST, KIND_CHAT_COMMAND, KIND_CHAT_COMMANDS, KIND_CHAT_LINE,
-    KIND_CHAT_VIEW, KIND_HELLO, KIND_NOTICE, KIND_PLAYERS, KIND_REFUSED, KIND_SESSION,
-    LANE_BYTES_MOST, LINK_VERSION, OWN_ROW, SECRET_SIZE, SECRET_VARIABLE,
+    KIND_CHAT_VIEW, KIND_HELLO, KIND_MENU_LISTS, KIND_MENU_OPEN, KIND_MENU_STATE, KIND_NOTICE,
+    KIND_PLAYERS, KIND_REFUSED, KIND_SAY, KIND_SESSION, KIND_SET, LANE_BYTES_MOST, LINK_VERSION,
+    OWN_ROW, SECRET_SIZE, SECRET_VARIABLE,
 };
+use crate::game_menu;
 use crate::mailbox::REMOTE_SLOTS;
 use b3313_protocol::contract::{self, Number, Part};
 use std::fmt::Write as _;
@@ -43,6 +45,46 @@ fn bridge_part() -> Part {
         ("FOLDER_VARIABLE", Text(crate::server_mods::FOLDER_VARIABLE)),
         ("LIST_VARIABLE", Text(crate::server_mods::LIST_VARIABLE)),
         ("MODS_FOLDER", Text(crate::recomp::MODS)),
+    ]
+}
+
+/// The part of the game's menu: its frames, the settings it names by number, and what a state
+/// says by a number or a flag.
+fn menu_part() -> Part {
+    use Number::Byte;
+    let typing = |most: u8| Byte(most);
+    vec![
+        ("KIND_MENU_STATE", Byte(KIND_MENU_STATE)),
+        ("KIND_MENU_LISTS", Byte(KIND_MENU_LISTS)),
+        ("KIND_SAY", Byte(KIND_SAY)),
+        ("KIND_SET", Byte(KIND_SET)),
+        ("KIND_MENU_OPEN", Byte(KIND_MENU_OPEN)),
+        ("SET_MINIMAP", Byte(game_menu::SET_MINIMAP)),
+        ("SET_TIMER", Byte(game_menu::SET_TIMER)),
+        ("SET_LARGE_CHAT", Byte(game_menu::SET_LARGE_CHAT)),
+        ("SET_CHAT_ON_HOVER", Byte(game_menu::SET_CHAT_ON_HOVER)),
+        ("SET_CHAT_LINES", Byte(game_menu::SET_CHAT_LINES)),
+        ("SET_CHAT_SECONDS", Byte(game_menu::SET_CHAT_SECONDS)),
+        ("SET_CHAT_KEY", Byte(game_menu::SET_CHAT_KEY)),
+        ("SET_MAP_KEY", Byte(game_menu::SET_MAP_KEY)),
+        ("FLAG_MINIMAP", Byte(game_menu::FLAG_MINIMAP)),
+        ("FLAG_TIMER", Byte(game_menu::FLAG_TIMER)),
+        ("FLAG_LARGE_CHAT", Byte(game_menu::FLAG_LARGE_CHAT)),
+        ("FLAG_CHAT_ON_HOVER", Byte(game_menu::FLAG_CHAT_ON_HOVER)),
+        ("GAME_NONE", Byte(game_menu::GAME_NONE)),
+        ("GAME_HIDE_AND_SEEK", Byte(game_menu::GAME_HIDE_AND_SEEK)),
+        ("GAME_RACE", Byte(game_menu::GAME_RACE)),
+        ("GAME_HUNT", Byte(game_menu::GAME_HUNT)),
+        ("GAME_WHERE_AM_I", Byte(game_menu::GAME_WHERE_AM_I)),
+        ("GAME_TAG", Byte(game_menu::GAME_TAG)),
+        ("OUTFIT_UNKNOWN", Byte(game_menu::OUTFIT_UNKNOWN)),
+        ("CHAT_LINES_LEAST", typing(crate::typing::CHAT_LINES_MIN)),
+        ("CHAT_LINES_MOST", typing(crate::typing::CHAT_LINES_MAX)),
+        (
+            "CHAT_SECONDS_LEAST",
+            typing(crate::typing::CHAT_SECONDS_MIN),
+        ),
+        ("CHAT_SECONDS_MOST", typing(crate::typing::CHAT_SECONDS_MAX)),
     ]
 }
 
@@ -92,6 +134,7 @@ fn mailbox_part() -> Part {
 fn render() -> String {
     let parts = [
         ("bridge/src/mod_link.rs", bridge_part()),
+        ("bridge/src/game_menu.rs", menu_part()),
         ("TrollEngine/Multiplayer/mailbox.h", mailbox_part()),
         ("protocol/src/mods.rs and offers.rs", contract::part()),
         ("server/src/mods/shared.rs", server_part()),

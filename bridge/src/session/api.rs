@@ -149,6 +149,10 @@ pub enum Event {
     /// asked for (`Input::Wear`) is still to be listed. Whoever keeps the player's outfit for
     /// the next session learns from it of one chosen by /color in the game.
     OwnOutfit(Outfit),
+    /// The player changed how their game shows the chat, the minimap and the timer, or the keys
+    /// for them, in the recompiled game's menu: all of those settings as they now are. They hold
+    /// for this session already; whoever keeps the player's settings has the next begin so.
+    Personal(crate::game_menu::Personal),
     /// A line of chat: from a player, with their name, or from the server itself.
     Said {
         from: Option<PlayerId>,

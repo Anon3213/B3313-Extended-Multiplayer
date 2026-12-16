@@ -16,6 +16,8 @@ pub mod files;
 pub mod game;
 #[cfg(any(windows, target_os = "linux"))]
 mod game_chat;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod game_menu;
 mod game_mode;
 #[cfg(any(windows, target_os = "linux"))]
 mod game_people;

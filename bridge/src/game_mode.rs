@@ -61,6 +61,14 @@ impl GameMode {
         )
     }
 
+    /// What is played, as the server last said it.
+    pub(crate) const fn mode(&self) -> Option<&Mode> {
+        match &self.told {
+            Some((mode, _)) => Some(mode),
+            None => None,
+        }
+    }
+
     /// Whether `me` is to be shown nothing of `other` beyond what the game draws itself.
     pub(crate) fn hides(&self, me: PlayerId, other: PlayerId) -> bool {
         match self.told {

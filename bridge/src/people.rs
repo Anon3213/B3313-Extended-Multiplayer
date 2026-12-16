@@ -15,6 +15,7 @@
 use crate::bots::Shown;
 use crate::client::{Connection, Received, player_for, slot_for};
 use crate::game_chat::{self, GameChat, Line, Speaker};
+use crate::game_menu::{self, FromGame, Personal};
 use crate::game_mode::GameMode;
 use crate::game_people::{Listed, Players, PlayersTold};
 use crate::mailbox::{self, CHAT_SHOWN_MOST, Mailbox, Person, RemoteSlot};
@@ -25,7 +26,7 @@ use crate::text::{self, ChatSize, ROW_BYTES, TEXT_END};
 use crate::timer::{self, TimerShown};
 use crate::tracking::{self, Track};
 use crate::travel::{self, BRIDGE_COMMANDS, Order};
-use crate::typing::{CHAT_LINES_MIN, Candidates, Draft, Key};
+use crate::typing::{Candidates, Draft, Key};
 use b3313_protocol::commands::SERVER_COMMANDS;
 use b3313_protocol::{Message, Name, Outfit, Ping, PlayerId, RosterEntry, Rules, Vitals};
 use std::collections::VecDeque;
@@ -82,15 +83,15 @@ pub(crate) struct People {
     /// stop.
     shown: u8,
     hide_at: Option<Instant>,
-    /// The most rows the game draws as lines arrive, as the player chose.
-    shown_most: u8,
-    /// The characters whose keys open the chat and show or hide the minimap in the game, if
-    /// the keyboard is read for them, and whether the player has been told of them there.
-    chat_key: Option<char>,
-    map_key: Option<char>,
+    /// How the player has the game show the chat, the minimap and the timer, and the keys for
+    /// them; and the same once the player changed any of it in the recompiled game's menu,
+    /// until the session asks.
+    personal: Personal,
+    personal_set: Option<Personal>,
+    /// The recompiled game's menu, as it was last told and said of itself.
+    menu: game_menu::Menu,
+    /// Whether the player has been told in the game of the keys there.
     hinted: bool,
-    /// How long the game shows the chat's rows after the newest arrived.
-    shown_for: Duration,
     /// While joining again: the seconds left that the game's chat was last told of.
     told_left: Option<u64>,
     /// The line the player is typing in the game.
@@ -113,8 +114,6 @@ pub(crate) struct People {
     chat_drawn: Option<(Instant, u8)>,
     /// When the rows the game draws were last other ones: a new one written, or scrolled.
     chat_changed: Option<Instant>,
-    /// How large the game draws the chat, which its rows are cut for.
-    size: ChatSize,
     /// The rows written to the game, and how far back the player has scrolled them.
     scroll: Scroll,
     /// Commands the player sent for their own game, and what is wrong with any that is not
@@ -183,6 +182,8 @@ pub(crate) fn name_within(name: &str, after: &str, pixels: u32) -> String {
 pub(crate) enum MapToggle {
     Command,
     Key,
+    /// Shown or hidden, as the recompiled game's menu says it.
+    To(bool),
 }
 
 /// A row of the chat, and the player whose line it is of: nobody for the server's lines and
@@ -309,11 +310,10 @@ impl People {
             chat_count: None,
             shown: 0,
             hide_at: None,
-            shown_most: options.chat_lines.clamp(CHAT_LINES_MIN, CHAT_SHOWN_MOST),
-            chat_key: options.chat_key,
-            map_key: options.map_key,
+            personal: Personal::of(options),
+            personal_set: None,
+            menu: game_menu::Menu::default(),
             hinted: false,
-            shown_for: Duration::from_secs(u64::from(options.chat_seconds)),
             told_left: None,
             draft: Draft::default(),
             mod_commands: None,
@@ -324,7 +324,6 @@ impl People {
             told_view_at: None,
             chat_drawn: None,
             chat_changed: None,
-            size: options.chat_size,
             scroll: Scroll::default(),
             orders: Vec::new(),
             heard: Vec::new(),
@@ -349,7 +348,91 @@ impl People {
             // The others' names, which the game's own code draws only while the game does not.
             self.told_game = None;
             self.players_told.forget();
+            // A game whose link is lost can no longer say that its menu closed.
+            self.menu = game_menu::Menu::default();
         }
+    }
+
+    /// Takes in what the player did in the recompiled game's menu: a line goes where one typed
+    /// in the chat does, and a setting is made so at once and kept for `take_personal`.
+    pub(crate) fn take_from_menu(&mut self, did: Vec<FromGame>, connection: &mut Connection) {
+        for act in did {
+            match act {
+                // What cannot be sent, as a line with no plain letters in it, is dropped.
+                FromGame::Say(typed) => {
+                    if let Some(line) = Message::new(&typed) {
+                        self.route(line, connection);
+                    }
+                }
+                FromGame::Set(change) => {
+                    if let Some(now) = self
+                        .personal
+                        .with(change)
+                        .filter(|&now| now != self.personal)
+                    {
+                        self.set_personal(now);
+                    }
+                }
+                FromGame::Open(open) => self.menu.open = open,
+            }
+        }
+    }
+
+    fn set_personal(&mut self, now: Personal) {
+        if now.minimap != self.personal.minimap {
+            self.map_toggles.push(MapToggle::To(now.minimap));
+        }
+        if now.timer != self.personal.timer {
+            self.timer.show(now.timer);
+            self.told_game = None;
+        }
+        self.personal = now;
+        self.personal_set = Some(now);
+    }
+
+    /// The player's settings, if they changed any in the recompiled game's menu since the last
+    /// call: the keys and the mouse are then to be read by them, and whoever keeps the settings
+    /// told.
+    pub(crate) const fn take_personal(&mut self) -> Option<Personal> {
+        self.personal_set.take()
+    }
+
+    /// Whether the recompiled game's menu is open, and the keys and the mouse its own.
+    pub(crate) const fn is_menu_open(&self) -> bool {
+        self.menu.open
+    }
+
+    /// Notes whether the minimap is wanted now, which its key and `/map` change too, for the
+    /// menu to show.
+    pub(crate) fn note_minimap(&mut self, wanted: bool) {
+        self.personal.minimap = wanted;
+    }
+
+    /// How the session stands, if the recompiled game's menu is told it `whole`, as that of a
+    /// game linked anew is, or it changed since.
+    pub(crate) fn menu_state(&mut self, whole: bool, me: PlayerId) -> Option<&game_menu::State> {
+        let mine = self.roster.iter().find(|entry| entry.player == me);
+        let now = game_menu::State {
+            me,
+            outfit: mine.map(|entry| entry.outfit),
+            rules: self.rules,
+            game: game_menu::game_number(&self.game),
+            personal: self.personal,
+            numbers: (self.roster.iter())
+                .filter(|entry| !self.game.hides(me, entry.player))
+                .filter_map(|entry| Some((slot_for(me, entry.player)?, entry.player)))
+                .collect(),
+        };
+        if !whole && self.menu.told.as_ref() == Some(&now) {
+            return None;
+        }
+        self.menu.told = Some(now);
+        self.menu.told.as_ref()
+    }
+
+    /// How long the game shows the chat's rows after the newest arrived.
+    fn chat_shown_for(&self) -> Duration {
+        Duration::from_secs(u64::from(self.personal.chat_seconds))
     }
 
     /// Takes in what the linked game gives of the chat's commands: the commands its mods
@@ -380,9 +463,9 @@ impl People {
         let view = game_chat::View {
             draft: self.draft.text().map(str::to_owned),
             hovering,
-            large: self.size == ChatSize::Large,
-            lines_most: self.shown_most,
-            seconds: u8::try_from(self.shown_for.as_secs()).unwrap_or(u8::MAX),
+            large: self.personal.chat_size == ChatSize::Large,
+            lines_most: self.personal.chat_lines,
+            seconds: self.personal.chat_seconds,
             pages_back: self.game_chat.pages_back(),
             cursor: self.mod_commands.is_some().then(|| self.draft.cursor()),
         };
@@ -488,16 +571,16 @@ impl People {
 
     /// How large the game draws the chat.
     pub(crate) const fn chat_size(&self) -> ChatSize {
-        self.size
+        self.personal.chat_size
     }
 
     /// Which chat the game shows, and in what size: the ROM's, or the one a linked recompiled
     /// game draws itself, so that the pointer is looked for over the one drawn.
     pub(crate) const fn drawn_chat(&self) -> crate::pointer::Chat {
         if self.game_chat.draws() {
-            crate::pointer::Chat::Game(self.size)
+            crate::pointer::Chat::Game(self.personal.chat_size)
         } else {
-            crate::pointer::Chat::Rom(self.size)
+            crate::pointer::Chat::Rom(self.personal.chat_size)
         }
     }
 
@@ -555,7 +638,10 @@ impl People {
     /// Says `words` in the game's chat, to this player alone, as the bridge's own: for what a
     /// command for their own game did.
     pub(crate) fn say_here(&mut self, words: &str) {
-        self.queue_rows(text::rows(&format!("- {words}"), self.size), None);
+        self.queue_rows(
+            text::rows(&format!("- {words}"), self.personal.chat_size),
+            None,
+        );
         self.game_chat.add(Line {
             speaker: Speaker::Bridge,
             text: words.to_owned(),
@@ -606,6 +692,7 @@ impl People {
         }
         if let Some(shown) = timer::shown_by(line.as_str()) {
             self.timer.show(shown);
+            self.personal.timer = shown;
             self.told_game = None;
             self.say_here(if shown {
                 "The timer and everyone's stars are shown in the list of players."
@@ -742,7 +829,10 @@ impl People {
             status: true,
         });
         let said = format!("- {words}");
-        let Some(row) = text::rows(&said, self.size).into_iter().next() else {
+        let Some(row) = text::rows(&said, self.personal.chat_size)
+            .into_iter()
+            .next()
+        else {
             return Ok(());
         };
         match (self.told_left, self.chat_count) {
@@ -753,7 +843,7 @@ impl People {
                     newest.text = row;
                 }
                 self.shown = self.shown.max(1);
-                self.hide_at = Some(now + self.shown_for);
+                self.hide_at = Some(now + self.chat_shown_for());
             }
             // The first time, a row like any other, which `show` writes.
             _ => self.queue_rows([row], None),
@@ -785,7 +875,7 @@ impl People {
     ) {
         // Said once, and where it will be seen: no manual is open beside a game.
         if playing
-            && let Some(hint) = keys_hint(self.chat_key, self.map_key)
+            && let Some(hint) = keys_hint(self.personal.chat_key, self.personal.map_key)
             && !std::mem::replace(&mut self.hinted, true)
         {
             self.say_here(&hint);
@@ -846,7 +936,7 @@ impl People {
         // typed, and no rows, though the keys are still kept from Mario while one is.
         let draws = self.game_chat.draws();
         // The line before the word that there is one, so the game never draws the last one.
-        let draft = (self.draft.row(now, self.size))
+        let draft = (self.draft.row(now, self.personal.chat_size))
             .filter(|_| !draws)
             .unwrap_or([TEXT_END; ROW_BYTES]);
         if self.told_draft != Some(draft) {
@@ -876,7 +966,7 @@ impl People {
                 .told_view_at
                 .is_none_or(|told| now.saturating_duration_since(told) >= TYPING_RENEW_INTERVAL);
         if self.told_view != Some(view) || is_renewal_due {
-            mailbox.show_chat(rows, self.holds_keys, self.size)?;
+            mailbox.show_chat(rows, self.holds_keys, self.personal.chat_size)?;
             self.told_view = Some(view);
             self.told_view_at = Some(now);
         }
@@ -893,11 +983,11 @@ impl People {
         let shown = if self.chat_changed.is_some_and(lingers) {
             Vec::new()
         } else {
-            self.scroll.shown(self.size)
+            self.scroll.shown(self.personal.chat_size)
         };
         let mut speakers = shown.into_iter().map(|row| row.by);
         Some(ChatDrawn {
-            size: self.size,
+            size: self.personal.chat_size,
             rows: (0..rows).map(|_| speakers.next().flatten()).collect(),
             typing: self.name.as_ref().map(|name| name.as_str().to_owned()),
         })
@@ -914,7 +1004,7 @@ impl People {
             None => mailbox.chat_count()?,
         };
         self.chat_count = Some(count);
-        let shown = self.scroll.shown(self.size);
+        let shown = self.scroll.shown(self.personal.chat_size);
         let rows: Vec<[u8; ROW_BYTES]> = shown.iter().map(|row| row.text).collect();
         mailbox.rewrite_chat_rows(count, &rows)?;
         self.scroll.told_back = self.scroll.back;
@@ -989,10 +1079,10 @@ impl People {
             for row in self.rows.drain(..) {
                 count = mailbox.write_chat_row(count, &row.text)?;
                 self.scroll.add(row);
-                self.shown = self.shown.saturating_add(1).min(self.shown_most);
+                self.shown = self.shown.saturating_add(1).min(self.personal.chat_lines);
             }
             self.chat_count = Some(count);
-            self.hide_at = Some(now + self.shown_for);
+            self.hide_at = Some(now + self.chat_shown_for());
             // The new rows went where the newest are shown; those scrolled to go back over
             // them.
             if self.scroll.back > 0 {
@@ -1118,7 +1208,7 @@ impl People {
                 Some(name) => format!("{name}: {}", line.text.as_str()),
                 None => format!("- {}", line.text.as_str()),
             };
-            self.queue_rows(text::rows(&shown, self.size), name.as_deref());
+            self.queue_rows(text::rows(&shown, self.personal.chat_size), name.as_deref());
             if let Some((name, color)) = line.from.and_then(|from| self.named(from)) {
                 let speaker = if line.from == Some(me) {
                     Speaker::Me { name, color }
@@ -1154,7 +1244,7 @@ impl People {
     /// Whether the bridge said `words` in the game, as `say_here` says them, for the tests of
     /// what asks it to.
     pub(crate) fn said_here(&self, words: &str) -> bool {
-        let wanted = text::rows(&format!("- {words}"), self.size);
+        let wanted = text::rows(&format!("- {words}"), self.personal.chat_size);
         let rows: Vec<[u8; ROW_BYTES]> = self.rows.iter().map(|row| row.text).collect();
         rows.windows(wanted.len()).any(|window| window == wanted)
     }
@@ -1785,6 +1875,7 @@ mod tests {
     #[test]
     fn a_command_for_the_players_own_game_is_kept_and_large_text_is_told_to_the_game()
     -> io::Result<()> {
+        use crate::game_menu::{Change, FromGame, SET_MINIMAP};
         let process = game();
         make_ready(&process)?;
         let mailbox = Mailbox::new(N64Ram::new(&process, 0));
@@ -1854,6 +1945,29 @@ mod tests {
                 people.take_map_toggles(),
                 [super::MapToggle::Command, super::MapToggle::Key]
             );
+            // The same from the recompiled game's menu, whose settings are kept for whoever
+            // keeps the player's once, and only when one changed.
+            let hidden = Change {
+                setting: SET_MINIMAP,
+                value: 0,
+            };
+            people.take_from_menu(
+                vec![
+                    FromGame::Open(true),
+                    FromGame::Say("/track Luigi".to_owned()),
+                    FromGame::Set(hidden),
+                    FromGame::Set(hidden),
+                ],
+                &mut connection,
+            );
+            assert!(people.is_menu_open());
+            assert_eq!(people.take_tracks().len(), 1);
+            assert_eq!(people.take_map_toggles(), [super::MapToggle::To(false)]);
+            assert_eq!(
+                people.take_personal().map(|personal| personal.minimap),
+                Some(false)
+            );
+            assert_eq!(people.take_personal(), None);
             Ok::<_, io::Error>(())
         })?;
         people.draft.press(Key::Chat, Instant::now());
