@@ -122,6 +122,8 @@ fn mailbox_part() -> Part {
         PEOPLE_LOCAL_NAME_OFFSET,
         PEOPLE_NAMES_OFFSET,
         PEOPLE_SETTINGS_OFFSET,
+        PEOPLE_PING_OFFSET,
+        PING_BYTES,
         NAME_BYTES,
         PRIVATE_ADDR,
         PUPPET_RUNTIME_SLOT,
