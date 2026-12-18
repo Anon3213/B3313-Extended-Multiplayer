@@ -324,6 +324,8 @@ Type these in the chat, in the game or on the **Play** page:
 | `/forbid hits`, `/allow hits` | Host | Turns off, or allows again, players' punches, kicks and trips landing on one another, but for those a game being played counts |
 | `/forbid mods`, `/allow mods` | Host | Turns off, or allows again, the recompiled game's mods sharing what they keep between players' games |
 | `/forbid modwrites`, `/allow modwrites` | Host | Turned off, a game writes only its own player's part of a mod's shared tables, and the mod's global table only from the game longest in it |
+| `/settings` | Anyone | Says how the game plays in the session: bumping, knockback, what a star does, pausing anywhere and nametags |
+| `/setting <name> <value>` | Host | Changes one of those for everyone: `bumping yes`/`no`, `knockback weak`/`normal`/`strong`, `on_star leave`/`stay`, `pause_anywhere yes`/`no`, `nametags yes`/`no`. Each player's own game plays by them, with a version of this project's that knows them |
 | `/timer start`, `/timer stop`, `/timer reset` | Host | Starts or stops the session's timer, or sets it back to 0:00, running, with everyone's stars counted afresh |
 | `/hide [player] [30s] [3m]` | Host | Starts a game of [hide-and-seek](#hide-and-seek): the player named seeks first, with as many more chosen at random as the number of players asks; the hiders have the seconds given to hide (10 to 120, 30 unless given), and the seekers the minutes given to find them (1 to 30, 3 unless given) |
 | `/race [10m] [new] [many]` | Host | Starts a [race to one star](#a-race-to-one-star), lasting the minutes given (2 to 30, 10 unless given); with `new`, for a star nobody has collected; with `many`, to one star after another, the most stars winning |

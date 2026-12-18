@@ -310,6 +310,26 @@ A session allows all three unless you or its host say otherwise:
   later until the server stops; the settings file is not changed. `status` says what each
   session allows, and anyone can type `/rules` in the chat.
 
+### How the game plays
+
+As sm64coopdx's host settings, five settings change how each player's game plays in a session.
+Each is as the game plays alone unless you or its host say otherwise:
+
+- `bumping` (yes): players push each other.
+- `knockback` (normal): how hard a player's hit throws another, `weak`, `normal` or `strong`.
+- `on_star` (leave): `stay` keeps a player in the level after a star, with the dance the game
+  plays for a star that leaves no level; a grand star still ends the game.
+- `pause_anywhere` (no): `yes` lets Start pause while Mario cannot be touched or a warp fades;
+  never in a dialog.
+- `nametags` (yes): names drawn over the other players.
+
+Set them in the settings file, or on the panel's **Server settings** page under **Game
+settings**, for every session from its start. During a session the host types
+`/setting knockback strong` in the chat, and you type `setting knockback strong` at the console
+(or `a2ae setting knockback strong` for one version's session); `/settings` lists them. Each
+player's own game plays by them, so a game changed to ignore them can; players of a version of
+this project that does not know them play as the game plays alone.
+
 ### Mods
 
 The recompiled game runs Lua mods made for sm64coopdx, and the server shares what each mod

@@ -15,6 +15,16 @@ play together, and the next that does not will be 0.8.0.
 
 ## Not yet released
 
+- **Game settings, as sm64coopdx's host settings.** A session's host (`/setting`), its server's
+  owner (`setting` at the console) and the server's settings file decide whether players push
+  each other (`bumping`), how hard a hit throws (`knockback weak`, `normal` or `strong`), whether
+  a star keeps a player in the level (`on_star stay`), whether Start pauses anywhere
+  (`pause_anywhere`) and whether names show over the players (`nametags`); `/settings` lists
+  them, and the panel's **Server settings** has them under **Game settings**. Each player's own
+  game plays by them: the game patches are new, and the recompiled game needs a release newer
+  than 0.4.0 for them. Versions of before still play with this one, as the game plays alone.
+  sm64coopdx's skip intro is left out, as B3313 plays no opening to skip.
+
 - **The chat's line is edited as in sm64coopdx, and Lua mods' commands can be typed in the
   chat.** In the game and the emulator, the line has a cursor and a selection: Left and Right
   (with Ctrl, by word), Home, End, Delete, Ctrl+Backspace and Ctrl+Delete, Shift to select,
