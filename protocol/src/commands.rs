@@ -19,7 +19,7 @@ const fn command(names: &'static [&'static str], about: &'static str) -> ServerC
 }
 
 /// Every command of the server's chat, whoever may give it.
-pub const SERVER_COMMANDS: [ServerCommand; 21] = [
+pub const SERVER_COMMANDS: [ServerCommand; 23] = [
     command(&["help"], "what the commands do"),
     command(&["list"], "who is here"),
     command(&["kick"], "removes a player"),
@@ -32,6 +32,11 @@ pub const SERVER_COMMANDS: [ServerCommand; 21] = [
     command(&["rules"], "what this session allows"),
     command(&["allow"], "lets players do what a rule covers"),
     command(&["forbid"], "turns off what a rule covers"),
+    command(&["settings"], "how the game plays in this session"),
+    command(
+        &["setting"],
+        "changes how the game plays [bumping|knockback|on_star|pause_anywhere|skip_intro|nametags]",
+    ),
     command(&["ping", "mark"], "marks you on others' minimaps"),
     command(&["hide"], "starts hide-and-seek"),
     command(&["race"], "starts a star race"),

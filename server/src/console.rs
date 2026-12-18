@@ -4,20 +4,23 @@
 use crate::SERVER_NAME;
 use crate::commands::{self, AtConsole};
 use crate::hide_and_seek::Start;
-use b3313_protocol::{MAX_MESSAGE_LENGTH, Message, PlayerId, Rule, game};
+use b3313_protocol::{MAX_MESSAGE_LENGTH, Message, PlayerId, Rule, Setting, game};
 use std::net::IpAddr;
 
 /// What the console's `help` prints, up to the versions' words.
 const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP address> \
                         | unban <IP address> | bans | mod <player> | unmod <player> | \
-                        host <player> | allow <rule> | forbid <rule> | say <message> | \
+                        host <player> | allow <rule> | forbid <rule> | settings | \
+                        setting <setting> <value> | say <message> | \
                         reset [stars] | \
                         hide [player] [30s] [3m] | race [10m] [new] [many] | \
                         hunt [players] [2 runners] [3 stars] [1 life] [20m] | \
                         whereami [3 rounds] [15s] [4m] | tag [player] [3m] | endgame | \
                         timer [start | stop | reset] | invite \
                         | restart | end. A player is their number from list, or their name; a \
-                        rule is warps, bots, hits, mods or modwrites, which status shows; \
+                        rule is warps, bots, hits, mods or modwrites, which status shows; a \
+                        setting is bumping, knockback, on_star, pause_anywhere, skip_intro \
+                        or nametags, which settings shows with its value; \
                         hide starts \
                         hide-and-seek, \
                         the player named among the first seekers, with seconds to hide and \
@@ -80,6 +83,12 @@ pub enum Command {
     Allow(Rule),
     /// Turn what the rule covers off, as `Allow` turns it on.
     Forbid(Rule),
+    /// Say how the game plays in a session, as its players do with `/settings`.
+    Settings,
+    /// Change how the game plays in a session, as its host does with `/setting`: the setting
+    /// and the word of its new value, which `commands::setting_named` has checked. Of every
+    /// session with none named, and of those begun later, until the server stops.
+    Setting(Setting, String),
     /// Start a game of hide-and-seek in a session, as its host does with `/hide`.
     Hide(Start),
     /// Start a race to one star in a session, as its host does with `/race`.
@@ -192,6 +201,10 @@ impl Command {
                 (Some(AtConsole::Rule(command)), [] | [_]) => {
                     let named = rest.first().copied().unwrap_or_default();
                     commands::rule_named(word, named).map(command)
+                }
+                (Some(AtConsole::Setting(command)), _) => {
+                    commands::setting_named(word, &rest.join(" "))
+                        .map(|(setting, value)| command(setting, value))
                 }
                 (Some(AtConsole::Game(command)), _) => command(&rest.join(" ")),
                 (Some(AtConsole::Timer(command)), [] | [_]) => {

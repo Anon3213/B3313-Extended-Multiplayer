@@ -226,6 +226,17 @@ impl Server<'_> {
         }
     }
 
+    /// Says how the game plays in the session it is for, as the server's owner asked.
+    fn obey_settings(&mut self, game: Option<u8>, command: &Command) -> Option<Report> {
+        let game = match self.sessions.session_for(game, command) {
+            Ok(game) => game,
+            Err(why) => return Some(failed(why)),
+        };
+        let session = self.sessions.session_mut(game)?;
+        let lines = crate::game_settings::listing(session.game_settings());
+        Some(Report::of_game(game, Event::Settings(lines.join(". "))))
+    }
+
     /// Ends the session of `game` for its players, the server going on.
     fn end_session(&mut self, game: u8) -> Option<Report> {
         if self.sessions.session_mut(game).is_none() {
@@ -302,6 +313,12 @@ impl Server<'_> {
                 self.sessions.set_rule(game, rule, allowed);
                 (Vec::new(), None)
             }
+            // The sessions report it, or why not, themselves.
+            Command::Setting(setting, value) => {
+                self.sessions.set_game_setting(game, setting, &value);
+                (Vec::new(), None)
+            }
+            Command::Settings => one(self.obey_settings(game, &command)),
             Command::Hide(_)
             | Command::Race(_)
             | Command::Hunt(_)

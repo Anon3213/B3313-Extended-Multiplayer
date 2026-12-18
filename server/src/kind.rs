@@ -166,7 +166,8 @@ impl Kind {
             | Event::HitRejected { .. }
             | Event::ProgressAdded(..)
             | Event::Game(_)
-            | Event::Timer(_) => Self::Gameplay,
+            | Event::Timer(_)
+            | Event::Settings(_) => Self::Gameplay,
             Event::Link(..)
             | Event::Movement(..)
             | Event::Ticks(_)

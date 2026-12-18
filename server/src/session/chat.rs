@@ -4,12 +4,15 @@
 
 use super::{PING_SENDS, SERVER_NAME, Session};
 use crate::commands;
+use crate::game_settings;
 use crate::limits::holder_of;
 use crate::people::{ChatCommand, Spoken};
 use crate::rules;
 use crate::{Command, Event};
 
-use b3313_protocol::{Message, PING_SHOWN, Ping, PlayerId, Position, Role, Rule, Whereabouts};
+use b3313_protocol::{
+    Message, PING_SHOWN, Ping, PlayerId, Position, Role, Rule, Setting, Whereabouts,
+};
 use std::time::Instant;
 
 impl Session {
@@ -35,6 +38,34 @@ impl Session {
         }
         self.events.push(Event::RulesChanged { rule, allowed, by });
         Ok(())
+    }
+
+    /// Gives a game setting the value a word names, as the host or, with no player `by`, the
+    /// server's owner asked; everyone is told, and every bridge that can take them is sent
+    /// the settings.
+    ///
+    /// # Errors
+    /// Fails, with a line for whoever asked, if the word is no value of the setting or the
+    /// setting has it already.
+    pub fn set_game_setting(
+        &mut self,
+        setting: Setting,
+        word: &str,
+        by: Option<PlayerId>,
+    ) -> Result<(), String> {
+        self.game_settings.set(setting, word)?;
+        let who = self.who(by);
+        let line = game_settings::changed(&who, setting, self.game_settings.get());
+        self.people.announce(&line);
+        self.events.push(Event::Settings(line));
+        Ok(())
+    }
+
+    /// Carries out `/settings`: what the game's settings are in the session.
+    fn tell_game_settings(&mut self, player: PlayerId) {
+        for line in game_settings::listing(self.game_settings.get()) {
+            self.people.tell(player, &line);
+        }
     }
 
     /// Takes something a player typed: chat, which goes to everyone, or a command.
@@ -156,6 +187,10 @@ impl Session {
             ChatCommand::Rules => self.tell_rules(actor),
             ChatCommand::Allow(which) => self.set_rule(*which, true, Some(actor))?,
             ChatCommand::Forbid(which) => self.set_rule(*which, false, Some(actor))?,
+            ChatCommand::Settings => self.tell_game_settings(actor),
+            ChatCommand::Setting(which, word) => {
+                self.set_game_setting(*which, word, Some(actor))?;
+            }
             ChatCommand::Ping => self.ping(actor, now)?,
             ChatCommand::Hide(start) => self.start_hide_and_seek(start, Some(actor), now)?,
             ChatCommand::Race(start) => self.start_race(start, Some(actor), now)?,

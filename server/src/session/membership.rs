@@ -86,6 +86,7 @@ impl Session {
                 coins: Outbox::default(),
                 coins_told_of: None,
                 rules_told: Told::default(),
+                settings_told: Told::default(),
                 pinged_at: None,
                 pings: Vec::new(),
                 mode_told: Told::default(),

@@ -12,7 +12,7 @@ use crate::objects::Present;
 
 use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::{
-    MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Packet, PlayerUpdate, Whereabouts,
+    Feature, MAX_COINS_PER_PACKET, MAX_HITS_PER_PACKET, Packet, PlayerUpdate, Whereabouts,
 };
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -109,6 +109,15 @@ impl Session {
                 .is_due(&mut player.rules_told, resend, quiet_resend)
             {
                 outgoing.push((player.address, Packet::Rules(self.rules.get())));
+            }
+            // Only to a program that listed it; one that lists it later is sent them then, as
+            // nothing is marked told until it is.
+            if player.features.has(Feature::Settings)
+                && self
+                    .game_settings
+                    .is_due(&mut player.settings_told, resend, quiet_resend)
+            {
+                outgoing.push((player.address, Packet::Settings(self.game_settings.get())));
             }
             let resends = (resend, quiet_resend);
             if let Some(mode) = self.mode.packet_due(&mut player.mode_told, resends, now) {

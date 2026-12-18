@@ -31,7 +31,7 @@ use crate::limits::holder_of;
 use crate::stars::StarRecord;
 use crate::{Config, Session};
 use b3313_protocol::game::{self, OTHER};
-use b3313_protocol::{Features, Packet, PlayerId, Rule, Terms};
+use b3313_protocol::{Features, Packet, PlayerId, Rule, Setting, Terms};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -442,6 +442,40 @@ impl Sessions {
         };
         let outcome = match self.session_mut(game) {
             Some(session) => session.set_rule(rule, allowed, None),
+            None => Err(format!("Nobody is playing {}.", game::describe(game))),
+        };
+        if let Err(why) = outcome {
+            self.reports
+                .push(Report::of_server(Event::CommandFailed(why)));
+        }
+    }
+
+    /// Changes a game setting as the server's owner asked: in `game`'s session, or with none
+    /// named in every session, and in those begun from now on until the server stops. Each
+    /// session changed says so to its players and reports it.
+    pub fn set_game_setting(&mut self, game: Option<u8>, setting: Setting, word: &str) {
+        let Some(game) = game else {
+            let Some(chosen) = self.config.game_settings.with(setting, word) else {
+                return;
+            };
+            self.config.game_settings = chosen;
+            // Every session, not only up to the first that changed.
+            let mut changed = false;
+            for run in &mut self.running {
+                changed |= run.session.set_game_setting(setting, word, None).is_ok();
+            }
+            if self.running.is_empty() {
+                let line = format!("Sessions begun from now on have {} {word}.", setting.word());
+                self.reports.push(Report::of_server(Event::Settings(line)));
+            } else if !changed {
+                let already = format!("Every session has {} {word} already.", setting.word());
+                self.reports
+                    .push(Report::of_server(Event::CommandFailed(already)));
+            }
+            return;
+        };
+        let outcome = match self.session_mut(game) {
+            Some(session) => session.set_game_setting(setting, word, None),
             None => Err(format!("Nobody is playing {}.", game::describe(game))),
         };
         if let Err(why) = outcome {

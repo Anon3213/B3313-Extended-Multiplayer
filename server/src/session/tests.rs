@@ -12,9 +12,10 @@ use b3313_protocol::REJOIN_WINDOW;
 use b3313_protocol::metrics::REPORT_INTERVAL;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
-    Ack, Coin, Hit, HitKind, Interaction, Message, Name, OBJECT_STATE_SIZE, ObjectSet, Outfit,
-    PING_SHOWN, PROGRESS_SIZE, Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress,
-    RejectReason, RemoveReason, Role, Rule, Stream, UNCOUNTED_COIN, WORLD_INPUTS_SIZE, Whereabouts,
+    Ack, Coin, Features, GameSettings, Hit, HitKind, Interaction, Knockback, Message, Name,
+    OBJECT_STATE_SIZE, ObjectSet, Outfit, PING_SHOWN, PROGRESS_SIZE, Packet, Ping, PlayerId,
+    PlayerState, PlayerUpdate, Progress, RejectReason, RemoveReason, Role, Rule, Setting, Stream,
+    UNCOUNTED_COIN, WORLD_INPUTS_SIZE, Whereabouts,
 };
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -2449,6 +2450,102 @@ fn a_player_back_with_their_token_is_sent_the_rules_and_told_those_turned_off() 
     assert_eq!(sent, [Some(Rules::ALLOWED.with(Rule::Warps, false))]);
     let told = chat_for(&mut session, 9, now).join(" ");
     assert!(told.contains("warps are turned off"), "{told}");
+}
+
+/// The game settings each player at `ports` was sent over one tick: the last, if any.
+fn game_settings_sent(
+    session: &mut Session,
+    ports: &[u16],
+    now: Instant,
+) -> Vec<Option<GameSettings>> {
+    let sent = session.tick(now);
+    ports
+        .iter()
+        .map(|&port| {
+            sent.iter()
+                .rev()
+                .find_map(|(address, packet)| match packet {
+                    Packet::Settings(settings) if *address == client(port) => Some(*settings),
+                    _ => None,
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn game_settings_go_only_to_a_bridge_that_listed_them_and_only_the_host_changes_them() {
+    let now = Instant::now();
+    let mut session = named_session(now);
+    // Luigi's bridge is of before the settings: it listed no features. Nobody is sent any
+    // until the handshake has said what they listed.
+    assert_eq!(
+        game_settings_sent(&mut session, &[0, 1, 2], now),
+        [None, None, None]
+    );
+    for (port, features) in [
+        (0, Features::OURS),
+        (1, Features::NONE),
+        (2, Features::OURS),
+    ] {
+        session.announced(client(port), features);
+    }
+    assert_eq!(
+        game_settings_sent(&mut session, &[0, 1, 2], now),
+        [
+            Some(GameSettings::DEFAULT),
+            None,
+            Some(GameSettings::DEFAULT)
+        ]
+    );
+    chat_for(&mut session, 0, now);
+
+    say(&mut session, 1, 0, "/setting nametags no", now);
+    let refused = chat_for(&mut session, 1, now).join(" ");
+    assert!(refused.contains("Only the host"), "{refused}");
+    assert_eq!(session.game_settings(), GameSettings::DEFAULT);
+
+    say(&mut session, 0, 0, "/setting Knockback strong", now);
+    let strong = GameSettings {
+        knockback: Knockback::Strong,
+        ..GameSettings::DEFAULT
+    };
+    assert_eq!(session.game_settings(), strong);
+    assert_eq!(
+        game_settings_sent(&mut session, &[0, 1, 2], now),
+        [Some(strong), None, Some(strong)]
+    );
+    let told = chat_for(&mut session, 1, now).join(" ");
+    assert!(told.contains("Mario set knockback to strong"), "{told}");
+    assert!(
+        session
+            .take_events()
+            .iter()
+            .any(|event| matches!(event, Event::Settings(line) if line.contains("knockback")))
+    );
+
+    // What it already is, and what it cannot be, are refused to the one who asked.
+    say(&mut session, 0, 1, "/setting knockback strong", now);
+    let already = chat_for(&mut session, 0, now).join(" ");
+    assert!(already.contains("already"), "{already}");
+    say(&mut session, 0, 2, "/setting on_star yes", now);
+    let wrong = chat_for(&mut session, 0, now).join(" ");
+    assert!(wrong.contains("leave/stay"), "{wrong}");
+
+    // Anyone may ask what they are.
+    say(&mut session, 1, 1, "/settings", now);
+    let listed = chat_for(&mut session, 1, now).join(" ");
+    assert!(listed.contains("knockback strong"), "{listed}");
+
+    // The server's owner changes them too, with nobody's name to it.
+    assert_eq!(
+        session.set_game_setting(Setting::Nametags, "no", None),
+        Ok(())
+    );
+    let told = chat_for(&mut session, 2, now).join(" ");
+    assert!(
+        told.contains("The server's owner set nametags to no"),
+        "{told}"
+    );
 }
 
 /// A state in `area` of `level`, at `x` along one axis.

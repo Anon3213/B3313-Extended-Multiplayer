@@ -5,7 +5,9 @@
 
 use b3313_protocol::chat::is_sendable_host_password;
 use b3313_protocol::secure::ServerKey;
-use b3313_protocol::{MAX_HOST_PASSWORD_LENGTH, MAX_PLAYERS, Rule, Rules};
+use b3313_protocol::{
+    GameSettings, MAX_HOST_PASSWORD_LENGTH, MAX_PLAYERS, Rule, Rules, Setting as GameSetting,
+};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
@@ -21,7 +23,7 @@ pub struct Setting {
 
 /// Every setting, in the order `Config::format` writes them. A rule of `b3313_protocol::Rule`
 /// is set by `allow_` and its word.
-pub const SETTINGS: [Setting; 20] = [
+pub const SETTINGS: [Setting; 26] = [
     Setting {
         key: "max_players",
         help: "Players admitted at once (1-16).",
@@ -147,6 +149,39 @@ pub const SETTINGS: [Setting; 20] = [
                global table only from the game that\nis the mod's authority, the one longest \
                in it: no game can then change another's state. The host\nchanges it for a \
                session with /allow modwrites and /forbid modwrites.",
+    },
+    Setting {
+        key: "bumping",
+        help: "yes lets players push each other, as in sm64coopdx. no has their games let them \
+               pass through\neach other. The host changes it for a session with /setting \
+               bumping yes or no. Each player's own game\nplays by it, and one changed to \
+               ignore it plays its own way.",
+    },
+    Setting {
+        key: "knockback",
+        help: "How hard a player's hit throws another: weak, normal or strong. The host changes \
+               it for a session with\n/setting knockback. Each player's own game plays by it.",
+    },
+    Setting {
+        key: "on_star",
+        help: "leave has a star take a player out of the level, as the game does; stay has \
+               them stay in it. The host\nchanges it for a session with /setting on_star leave \
+               or stay. Each player's own game plays by it.",
+    },
+    Setting {
+        key: "pause_anywhere",
+        help: "yes lets players pause where the game does not allow it. The host changes it \
+               for a session with\n/setting pause_anywhere. Each player's own game plays by it.",
+    },
+    Setting {
+        key: "skip_intro",
+        help: "yes has players' games skip the game's opening. The host changes it for a \
+               session with\n/setting skip_intro. Each player's own game plays by it.",
+    },
+    Setting {
+        key: "nametags",
+        help: "yes draws players' names over them in each other's games. The host changes it \
+               for a session with\n/setting nametags. Each player's own game plays by it.",
     },
     Setting {
         key: "mods_folder",
@@ -343,6 +378,9 @@ pub struct Config {
     pub progress_folder: Option<PathBuf>,
     /// What each session allows at first, until its host or the server's owner changes it.
     pub rules: Rules,
+    /// How the game plays in each session at first, until its host or the server's owner
+    /// changes it.
+    pub game_settings: GameSettings,
     /// The folder of mods offered to players who lack them, read as the server starts
     /// (`offered::read`). None offers none.
     pub mods_folder: Option<PathBuf>,
@@ -380,6 +418,7 @@ impl Default for Config {
             progress: Keeping::Forget,
             progress_folder: None,
             rules: Rules::ALLOWED,
+            game_settings: GameSettings::DEFAULT,
             mods_folder: None,
             standalone: Standalone::default(),
         }
@@ -485,6 +524,9 @@ impl Config {
         if let Some(rule) = rule_of_setting(key) {
             return Some(yes_no(self.rules.allows(rule)).to_owned());
         }
+        if let Some(setting) = GameSetting::named(key) {
+            return Some(self.game_settings.value(setting).to_owned());
+        }
         Some(match key {
             "max_players" => self.max_players.to_string(),
             "player_timeout_seconds" => self.player_timeout.as_secs().to_string(),
@@ -538,6 +580,13 @@ impl Config {
         }
         if let Some(rule) = rule_of_setting(key) {
             self.rules = self.rules.with(rule, yes_or_no(key, value)?);
+            return Ok(());
+        }
+        if let Some(setting) = GameSetting::named(key) {
+            self.game_settings = self
+                .game_settings
+                .with(setting, value)
+                .ok_or_else(|| format!("{key} is {}, not {value}", setting.values()))?;
             return Ok(());
         }
         match key {
@@ -599,7 +648,7 @@ mod tests {
     use super::{
         Config, Keeping, PATH_SETTINGS, SECRET_SETTINGS, SETTINGS, STANDALONE, Standalone,
     };
-    use b3313_protocol::{Rule, Rules};
+    use b3313_protocol::{GameSettings, Knockback, Rule, Rules};
     use std::time::Duration;
 
     #[test]
@@ -681,6 +730,14 @@ mod tests {
                 .with(Rule::Warps, false)
                 .with(Rule::Bots, false)
                 .with(Rule::Hits, false),
+            game_settings: GameSettings {
+                bumping: false,
+                knockback: Knockback::Weak,
+                stay_on_star: true,
+                pause_anywhere: true,
+                skip_intro: true,
+                nametags: false,
+            },
             mods_folder: Some("my mods".into()),
             standalone: Standalone {
                 listen: "[::]:5000".parse().unwrap_or(super::DEFAULT_LISTEN),
@@ -726,6 +783,19 @@ mod tests {
             assert!(Config::parse(&format!("{key} = maybe")).is_err(), "{key}");
         }
         assert!(Config::parse("allow_dancing = no").is_err());
+    }
+
+    #[test]
+    fn a_game_setting_reads_its_own_words_and_no_others() {
+        let config = Config::parse("knockback = Strong\non_star = stay\nnametags = no\n");
+        let read = config.map(|config| config.game_settings);
+        assert_eq!(
+            read.map(|settings| (settings.knockback, settings.stay_on_star, settings.nametags)),
+            Ok((Knockback::Strong, true, false))
+        );
+        for line in ["knockback = yes", "on_star = no", "bumping = stay"] {
+            assert!(Config::parse(line).is_err(), "{line}");
+        }
     }
 
     #[test]

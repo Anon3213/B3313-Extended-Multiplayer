@@ -13,6 +13,7 @@ pub mod commands;
 pub mod config;
 pub mod console;
 mod event;
+mod game_settings;
 mod gate;
 pub mod health;
 pub mod hide_and_seek;

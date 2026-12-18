@@ -20,6 +20,7 @@ mod outbound;
 mod player;
 
 use crate::coins::CollectedCoins;
+use crate::game_settings::SessionSettings;
 use crate::mode::SessionMode;
 use crate::objects::Objects;
 use crate::people::People;
@@ -34,8 +35,8 @@ use player::{Allowances, Player};
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
-    Name, Outfit, PLAYER_STATE_SIZE, Packet, PlayerId, PlayerState, Progress, Role, Rules,
-    SESSION_SIZE, Whereabouts, WorldInputs,
+    GameSettings, Name, Outfit, PLAYER_STATE_SIZE, Packet, PlayerId, PlayerState, Progress, Role,
+    Rules, SESSION_SIZE, Whereabouts, WorldInputs,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -127,6 +128,8 @@ pub struct Session {
     orders: Vec<(Command, Option<(u64, PlayerId)>)>,
     /// What the session allows its players, which each one's bridge is sent.
     rules: SessionRules,
+    /// How the game plays in the session, which each bridge that can take it is sent.
+    game_settings: SessionSettings,
     /// The pings made in the session, which number the next.
     pings_made: u16,
     /// The game the session plays, if any, which each player's bridge is sent.
@@ -173,6 +176,7 @@ impl Session {
     pub fn with_config(config: Config) -> Self {
         Self {
             rules: SessionRules::new(config.rules),
+            game_settings: SessionSettings::new(config.game_settings),
             config,
             ..Self::default()
         }
@@ -217,6 +221,12 @@ impl Session {
     #[must_use]
     pub fn rules(&self) -> Rules {
         self.rules.get()
+    }
+
+    /// How the game plays in the session now.
+    #[must_use]
+    pub const fn game_settings(&self) -> GameSettings {
+        self.game_settings.get()
     }
 
     /// Who did something, as the chat says it: a player by name, or the server's owner.

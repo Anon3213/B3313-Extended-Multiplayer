@@ -3,7 +3,7 @@
 
 use super::People;
 use crate::commands::{self, Rule};
-use b3313_protocol::{Message, PlayerId, Role, rules};
+use b3313_protocol::{Message, PlayerId, Role, Setting, rules};
 
 /// What the chat's `/help` says to every player, a line to each message. Each line is short
 /// enough to be one row of the chat in the game, which is 200 pixels wide and shows six.
@@ -12,11 +12,13 @@ const HELP: &[&str] = &[
     "/name <new name> renames you.",
     "/ping marks you on others' minimaps.",
     "/rules: what this session allows.",
+    "/settings: how the game plays here.",
     "/timer: the time, and stars this run.",
 ];
 /// What it says after `HELP` to the host alone, before the moderators' lines.
 const HOST_RULES_HELP: &[&str] = &[
     "/allow, /forbid a rule in /rules.",
+    "/setting <name> <value>: see /settings.",
     "/timer start, stop or reset: the timer.",
 ];
 /// What it says to the moderators and the host: the host's own lines go between the two.
@@ -82,6 +84,10 @@ pub enum ChatCommand {
     Allow(rules::Rule),
     /// Turn what a rule covers off for the session's players.
     Forbid(rules::Rule),
+    /// Be told how the game plays in the session.
+    Settings,
+    /// Change how the game plays in the session: the setting and the word of its new value.
+    Setting(Setting, String),
     /// Mark one's place on the minimaps of the others in one's level.
     Ping,
     /// Start a game of hide-and-seek.

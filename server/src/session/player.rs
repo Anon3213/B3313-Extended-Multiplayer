@@ -86,6 +86,8 @@ pub(super) struct Player {
     pub(super) coins_told_of: Option<objects::Place>,
     /// Which of the session's rules this player's bridge was sent last.
     pub(super) rules_told: Told,
+    /// Which of the session's game settings this player's bridge was sent last.
+    pub(super) settings_told: Told,
     /// When this player last pinged their place, which they may do once in `PING_SHOWN`.
     pub(super) pinged_at: Option<Instant>,
     /// Others' pings to send this player, each with the sends it has left.

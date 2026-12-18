@@ -10,7 +10,7 @@ use crate::console::Command;
 use crate::hide_and_seek::Start;
 use crate::people::{ChatCommand, Target};
 use crate::{hunt, race, tag, timer, where_am_i};
-use b3313_protocol::{PlayerId, Role, rules};
+use b3313_protocol::{GameSettings, PlayerId, Role, Setting, rules};
 
 /// Who may give a command in the chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +75,12 @@ enum Form {
         chat: fn(rules::Rule) -> ChatCommand,
         console: fn(rules::Rule) -> Command,
     },
+    /// One of the game's settings and the word of its new value, the same in the chat and at
+    /// the console.
+    Setting {
+        chat: fn(Setting, String) -> ChatCommand,
+        console: fn(Setting, String) -> Command,
+    },
     /// A game to start, which reads what follows its word itself (`crate::mode`), the same
     /// in the chat and at the console.
     Game {
@@ -126,7 +132,7 @@ const fn of_a_rule(
 /// Who starts and ends a game, as who changes the rules: the host.
 const GAME_MASTER: Rule = only(May::Host, "Only the host can start or end a game.");
 
-static WORDS: [Word; 21] = [
+static WORDS: [Word; 23] = [
     Word {
         names: &["help"],
         rule: ANYONE,
@@ -176,6 +182,27 @@ static WORDS: [Word; 21] = [
     },
     of_a_rule(&["allow"], ChatCommand::Allow, Command::Allow),
     of_a_rule(&["forbid"], ChatCommand::Forbid, Command::Forbid),
+    // How the game plays in the session (`b3313_protocol::Setting`): told to anyone, changed
+    // by the host.
+    Word {
+        names: &["settings"],
+        rule: ANYONE,
+        form: Form::Alone {
+            chat: || ChatCommand::Settings,
+            console: Some(|| Command::Settings),
+        },
+    },
+    Word {
+        names: &["setting"],
+        rule: only(
+            May::Host,
+            "Only the host can change how the game plays here.",
+        ),
+        form: Form::Setting {
+            chat: ChatCommand::Setting,
+            console: Command::Setting,
+        },
+    },
     // Not "/ping" at the console, whose owner has no place to mark.
     Word {
         names: &["ping", "mark"],
@@ -298,6 +325,10 @@ pub fn read(text: &str) -> Result<(ChatCommand, Rule), String> {
         Form::Player { chat, .. } => chat(Target::named(rest)),
         Form::Text(chat) => chat(rest.to_owned()),
         Form::Rule { chat, .. } => chat(rule_named(&format!("/{name}"), rest)?),
+        Form::Setting { chat, .. } => {
+            let (setting, value) = setting_named(&format!("/{name}"), rest)?;
+            chat(setting, value)
+        }
         Form::Game { chat, .. } => chat(rest)?,
         Form::Timer { chat, .. } => match timer::Order::parse(rest)? {
             timer::Order::Tell => return Ok((chat(timer::Order::Tell), ANYONE)),
@@ -321,12 +352,38 @@ pub(crate) fn rule_named(command: &str, typed: &str) -> Result<rules::Rule, Stri
         .ok_or_else(|| format!("There is no rule {typed}; the rules are {words}."))
 }
 
+/// The setting and its value that `typed` names after the command `command`.
+///
+/// # Errors
+/// Fails, with a line for whoever typed it, if it names no setting, or a value the setting does
+/// not take.
+pub(crate) fn setting_named(command: &str, typed: &str) -> Result<(Setting, String), String> {
+    let words: Vec<&str> = Setting::ALL.iter().map(|setting| setting.word()).collect();
+    let words = crate::rules::listed(&words, "or");
+    let (name, value) = typed.split_once(' ').unwrap_or((typed, ""));
+    if name.is_empty() {
+        return Err(format!("{command} needs a setting: {words}."));
+    }
+    let setting = Setting::named(name)
+        .ok_or_else(|| format!("There is no setting {name}; the settings are {words}."))?;
+    let value = value.trim();
+    if GameSettings::DEFAULT.with(setting, value).is_none() {
+        return Err(format!(
+            "{command} {} needs a value: {}.",
+            setting.word(),
+            setting.values()
+        ));
+    }
+    Ok((setting, value.to_ascii_lowercase()))
+}
+
 /// A word of the chat as the console takes it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AtConsole {
     Alone(fn() -> Command),
     Player(fn(PlayerId) -> Command),
     Rule(fn(rules::Rule) -> Command),
+    Setting(fn(Setting, String) -> Command),
     Game(fn(&str) -> Result<Command, String>),
     Timer(fn(timer::Order) -> Command),
 }
@@ -337,6 +394,7 @@ pub(crate) fn at_console(name: &str) -> Option<AtConsole> {
         Form::Alone { console, .. } => console.map(AtConsole::Alone),
         Form::Player { console, .. } => Some(AtConsole::Player(console)),
         Form::Rule { console, .. } => Some(AtConsole::Rule(console)),
+        Form::Setting { console, .. } => Some(AtConsole::Setting(console)),
         Form::Game { console, .. } => Some(AtConsole::Game(console)),
         Form::Timer { console, .. } => Some(AtConsole::Timer(console)),
         Form::Text(_) => None,
@@ -357,7 +415,7 @@ mod tests {
     use crate::hide_and_seek::Start;
     use crate::people::{ChatCommand, Target, help};
     use b3313_protocol::commands::SERVER_COMMANDS;
-    use b3313_protocol::{Role, Rule};
+    use b3313_protocol::{Role, Rule, Setting};
     use std::time::Duration;
 
     #[test]
@@ -599,6 +657,7 @@ mod tests {
                 Form::Alone { console, .. } => console.is_some(),
                 Form::Player { .. }
                 | Form::Rule { .. }
+                | Form::Setting { .. }
                 | Form::Game { .. }
                 | Form::Timer { .. } => true,
                 Form::Text(_) => false,
@@ -607,5 +666,34 @@ mod tests {
                 assert!(console::help().contains(name), "{name}");
             }
         }
+    }
+
+    #[test]
+    fn a_setting_is_changed_by_the_host_alone_and_told_to_anyone() {
+        let may = |line: &str, role: Role| read(line).is_ok_and(|(_, rule)| rule.may.allows(role));
+        assert!(may("/settings", Role::Player));
+        assert!(!may("/setting nametags no", Role::Moderator));
+        assert!(may("/setting nametags no", Role::Host));
+        assert_eq!(
+            read("/Setting Knockback STRONG").map(|(command, _)| command),
+            Ok(ChatCommand::Setting(
+                Setting::Knockback,
+                "strong".to_owned()
+            ))
+        );
+        for line in [
+            "/setting",
+            "/setting dancing yes",
+            "/setting knockback yes",
+            "/setting bumping",
+        ] {
+            assert!(read(line).is_err(), "{line}");
+        }
+        assert_eq!(
+            Command::parse("setting on_star stay"),
+            Ok(Command::Setting(Setting::OnStar, "stay".to_owned()))
+        );
+        assert_eq!(Command::parse("settings"), Ok(Command::Settings));
+        assert!(Command::parse("setting on_star").is_err());
     }
 }
