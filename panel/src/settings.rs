@@ -144,6 +144,71 @@ const MOD_WRITES: [Choice; 2] = [
     },
 ];
 
+/// A choice of yes or no for one of the game's settings, as the editor offers it: `yes` and
+/// `no` each with what it does, which the setting `key` (a `b3313_protocol::Setting`) names.
+const fn yes_no(yes: &'static str, no: &'static str) -> [Choice; 2] {
+    [
+        Choice {
+            value: "yes",
+            label: "Yes",
+            meaning: yes,
+        },
+        Choice {
+            value: "no",
+            label: "No",
+            meaning: no,
+        },
+    ]
+}
+
+/// How the game plays, each the host's to change for a session with `/setting`; each player's
+/// own game plays by them.
+const BUMPING: [Choice; 2] = yes_no(
+    "Players push each other, as in sm64coopdx.",
+    "Players pass through each other.",
+);
+const PAUSE_ANYWHERE: [Choice; 2] = yes_no(
+    "Players pause where the game does not allow it.",
+    "The game allows pausing where it always did.",
+);
+const SKIP_INTRO: [Choice; 2] = yes_no(
+    "Players' games skip the game's opening.",
+    "Players' games play the game's opening.",
+);
+const NAMETAGS: [Choice; 2] = yes_no(
+    "Players' names are drawn over them in each other's games.",
+    "No names are drawn over the players.",
+);
+const KNOCKBACK: [Choice; 3] = [
+    Choice {
+        value: "weak",
+        label: "Weak",
+        meaning: "A player's hit throws another less far than the game's own.",
+    },
+    Choice {
+        value: "normal",
+        label: "Normal",
+        meaning: "A player's hit throws another as far as the game's own.",
+    },
+    Choice {
+        value: "strong",
+        label: "Strong",
+        meaning: "A player's hit throws another farther than the game's own.",
+    },
+];
+const ON_STAR: [Choice; 2] = [
+    Choice {
+        value: "leave",
+        label: "Leave the level",
+        meaning: "A star takes a player out of the level, as the game does.",
+    },
+    Choice {
+        value: "stay",
+        label: "Stay in it",
+        meaning: "A player stays in the level after a star.",
+    },
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     /// The setting's key in a config file.
@@ -177,7 +242,7 @@ const fn number(key: &'static str, label: &'static str, unit: &'static str) -> F
 }
 
 /// How the editor lays the settings out; every one of `SETTINGS` appears once.
-pub const GROUPS: [Group; 7] = [
+pub const GROUPS: [Group; 8] = [
     Group {
         title: "Session",
         detail: None,
@@ -217,6 +282,44 @@ pub const GROUPS: [Group; 7] = [
             },
             number("max_hit_distance", "Hit reach", "units"),
             number("min_hit_interval_ms", "Time between hits", "ms"),
+        ],
+    },
+    Group {
+        title: "Game settings",
+        detail: Some(
+            "How the game plays in a session, as sm64coopdx's host settings do. Each player's own game plays by them, and the host changes them for a session with /setting.",
+        ),
+        fields: &[
+            Field {
+                key: "bumping",
+                label: "Bumping",
+                kind: FieldKind::Choice(&BUMPING),
+            },
+            Field {
+                key: "knockback",
+                label: "Knockback",
+                kind: FieldKind::Choice(&KNOCKBACK),
+            },
+            Field {
+                key: "on_star",
+                label: "After a star",
+                kind: FieldKind::Choice(&ON_STAR),
+            },
+            Field {
+                key: "pause_anywhere",
+                label: "Pause anywhere",
+                kind: FieldKind::Choice(&PAUSE_ANYWHERE),
+            },
+            Field {
+                key: "skip_intro",
+                label: "Skip the intro",
+                kind: FieldKind::Choice(&SKIP_INTRO),
+            },
+            Field {
+                key: "nametags",
+                label: "Nametags",
+                kind: FieldKind::Choice(&NAMETAGS),
+            },
         ],
     },
     Group {
@@ -410,7 +513,7 @@ impl SettingsForm {
 #[cfg(test)]
 mod tests {
     use super::{FieldKind, GROUPS, SettingsForm, help};
-    use b3313_protocol::{Rule, Rules};
+    use b3313_protocol::{Rule, Rules, Setting};
     use b3313_server::Config;
     use b3313_server::config::{Keeping, SETTINGS};
     use std::path::PathBuf;
@@ -438,7 +541,13 @@ mod tests {
         for key in &rules {
             assert_eq!(offered_for(key), ["yes", "no"], "{key}");
         }
-        assert_eq!(choices.len(), 1 + rules.len(), "{choices:?}");
+        // Each setting of the game is a choice of the words it takes, and no other.
+        for setting in Setting::ALL {
+            let words: Vec<&str> = setting.values().split('/').collect();
+            assert_eq!(offered_for(setting.word()), words, "{}", setting.word());
+        }
+        let game = Setting::ALL.len();
+        assert_eq!(choices.len(), 1 + rules.len() + game, "{choices:?}");
         // Each is a value the settings take, and a new form shows the default as chosen.
         for (key, _) in &choices {
             for word in offered_for(key) {

@@ -454,6 +454,7 @@ impl Noted {
             // A game's lines and the timer's name players, as the chat does.
             Event::Game(line) => kept("The game being played said something", line),
             Event::Timer(line) => kept("The timer said something", line),
+            Event::Settings(line) => kept("The game's settings were said or changed", line),
             Event::Players(listed) => format!("The players were listed: {}", listed.len()),
             // It names the host.
             Event::Status(status) => format!(

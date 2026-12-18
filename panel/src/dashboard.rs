@@ -340,6 +340,7 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         // A game's lines, and the timer's, name players by name, as the chat does.
         | Event::Game(_)
         | Event::Timer(_)
+        | Event::Settings(_)
         // Whoever was refused for their game, or the save it plays, never became a player.
         | Event::WrongGame { .. }
         | Event::SaveNotPlayed { .. }
@@ -373,6 +374,10 @@ impl Dashboard {
     }
 
     /// Takes in something the server reported: of one of its sessions, or of itself.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each kind of report, which the compiler checks is every one"
+    )]
     pub fn report(&mut self, report: &Report, now: Instant) {
         let event = &report.event;
         // What names a player is always of a session; the game of none is never looked at.
@@ -472,7 +477,8 @@ impl Dashboard {
             | Event::RulesChanged { .. }
             | Event::ModsOffered(_)
             | Event::Game(_)
-            | Event::Timer(_) => {}
+            | Event::Timer(_)
+            | Event::Settings(_) => {}
         }
         let kind = Kind::of(event);
         // What led to a crash, but not the routine reports, which would push it out.
