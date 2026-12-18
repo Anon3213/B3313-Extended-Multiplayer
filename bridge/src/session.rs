@@ -239,7 +239,10 @@ fn heed_personal(
     if read_by(personal) != read_by(before) {
         (*keyboard, *pointer) = player_devices(pid, personal);
     }
-    events(Event::Personal(personal));
+    events(Event::Personal {
+        now: personal,
+        before,
+    });
 }
 
 /// What the session reads of the player at the PC: the keyboard, for a player who types in the

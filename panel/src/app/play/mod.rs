@@ -590,7 +590,7 @@ impl Panel {
             Notice::Event(Event::Link(report)) => self.play.link = Some(report),
             Notice::Event(Event::Roster(roster)) => self.play.roster = roster,
             Notice::Event(Event::OwnOutfit(worn)) => self.keep_own_outfit(worn),
-            Notice::Event(Event::Personal(personal)) => self.keep_personal(personal),
+            Notice::Event(Event::Personal { now, before }) => self.keep_personal(now, before),
             Notice::Event(Event::Said { from, name, text }) => self.play.hear(from, name, text),
             Notice::Event(Event::Bot(notice)) => {
                 let text = notice.describe().trim_end_matches('.').to_owned();
@@ -654,17 +654,26 @@ impl Panel {
     }
 
     /// Keeps what the player changed in the recompiled game's menu of how their game shows the
-    /// chat, the minimap and the timer, as if they had changed it in the preferences here.
-    fn keep_personal(&mut self, personal: Personal) {
+    /// chat, the minimap and the timer, as if they had changed it in the preferences here: only
+    /// the settings changed there, so that one changed here meanwhile stays as chosen here.
+    fn keep_personal(&mut self, now: Personal, before: Personal) {
         let kept = &mut self.preferences;
-        kept.minimap = personal.minimap;
-        kept.timer = personal.timer;
-        kept.chat_size = personal.chat_size;
-        kept.chat_on_hover = personal.chat_on_hover;
-        kept.chat_lines = personal.chat_lines;
-        kept.chat_seconds = personal.chat_seconds;
-        kept.chat_key = personal.chat_key;
-        kept.map_key = personal.map_key;
+        keep_changed(&mut kept.minimap, now.minimap, &before.minimap);
+        keep_changed(&mut kept.timer, now.timer, &before.timer);
+        keep_changed(&mut kept.chat_size, now.chat_size, &before.chat_size);
+        keep_changed(
+            &mut kept.chat_on_hover,
+            now.chat_on_hover,
+            &before.chat_on_hover,
+        );
+        keep_changed(&mut kept.chat_lines, now.chat_lines, &before.chat_lines);
+        keep_changed(
+            &mut kept.chat_seconds,
+            now.chat_seconds,
+            &before.chat_seconds,
+        );
+        keep_changed(&mut kept.chat_key, now.chat_key, &before.chat_key);
+        keep_changed(&mut kept.map_key, now.map_key, &before.map_key);
         self.save_preferences();
     }
 
@@ -958,6 +967,14 @@ fn outfit_chosen_in_game(
     }
     let not_chosen = by_number || (kept.is_none() && *given == Some(worn));
     (kept != Some(worn) && !not_chosen).then_some(worn)
+}
+
+/// Puts `now` in `kept` if the game's menu changed the setting from `before`; one it left as it
+/// was keeps what `kept` holds, which the panel may have changed since the session began.
+fn keep_changed<T: PartialEq>(kept: &mut T, now: T, before: &T) {
+    if now != *before {
+        *kept = now;
+    }
 }
 
 /// What a crash report keeps of a session's end: its headline, the panel's own words, and how

@@ -1,8 +1,20 @@
 use super::{
-    PlayState, Standing, bot_noted, ended_noted, hit_noted, outfit_chosen_in_game, sentence,
+    PlayState, Standing, bot_noted, ended_noted, hit_noted, keep_changed, outfit_chosen_in_game,
+    sentence,
 };
 use b3313_bridge::assist::BotNotice;
 use b3313_protocol::{HitKind, Outfit, PlayerId};
+
+/// A setting changed in the game's menu is kept; one it left alone keeps what the panel chose
+/// meanwhile, rather than going back to what the session began with.
+#[test]
+fn only_what_the_games_menu_changed_is_kept() {
+    let mut lines_chosen_here = 6;
+    keep_changed(&mut lines_chosen_here, 3, &3);
+    assert_eq!(lines_chosen_here, 6);
+    keep_changed(&mut lines_chosen_here, 8, &3);
+    assert_eq!(lines_chosen_here, 8);
+}
 
 /// What a crash report keeps of what the session told the page names no player, server or
 /// folder, which the page shows and a report, meant to be shared, must not.
