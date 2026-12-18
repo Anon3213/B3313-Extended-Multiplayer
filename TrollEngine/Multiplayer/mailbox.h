@@ -371,8 +371,8 @@ struct MpCoinRing {
 //
 // `settings` is how the session's host has the game play (`Packet::Settings`), as the bridge
 // writes it with the rest: byte 0 has a bit set for each choice that is not the usual one (1:
-// no bumping, 2: stay in the level after a star, 4: pause anywhere, 8: skip the intro, 16: no
-// nametags), byte 1 is the knockback (0 normal, 1 weak, 2 strong) and byte 2 is 0, unused.
+// no bumping, 2: stay in the level after a star, 4: pause anywhere, 16: no nametags; 8 is
+// none's), byte 1 is the knockback (0 normal, 1 weak, 2 strong) and byte 2 is 0, unused.
 // A bridge that was sent none writes 0 in all three, the game as it plays alone.
 #define MP_PING_BYTES 4
 struct MpPeople {

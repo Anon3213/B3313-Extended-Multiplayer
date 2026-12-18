@@ -84,6 +84,7 @@ namespace b3313_link {
     constexpr uint32_t player_slot_health_offset = 0x22;
     constexpr uint32_t people_local_name_offset = 0x14;
     constexpr uint32_t people_names_offset = 0x28;
+    constexpr uint32_t people_settings_offset = 0x11;
     constexpr uint32_t name_bytes = 0x14;
     constexpr uint32_t private_addr = 0x807D0100;
     constexpr uint32_t puppet_runtime_slot = 0x4;

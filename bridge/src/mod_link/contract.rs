@@ -121,6 +121,7 @@ fn mailbox_part() -> Part {
         PLAYER_SLOT_HEALTH_OFFSET,
         PEOPLE_LOCAL_NAME_OFFSET,
         PEOPLE_NAMES_OFFSET,
+        PEOPLE_SETTINGS_OFFSET,
         NAME_BYTES,
         PRIVATE_ADDR,
         PUPPET_RUNTIME_SLOT,

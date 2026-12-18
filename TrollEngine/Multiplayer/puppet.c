@@ -16,6 +16,7 @@
 #include "Multiplayer/mailbox.h"
 #include "Multiplayer/objects.h"
 #include "Multiplayer/progress.h"
+#include "Multiplayer/settings.h"
 
 // Animations 0xD1-0xD5, which Mario/anims.asm adds after the ROM's own table.
 #define EXTRA_MARIO_ANIMS 5
@@ -729,7 +730,8 @@ static void push_out_of_puppets(void) {
     struct Object *puppet;
     s32 i;
 
-    if (m->action & ACT_FLAG_INTANGIBLE) {
+    // Nor with bumping turned off for the session (Multiplayer/settings.c).
+    if ((m->action & ACT_FLAG_INTANGIBLE) || (mp_setting(MP_SETTING_FLAGS) & MP_NO_BUMPING)) {
         return;
     }
     for (i = 0; i < MP_PUPPETS; i++) {
@@ -806,12 +808,17 @@ static void land_hits(void) {
 // when each one knocked him out of reach. Only the punch that opened the combo starts that
 // time: one that landed through it does not, or a string of punches would never let him go,
 // and nobody else's swings land through it.
+// How much farther than the game's own a hit throws Mario, by the session's knockback (0 normal,
+// 1 weak, 2 strong), as sm64coopdx's 25, 10 and 60.
+static const f32 sKnockbackScale[3] = { 1.0f, 0.4f, 2.4f };
+
 static void take_hit(u32 slot, u32 kind) {
     struct MarioState *m = gMarioState;
     struct Object *attacker;
     s32 punched = kind == MP_HIT_PUNCH;
     s32 damage;
     u32 action;
+    u32 knockback;
 
     // Both come from the network through the bridge.
     if (slot >= MP_PUPPETS || kind < MP_HIT_PUNCH || kind > MP_HIT_TRIP) {
@@ -841,6 +848,11 @@ static void take_hit(u32 slot, u32 kind) {
     action = determine_knockback_action(m, attacker->oDamageOrCoinValue);
     if (punched) {
         m->forwardVel *= PUNCH_KNOCKBACK;
+    }
+    // From the network through the bridge: a value no knockback's is taken as normal.
+    knockback = mp_setting(MP_SETTING_KNOCKBACK);
+    if (knockback < 3) {
+        m->forwardVel *= sKnockbackScale[knockback];
     }
     drop_and_set_mario_action(m, action, damage);
 }

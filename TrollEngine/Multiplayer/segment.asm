@@ -32,6 +32,10 @@
 .definelabel try_to_spawn_object, 0x8029EE24
 ; From libultra; the address is the one the engine's Objects/blaarg/labels.asm gives.
 .definelabel osInvalICache, 0x80324610
+; level_update.c's, static there: the same in every version, verified by disassembly.
+.definelabel pressed_pause, 0x802496B8
+; interaction.c's, static there: where the game's table of interaction handlers points.
+.definelabel interact_star_or_key, 0x8024DC28
 
 .headersize mpseg_start - mpseg_romstart
 .org mpseg_start
@@ -41,6 +45,7 @@
     .importobj "Multiplayer/objects.o"
     .importobj "Multiplayer/progress.o"
     .importobj "Multiplayer/people.o"
+    .importobj "Multiplayer/settings.o"
 
     .align 4
     bhvMpPuppet:

@@ -16,6 +16,7 @@
 #include "Multiplayer/mailbox.h"
 #include "Multiplayer/map.h"
 #include "Multiplayer/people.h"
+#include "Multiplayer/settings.h"
 
 // What the other players are to this one on screen: a name over each Mario in view, the newest
 // lines of the chat, the minimap the bridge draws (Multiplayer/map.c), and, while the D-pad is
@@ -238,7 +239,8 @@ static void draw_names(volatile struct MpTagFrame *frame) {
     s32 i;
     s32 slot;
 
-    if (fov < 1.0f || fov > 179.0f) {
+    // None with nametags turned off for the session (Multiplayer/settings.c).
+    if (fov < 1.0f || fov > 179.0f || (mp_setting(MP_SETTING_FLAGS) & MP_NO_NAMETAGS)) {
         fov = DEFAULT_FOV;
     }
     // A point one unit off the camera's axis for each unit of depth is this many pixels off the

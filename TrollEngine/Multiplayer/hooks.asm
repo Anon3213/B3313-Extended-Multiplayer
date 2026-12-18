@@ -132,6 +132,12 @@ mp_call 0x8029CCB8, cur_obj_update, mp_cur_obj_update
 ; osContGetReadData in read_controller_inputs, the only one in the ROM.
 mp_call 0x8024866C, osContGetReadData, mp_read_pads
 
+; The session's settings (Multiplayer/settings.c): play_mode_normal asks mp_pressed_pause where it
+; asked pressed_pause, and the game's table of interaction handlers names mp_interact_star_or_key
+; for a star or a key (its INTERACT_STAR_OR_KEY entry, at 0x8032D960 in every version).
+mp_call 0x8024B57C, pressed_pause, mp_pressed_pause
+mp_pointer 0x8032D964 - 0x80245000, 0x8024DC28, mp_interact_star_or_key
+
 ; bhvMario's second CALL_NATIVE, bhv_mario_update, goes through multiplayer code.
 ; Behavior scripts run from rmseg13: the copy at their vanilla ROM offset is never loaded.
 mp_pointer rmseg13 + 0x2EC0 + 0x28, bhv_mario_update, mp_mario_update
