@@ -3,19 +3,20 @@
 use std::fmt;
 
 use crate::{
-    Ack, ChatLine, Coin, FROM_SERVER, Feature, Features, HELLO_MIN_SIZE, Hit, HitKind, Hurt,
-    Interaction, KIND_ACCEPT, KIND_ACKS, KIND_ALIVE, KIND_BYE, KIND_CHALLENGE, KIND_COINS,
-    KIND_COINS_COLLECTED, KIND_HELLO, KIND_HITS, KIND_HURTS, KIND_INTERACTIONS, KIND_INTRODUCE,
-    KIND_MODE, KIND_OBJECT_UPDATES, KIND_OBJECTS, KIND_OFFER_WORLD, KIND_PING, KIND_PINGED,
-    KIND_PONG, KIND_PROGRESS, KIND_REACHED, KIND_REJECTED, KIND_REMOVED, KIND_ROSTER, KIND_RULES,
-    KIND_SAID, KIND_SAY, KIND_SEALED, KIND_SESSION_PROGRESS, KIND_SNAPSHOT, KIND_STARS, KIND_STATE,
-    KIND_TERMS, KIND_TIMER, KIND_WEAR, KIND_WELCOME, KIND_WORLD, MAGIC, MAX_COINS_PER_PACKET,
-    MAX_GONE_CHILDREN, MAX_HITS_PER_PACKET, MAX_INTERACTIONS_PER_PACKET, MAX_LINES_PER_PACKET,
-    MAX_LIVE_CHILDREN, MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE, MAX_STARS_PER_PACKET, Message,
-    ModMessage, Mode, NO_LIVE_CHILDREN, NO_OUTFIT, Name, ObjectSet, ObjectState, ObjectUpdate,
-    OfferMessage, Outfit, PROTOCOL_VERSION, Ping, PlayerId, PlayerState, PlayerUpdate, Progress,
-    Reader, RejectReason, RemoveReason, RosterEntry, Rules, SESSION_SIZE, StarNews, Stream, Terms,
-    Timer, WorldInputs, chat, mode, mods, offers, secure, stars, timer,
+    Ack, ChatLine, Coin, FROM_SERVER, Feature, Features, GameSettings, HELLO_MIN_SIZE, Hit,
+    HitKind, Hurt, Interaction, KIND_ACCEPT, KIND_ACKS, KIND_ALIVE, KIND_BYE, KIND_CHALLENGE,
+    KIND_COINS, KIND_COINS_COLLECTED, KIND_HELLO, KIND_HITS, KIND_HURTS, KIND_INTERACTIONS,
+    KIND_INTRODUCE, KIND_MODE, KIND_OBJECT_UPDATES, KIND_OBJECTS, KIND_OFFER_WORLD, KIND_PING,
+    KIND_PINGED, KIND_PONG, KIND_PROGRESS, KIND_REACHED, KIND_REJECTED, KIND_REMOVED, KIND_ROSTER,
+    KIND_RULES, KIND_SAID, KIND_SAY, KIND_SEALED, KIND_SESSION_PROGRESS, KIND_SETTINGS,
+    KIND_SNAPSHOT, KIND_STARS, KIND_STATE, KIND_TERMS, KIND_TIMER, KIND_WEAR, KIND_WELCOME,
+    KIND_WORLD, MAGIC, MAX_COINS_PER_PACKET, MAX_GONE_CHILDREN, MAX_HITS_PER_PACKET,
+    MAX_INTERACTIONS_PER_PACKET, MAX_LINES_PER_PACKET, MAX_LIVE_CHILDREN, MAX_OBJECTS_PER_PACKET,
+    MAX_PACKET_SIZE, MAX_STARS_PER_PACKET, Message, ModMessage, Mode, NO_LIVE_CHILDREN, NO_OUTFIT,
+    Name, ObjectSet, ObjectState, ObjectUpdate, OfferMessage, Outfit, PROTOCOL_VERSION, Ping,
+    PlayerId, PlayerState, PlayerUpdate, Progress, Reader, RejectReason, RemoveReason, RosterEntry,
+    Rules, SESSION_SIZE, StarNews, Stream, Terms, Timer, WorldInputs, chat, mode, mods, offers,
+    secure, stars, timer,
 };
 
 /// Writes a `Hello` after the packet's header.
@@ -228,6 +229,9 @@ pub enum Packet {
     /// Of the mods a server offers, only between it and a player's program that asked its
     /// terms, over the channel of that asking (`offers`).
     Offers(OfferMessage),
+    /// The session's game settings, whole: sent as a player joins and whenever they change, to
+    /// a program that listed `Feature::Settings`, whose bridge hands them to its game.
+    Settings(GameSettings),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,6 +359,10 @@ impl Packet {
                 timer::encode(out, timer);
             }
             Self::Mods(message) => message.encode(out),
+            Self::Settings(settings) => {
+                let [flags, knockback] = settings.encode();
+                out.extend_from_slice(&[KIND_SETTINGS, flags, knockback]);
+            }
             Self::Offers(message) => message.encode(out),
         }
     }
@@ -403,6 +411,7 @@ impl Packet {
             | Self::Timer(_)
             | Self::Offers(_) => None,
             Self::Mods(_) => Some(Feature::Mods),
+            Self::Settings(_) => Some(Feature::Settings),
         }
     }
 
@@ -614,6 +623,7 @@ impl Packet {
             KIND_STARS => Self::Stars(reader.stars()?),
             KIND_REACHED => reader.reached()?,
             KIND_TIMER => Self::Timer(reader.timer()?),
+            KIND_SETTINGS => Self::Settings(reader.settings()?),
             kind if mods::KINDS.contains(&kind) => {
                 Self::Mods(ModMessage::decode(kind, &mut reader)?)
             }

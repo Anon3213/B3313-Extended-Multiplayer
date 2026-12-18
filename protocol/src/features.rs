@@ -13,12 +13,15 @@
 pub enum Feature {
     /// Lua mods' data: their tables, messages and who runs them.
     Mods,
+    /// The session's game settings (`Packet::Settings`), which a bridge hands to its game.
+    Settings,
 }
 
 impl Feature {
     const fn bit(self) -> u32 {
         match self {
             Self::Mods => 1,
+            Self::Settings => 2,
         }
     }
 }
@@ -31,7 +34,7 @@ impl Features {
     pub const NONE: Self = Self(0);
 
     /// What this build of the programs can do. Both programs of one build have the same.
-    pub const OURS: Self = Self::NONE.with(Feature::Mods);
+    pub const OURS: Self = Self::NONE.with(Feature::Mods).with(Feature::Settings);
 
     /// The set with `feature` added.
     #[must_use]

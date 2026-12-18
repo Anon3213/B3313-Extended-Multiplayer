@@ -24,6 +24,7 @@ pub mod progress;
 pub mod reliable;
 pub mod rules;
 pub mod secure;
+pub mod settings;
 pub mod stars;
 pub mod timer;
 
@@ -50,6 +51,7 @@ pub use packet::{DecodeError, Packet, is_unsealed_kind};
 pub use ping::{PING_SHOWN, Ping, Position};
 pub use progress::{PROGRESS_SIZE, Progress};
 pub use rules::{Rule, Rules};
+pub use settings::{GameSettings, Knockback, Setting};
 pub use stars::{MAX_STARS_PER_PACKET, Sighting, Star, StarNews};
 pub use timer::{Timer, clock};
 
@@ -185,6 +187,7 @@ const KIND_MODE: u8 = 35;
 const KIND_STARS: u8 = 36;
 const KIND_REACHED: u8 = 37;
 const KIND_TIMER: u8 = 38;
+const KIND_SETTINGS: u8 = 52;
 /// In an `Introduce`, the outfit number that stands for none chosen.
 const NO_OUTFIT: u8 = u8::MAX;
 /// In a `Said` line, the player number that stands for the server itself.

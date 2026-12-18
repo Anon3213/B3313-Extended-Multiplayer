@@ -1,12 +1,12 @@
 use super::{
-    Ack, ChatLine, Coin, DecodeError, HideAndSeek, Hit, HitKind, Hunt, HuntPhase, Hurt,
-    Interaction, MAX_COIN_VALUE, MAX_HOST_PASSWORD_LENGTH, MAX_OBJECTS_PER_PACKET, MAX_PACKET_SIZE,
-    MAX_PHASE_SECONDS, Message, Mode, Name, OBJECT_STATE_SIZE, ObjectSet, ObjectState,
-    ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping, PlayerId,
-    PlayerSet, PlayerState, PlayerUpdate, Position, Progress, Race, RejectReason, RemoveReason,
-    Role, RosterEntry, RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream, Tag, TagPhase,
-    Terms, Timer, UNCOUNTED_COIN, WORLD_INPUTS_SIZE, WhereAmI, Whereabouts, WorldInputs,
-    is_newer_id,
+    Ack, ChatLine, Coin, DecodeError, GameSettings, HideAndSeek, Hit, HitKind, Hunt, HuntPhase,
+    Hurt, Interaction, Knockback, MAX_COIN_VALUE, MAX_HOST_PASSWORD_LENGTH, MAX_OBJECTS_PER_PACKET,
+    MAX_PACKET_SIZE, MAX_PHASE_SECONDS, Message, Mode, Name, OBJECT_STATE_SIZE, ObjectSet,
+    ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping,
+    PlayerId, PlayerSet, PlayerState, PlayerUpdate, Position, Progress, Race, RejectReason,
+    RemoveReason, Role, RosterEntry, RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream,
+    Tag, TagPhase, Terms, Timer, UNCOUNTED_COIN, WORLD_INPUTS_SIZE, WhereAmI, Whereabouts,
+    WorldInputs, is_newer_id,
 };
 use super::{Features, MAX_BUNDLE_SIZE, bundle, unbundle};
 
@@ -278,6 +278,15 @@ fn every_packet() -> Vec<Packet> {
                 .with(Rule::Bots, false)
                 .with(Rule::Hits, false),
         ),
+        Packet::Settings(GameSettings::DEFAULT),
+        Packet::Settings(GameSettings {
+            bumping: false,
+            knockback: Knockback::Strong,
+            stay_on_star: true,
+            pause_anywhere: true,
+            skip_intro: true,
+            nametags: false,
+        }),
         pinged(),
         Packet::Stars(Vec::new()),
         Packet::Stars(vec![
@@ -561,6 +570,22 @@ fn pinged() -> Packet {
         position: Position::new([-6558.5, 0.0, 6464.25])
             .unwrap_or_else(|| unreachable!("the test's place is one")),
     })
+}
+
+#[test]
+fn settings_read_back_only_as_they_can_be() {
+    let bytes = Packet::Settings(GameSettings::DEFAULT).encode();
+    for (at, value) in [(bytes.len() - 2, 0x80), (bytes.len() - 1, 3)] {
+        let mut bad = bytes.clone();
+        if let Some(byte) = bad.get_mut(at) {
+            *byte = value;
+        }
+        assert_eq!(Packet::decode(&bad), Err(DecodeError::Malformed));
+    }
+    assert_eq!(
+        Packet::Settings(GameSettings::DEFAULT).feature(),
+        Some(super::Feature::Settings)
+    );
 }
 
 #[test]

@@ -1,8 +1,8 @@
 //! Reading a packet's fields from the network, each checked as it is read.
 
 use crate::{
-    Ack, ChatLine, Coin, DecodeError, FROM_SERVER, HitKind, Interaction, MAX_BUNDLE_SIZE,
-    MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_GONE_CHILDREN, MAX_HITS_PER_PACKET,
+    Ack, ChatLine, Coin, DecodeError, FROM_SERVER, GameSettings, HitKind, Interaction,
+    MAX_BUNDLE_SIZE, MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_GONE_CHILDREN, MAX_HITS_PER_PACKET,
     MAX_INTERACTIONS_PER_PACKET, MAX_LINES_PER_PACKET, MAX_LIVE_CHILDREN, MAX_OBJECTS_PER_PACKET,
     MAX_PLAYERS, MAX_STARS_PER_PACKET, Message, Mode, NO_LIVE_CHILDREN, NO_OUTFIT, Name, ObjectSet,
     ObjectState, Outfit, Packet, Ping, PlayerId, PlayerUpdate, Position, REJECT_WRONG_GAME,
@@ -145,6 +145,11 @@ impl Reader<'_> {
     /// Reads rules, every bit of which must be a rule's.
     pub(crate) fn rules(&mut self) -> Result<Rules, DecodeError> {
         Rules::from_bits(self.byte()?).ok_or(DecodeError::Malformed)
+    }
+
+    /// Reads game settings, every bit of which must be a setting's.
+    pub(crate) fn settings(&mut self) -> Result<GameSettings, DecodeError> {
+        GameSettings::decode(self.array()?).ok_or(DecodeError::Malformed)
     }
 
     /// Reads what is played in the session: a mode's code and what that mode has, or that
