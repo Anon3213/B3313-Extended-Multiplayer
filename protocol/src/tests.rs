@@ -280,7 +280,7 @@ fn every_packet() -> Vec<Packet> {
         ),
         Packet::Settings(GameSettings::DEFAULT),
         // Every choice not the default, and the strongest knockback.
-        Packet::Settings(GameSettings::decode([31, 2]).unwrap_or_default()),
+        Packet::Settings(GameSettings::decode([23, 2])),
         pinged(),
         Packet::Stars(Vec::new()),
         Packet::Stars(vec![
@@ -567,14 +567,18 @@ fn pinged() -> Packet {
 }
 
 #[test]
-fn settings_read_back_only_as_they_can_be() {
+fn settings_from_a_later_version_read_back_as_far_as_they_are_known() {
+    // A bit and a knockback no setting of this version has: passed over, the bundle kept.
     let bytes = Packet::Settings(GameSettings::DEFAULT).encode();
     for (at, value) in [(bytes.len() - 2, 0x80), (bytes.len() - 1, 3)] {
-        let mut bad = bytes.clone();
-        if let Some(byte) = bad.get_mut(at) {
+        let mut later = bytes.clone();
+        if let Some(byte) = later.get_mut(at) {
             *byte = value;
         }
-        assert_eq!(Packet::decode(&bad), Err(DecodeError::Malformed));
+        assert_eq!(
+            Packet::decode(&later),
+            Ok(Packet::Settings(GameSettings::DEFAULT))
+        );
     }
     assert_eq!(
         Packet::Settings(GameSettings::DEFAULT).feature(),

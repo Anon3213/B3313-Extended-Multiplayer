@@ -147,9 +147,9 @@ impl Reader<'_> {
         Rules::from_bits(self.byte()?).ok_or(DecodeError::Malformed)
     }
 
-    /// Reads game settings, every bit of which must be a setting's.
+    /// Reads game settings, passing over what no setting of this version is.
     pub(crate) fn settings(&mut self) -> Result<GameSettings, DecodeError> {
-        GameSettings::decode(self.array()?).ok_or(DecodeError::Malformed)
+        Ok(GameSettings::decode(self.array()?))
     }
 
     /// Reads what is played in the session: a mode's code and what that mode has, or that

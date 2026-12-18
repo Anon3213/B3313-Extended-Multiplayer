@@ -111,7 +111,7 @@ fn nothing_written_lands_outside_the_mailbox() -> io::Result<()> {
                 let flags = u8::try_from(noise.below(32)).unwrap_or_default();
                 let knockback = u8::try_from(noise.below(3)).unwrap_or_default();
                 let settings = GameSettings::decode([flags, knockback]);
-                target.write_people(&noise.person(&mine), &others, settings.unwrap_or_default())?;
+                target.write_people(&noise.person(&mine), &others, settings)?;
             }
             7 => {
                 target.write_chat_row(count, &noise.bytes())?;

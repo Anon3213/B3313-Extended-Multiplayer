@@ -168,24 +168,25 @@ impl GameSettings {
         [flags, self.knockback.code()]
     }
 
-    /// The settings two bytes on the wire carry, if no bit is set that is no setting's and the
-    /// knockback is one.
+    /// The settings two bytes on the wire carry. A bit no setting has, and a knockback that is
+    /// none, are what a later version's settings may hold: they are passed over, the bit as if
+    /// clear and the knockback as normal, as the game reads it, so that such a server breaks no
+    /// bundle of this version's bridge.
     #[must_use]
-    pub const fn decode(bytes: [u8; 2]) -> Option<Self> {
+    pub const fn decode(bytes: [u8; 2]) -> Self {
         let [flags, knockback] = bytes;
-        if flags & !KNOWN_FLAGS != 0 {
-            return None;
-        }
-        let Some(knockback) = Knockback::from_code(knockback) else {
-            return None;
+        let flags = flags & KNOWN_FLAGS;
+        let knockback = match Knockback::from_code(knockback) {
+            Some(knockback) => knockback,
+            None => Knockback::Normal,
         };
-        Some(Self {
+        Self {
             bumping: flags & BUMPING_OFF == 0,
             knockback,
             stay_on_star: flags & STAY_ON_STAR != 0,
             pause_anywhere: flags & PAUSE_ANYWHERE != 0,
             nametags: flags & NAMETAGS_OFF == 0,
-        })
+        }
     }
 
     /// The word of `setting`'s value now.
@@ -269,18 +270,18 @@ mod tests {
             nametags: false,
         };
         assert_eq!(all.encode(), [23, 2]);
-        assert_eq!(GameSettings::decode(all.encode()), Some(all));
-        assert_eq!(
-            GameSettings::decode([0, 1]).map(|settings| settings.knockback),
-            Some(Knockback::Weak)
-        );
+        assert_eq!(GameSettings::decode(all.encode()), all);
+        assert_eq!(GameSettings::decode([0, 1]).knockback, Knockback::Weak);
     }
 
+    /// What a later version may send, a bit or a knockback of its own, is passed over rather
+    /// than refused, which would fail the whole bundle it came in.
     #[test]
-    fn an_unknown_bit_or_knockback_is_refused() {
-        assert_eq!(GameSettings::decode([32, 0]), None);
-        assert_eq!(GameSettings::decode([8, 0]), None);
-        assert_eq!(GameSettings::decode([0, 3]), None);
+    fn an_unknown_bit_or_knockback_is_passed_over() {
+        assert_eq!(GameSettings::decode([32, 0]), GameSettings::DEFAULT);
+        assert_eq!(GameSettings::decode([8, 0]), GameSettings::DEFAULT);
+        assert_eq!(GameSettings::decode([0, 3]), GameSettings::DEFAULT);
+        assert!(!GameSettings::decode([1 | 32, 0]).bumping);
     }
 
     #[test]
