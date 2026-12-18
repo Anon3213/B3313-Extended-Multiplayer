@@ -35,7 +35,7 @@ pub const SERVER_COMMANDS: [ServerCommand; 23] = [
     command(&["settings"], "how the game plays in this session"),
     command(
         &["setting"],
-        "changes how the game plays [bumping|knockback|on_star|pause_anywhere|skip_intro|nametags]",
+        "changes how the game plays [bumping|knockback|on_star|pause_anywhere|nametags]",
     ),
     command(&["ping", "mark"], "marks you on others' minimaps"),
     command(&["hide"], "starts hide-and-seek"),

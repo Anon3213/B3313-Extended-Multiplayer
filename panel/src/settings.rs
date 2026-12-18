@@ -171,10 +171,6 @@ const PAUSE_ANYWHERE: [Choice; 2] = yes_no(
     "Players pause where the game does not allow it.",
     "The game allows pausing where it always did.",
 );
-const SKIP_INTRO: [Choice; 2] = yes_no(
-    "Players' games skip the game's opening.",
-    "Players' games play the game's opening.",
-);
 const NAMETAGS: [Choice; 2] = yes_no(
     "Players' names are drawn over them in each other's games.",
     "No names are drawn over the players.",
@@ -309,11 +305,6 @@ pub const GROUPS: [Group; 8] = [
                 key: "pause_anywhere",
                 label: "Pause anywhere",
                 kind: FieldKind::Choice(&PAUSE_ANYWHERE),
-            },
-            Field {
-                key: "skip_intro",
-                label: "Skip the intro",
-                kind: FieldKind::Choice(&SKIP_INTRO),
             },
             Field {
                 key: "nametags",

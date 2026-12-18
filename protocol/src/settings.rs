@@ -55,20 +55,17 @@ pub enum Setting {
     OnStar,
     /// Pausing where the game does not allow it.
     PauseAnywhere,
-    /// Skipping the game's opening.
-    SkipIntro,
     /// Names drawn over the other players.
     Nametags,
 }
 
 impl Setting {
     /// Every setting, in the order they are listed.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Bumping,
         Self::Knockback,
         Self::OnStar,
         Self::PauseAnywhere,
-        Self::SkipIntro,
         Self::Nametags,
     ];
 
@@ -80,7 +77,6 @@ impl Setting {
             Self::Knockback => "knockback",
             Self::OnStar => "on_star",
             Self::PauseAnywhere => "pause_anywhere",
-            Self::SkipIntro => "skip_intro",
             Self::Nametags => "nametags",
         }
     }
@@ -102,7 +98,6 @@ impl Setting {
             Self::Knockback => "how hard a player's hit throws another",
             Self::OnStar => "leaving the level after a star, or staying in it",
             Self::PauseAnywhere => "pausing where the game does not allow it",
-            Self::SkipIntro => "skipping the game's opening",
             Self::Nametags => "names drawn over the players",
         }
     }
@@ -111,7 +106,7 @@ impl Setting {
     #[must_use]
     pub const fn values(self) -> &'static str {
         match self {
-            Self::Bumping | Self::PauseAnywhere | Self::SkipIntro | Self::Nametags => "yes/no",
+            Self::Bumping | Self::PauseAnywhere | Self::Nametags => "yes/no",
             Self::Knockback => "weak/normal/strong",
             Self::OnStar => "leave/stay",
         }
@@ -131,17 +126,17 @@ pub struct GameSettings {
     /// Whether a player stays in the level after a star, rather than leaving it.
     pub stay_on_star: bool,
     pub pause_anywhere: bool,
-    pub skip_intro: bool,
     pub nametags: bool,
 }
 
 /// In the first byte on the wire, a bit is set for a setting's choice that is not its default.
+/// 8 is no setting's: B3313 plays no opening to skip (its `init_level` never starts the intro's
+/// cutscene), so sm64coopdx's skip intro has nothing to do here.
 const BUMPING_OFF: u8 = 1;
 const STAY_ON_STAR: u8 = 2;
 const PAUSE_ANYWHERE: u8 = 4;
-const SKIP_INTRO: u8 = 8;
 const NAMETAGS_OFF: u8 = 16;
-const KNOWN_FLAGS: u8 = BUMPING_OFF | STAY_ON_STAR | PAUSE_ANYWHERE | SKIP_INTRO | NAMETAGS_OFF;
+const KNOWN_FLAGS: u8 = BUMPING_OFF | STAY_ON_STAR | PAUSE_ANYWHERE | NAMETAGS_OFF;
 
 impl GameSettings {
     /// The game as it plays on its own, which a bridge keeps until a server tells it more.
@@ -150,7 +145,6 @@ impl GameSettings {
         knockback: Knockback::Normal,
         stay_on_star: false,
         pause_anywhere: false,
-        skip_intro: false,
         nametags: true,
     };
 
@@ -167,9 +161,6 @@ impl GameSettings {
         }
         if self.pause_anywhere {
             flags |= PAUSE_ANYWHERE;
-        }
-        if self.skip_intro {
-            flags |= SKIP_INTRO;
         }
         if !self.nametags {
             flags |= NAMETAGS_OFF;
@@ -193,7 +184,6 @@ impl GameSettings {
             knockback,
             stay_on_star: flags & STAY_ON_STAR != 0,
             pause_anywhere: flags & PAUSE_ANYWHERE != 0,
-            skip_intro: flags & SKIP_INTRO != 0,
             nametags: flags & NAMETAGS_OFF == 0,
         })
     }
@@ -215,7 +205,6 @@ impl GameSettings {
                 }
             }
             Setting::PauseAnywhere => yes_no(self.pause_anywhere),
-            Setting::SkipIntro => yes_no(self.skip_intro),
             Setting::Nametags => yes_no(self.nametags),
         }
     }
@@ -249,7 +238,6 @@ impl GameSettings {
                 };
             }
             Setting::PauseAnywhere => next.pause_anywhere = yes_no?,
-            Setting::SkipIntro => next.skip_intro = yes_no?,
             Setting::Nametags => next.nametags = yes_no?,
         }
         Some(next)
@@ -278,10 +266,9 @@ mod tests {
             knockback: Knockback::Strong,
             stay_on_star: true,
             pause_anywhere: true,
-            skip_intro: true,
             nametags: false,
         };
-        assert_eq!(all.encode(), [31, 2]);
+        assert_eq!(all.encode(), [23, 2]);
         assert_eq!(GameSettings::decode(all.encode()), Some(all));
         assert_eq!(
             GameSettings::decode([0, 1]).map(|settings| settings.knockback),
@@ -292,6 +279,7 @@ mod tests {
     #[test]
     fn an_unknown_bit_or_knockback_is_refused() {
         assert_eq!(GameSettings::decode([32, 0]), None);
+        assert_eq!(GameSettings::decode([8, 0]), None);
         assert_eq!(GameSettings::decode([0, 3]), None);
     }
 

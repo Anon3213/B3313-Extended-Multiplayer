@@ -23,7 +23,7 @@ pub struct Setting {
 
 /// Every setting, in the order `Config::format` writes them. A rule of `b3313_protocol::Rule`
 /// is set by `allow_` and its word.
-pub const SETTINGS: [Setting; 26] = [
+pub const SETTINGS: [Setting; 25] = [
     Setting {
         key: "max_players",
         help: "Players admitted at once (1-16).",
@@ -172,11 +172,6 @@ pub const SETTINGS: [Setting; 26] = [
         key: "pause_anywhere",
         help: "yes lets players pause where the game does not allow it. The host changes it \
                for a session with\n/setting pause_anywhere. Each player's own game plays by it.",
-    },
-    Setting {
-        key: "skip_intro",
-        help: "yes has players' games skip the game's opening. The host changes it for a \
-               session with\n/setting skip_intro. Each player's own game plays by it.",
     },
     Setting {
         key: "nametags",
@@ -735,7 +730,6 @@ mod tests {
                 knockback: Knockback::Weak,
                 stay_on_star: true,
                 pause_anywhere: true,
-                skip_intro: true,
                 nametags: false,
             },
             mods_folder: Some("my mods".into()),

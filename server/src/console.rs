@@ -19,7 +19,7 @@ const HELP: &str = "Commands: list | status | kick <player> | ban <player or IP 
                         timer [start | stop | reset] | invite \
                         | restart | end. A player is their number from list, or their name; a \
                         rule is warps, bots, hits, mods or modwrites, which status shows; a \
-                        setting is bumping, knockback, on_star, pause_anywhere, skip_intro \
+                        setting is bumping, knockback, on_star, pause_anywhere \
                         or nametags, which settings shows with its value; \
                         hide starts \
                         hide-and-seek, \
