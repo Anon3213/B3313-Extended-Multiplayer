@@ -77,7 +77,11 @@ impl Reporter {
             // A change of the rules the server says in the chat, with whom by, as it comes, and
             // the roster that follows an outfit lists it. The player's settings are the command
             // line's here, which the next session has again.
-            Event::Link(_) | Event::Rules(_) | Event::OwnOutfit(_) | Event::Personal { .. } => {}
+            Event::Link(_)
+            | Event::Rules(_)
+            | Event::GameSettings(_)
+            | Event::OwnOutfit(_)
+            | Event::Personal { .. } => {}
             // Empty while the server is being joined again, when there is nobody to name.
             Event::Roster(roster) if roster.is_empty() => {}
             Event::Roster(roster) => {

@@ -28,7 +28,9 @@ use crate::tracking::{self, Track};
 use crate::travel::{self, BRIDGE_COMMANDS, Order};
 use crate::typing::{Candidates, Draft, Key};
 use b3313_protocol::commands::SERVER_COMMANDS;
-use b3313_protocol::{Message, Name, Outfit, Ping, PlayerId, RosterEntry, Rules, Vitals};
+use b3313_protocol::{
+    GameSettings, Message, Name, Outfit, Ping, PlayerId, RosterEntry, Rules, Vitals,
+};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::mpsc::Receiver;
@@ -129,6 +131,10 @@ pub(crate) struct People {
     /// What the session allows, as the server last said: everything until it says otherwise.
     /// Kept while the link is lost, as the server's word for when it is back.
     rules: Rules,
+    /// How the game plays in the session, as the server last said, which goes to the game with
+    /// the people: the game as it plays alone until the server says otherwise, as it does for
+    /// a server of before.
+    game_settings: GameSettings,
     /// The places others marked, as the server sent them since the session last asked.
     pings: Vec<Ping>,
     /// The game the session plays, as the server last said; kept while the link is lost, as
@@ -330,6 +336,7 @@ impl People {
             map_toggles: Vec::new(),
             tracks: Vec::new(),
             rules: Rules::ALLOWED,
+            game_settings: GameSettings::DEFAULT,
             pings: Vec::new(),
             game: GameMode::default(),
             timer: TimerShown::new(options.timer),
@@ -1075,7 +1082,7 @@ impl People {
                 name: &own_row,
                 ..person(mine)
             };
-            mailbox.write_people(&own, &others)?;
+            mailbox.write_people(&own, &others, self.game_settings)?;
             self.told_game = Some(now);
             self.told_own_row = Some(own_row);
         }
@@ -1167,6 +1174,14 @@ impl People {
         {
             self.rules = rules;
             events(Event::Rules(rules));
+        }
+        // They go to the game with the people, so those are written again.
+        if let Some(settings) = received.settings.take()
+            && settings != self.game_settings
+        {
+            self.game_settings = settings;
+            self.told_game = None;
+            events(Event::GameSettings(settings));
         }
         // Before the roster too, whose outfits the game may have chosen.
         if let Some(mode) = received.mode.take() {
@@ -1273,7 +1288,7 @@ mod tests {
     use crate::session::{Event, Input, Options};
     use crate::text::{self, ChatSize};
     use crate::typing::Key;
-    use b3313_protocol::{ChatLine, Message, Outfit, PlayerId, RosterEntry};
+    use b3313_protocol::{ChatLine, GameSettings, Message, Outfit, PlayerId, RosterEntry};
     use b3313_server::{Config, StopOnDrop, serve};
     use std::io;
     use std::net::{Ipv4Addr, UdpSocket};
@@ -1342,6 +1357,51 @@ mod tests {
         people.receive(me, &mut received, &mut |_| {});
         people.show(&mailbox, me, Instant::now(), false)?;
         Ok((during, names(&process)?, worn))
+    }
+
+    /// The server's game settings reach the game's mailbox with the people, as the usual ones
+    /// until the server says otherwise, and the session is told of a change once.
+    #[test]
+    fn the_servers_game_settings_are_written_with_the_people() -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let me = PlayerId::new(0).ok_or_else(|| io::Error::other("no such player"))?;
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let roster = RosterEntry {
+            player: me,
+            role: b3313_protocol::Role::Player,
+            outfit: Outfit::of_player(me),
+            name: b3313_protocol::Name::new("Mario").ok_or_else(|| io::Error::other("a name"))?,
+        };
+        // Read as whole words, from the last slot's role, which nobody is in.
+        let at = layout::len::MAILBOX_PEOPLE_OFFSET + layout::len::PEOPLE_SETTINGS_OFFSET - 1;
+        let mut events = Vec::new();
+        let mut shown_after = |people: &mut People, settings: Option<GameSettings>| {
+            let mut received = crate::client::Received {
+                roster: Some(vec![roster.clone()]),
+                settings,
+                ..Default::default()
+            };
+            people.receive(me, &mut received, &mut |event| events.push(event));
+            people.show(&mailbox, me, Instant::now(), false)?;
+            raw(&process, at, 4)
+        };
+        assert_eq!(shown_after(&mut people, None)?, [0, 0, 0, 0]);
+        let changed = GameSettings {
+            stay_on_star: true,
+            knockback: b3313_protocol::Knockback::Weak,
+            ..GameSettings::DEFAULT
+        };
+        assert_eq!(shown_after(&mut people, Some(changed))?, [0, 2, 1, 0]);
+        // Said again, it is no change.
+        assert_eq!(shown_after(&mut people, Some(changed))?, [0, 2, 1, 0]);
+        let told = events
+            .iter()
+            .filter(|event| matches!(event, Event::GameSettings(_)))
+            .count();
+        assert_eq!(told, 1);
+        Ok(())
     }
 
     /// A seeker's game draws no name over a hider's Mario, and takes no outfit a game dresses

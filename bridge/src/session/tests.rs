@@ -19,8 +19,8 @@ use crate::ram::N64Ram;
 use crate::shown::{ShownPlayers, apply_snapshot};
 use crate::text::{self, ChatSize};
 use b3313_protocol::{
-    ObjectSet, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, PlayerId, Progress, Role, TICK_INTERVAL,
-    WORLD_INPUTS_SIZE,
+    GameSettings, ObjectSet, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, PlayerId, Progress, Role,
+    TICK_INTERVAL, WORLD_INPUTS_SIZE,
 };
 use b3313_server::{Config, StopOnDrop, serve};
 use std::io;
@@ -192,7 +192,7 @@ fn leaving_takes_the_session_out_of_the_game() -> io::Result<()> {
         outfit: gold,
         name: "Luigi",
     };
-    mailbox.write_people(&mine, &[])?;
+    mailbox.write_people(&mine, &[], GameSettings::DEFAULT)?;
     for row in text::rows("Luigi: hello", ChatSize::Normal) {
         mailbox.write_chat_row(0, &row)?;
     }

@@ -121,6 +121,10 @@ impl Setting {
 /// How the game plays in a session. Each is as the game plays on its own, unless a session's
 /// server settings or its host say otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one setting of its own, as a host sets it, and goes to the game as a bit"
+)]
 pub struct GameSettings {
     pub bumping: bool,
     pub knockback: Knockback,

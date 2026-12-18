@@ -19,12 +19,12 @@ use crate::objects::ObjectNews;
 use b3313_protocol::metrics::{LinkMeter, LinkReport};
 use b3313_protocol::secure::{Channel, PublicKey, Token};
 use b3313_protocol::{
-    Ack, ChatLine, Claim, Coin, Features, Hit, HitKind, Hurt, Inbox, Interaction, MAX_COIN_VALUE,
-    MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET, MAX_INTERACTIONS_PER_PACKET,
-    MAX_STARS_PER_PACKET, Message, ModMessage, Mode, Name, ObjectState, Outbox, Outfit, Packet,
-    Ping, PlayerId, PlayerState, PlayerUpdate, Progress, RemoveReason, RosterEntry, Rules,
-    Sighting, Star, StarNews, Stream, Terms, Timer, UNCOUNTED_COIN, WorldInputs,
-    is_oversized_datagram, seal_all, unbundle,
+    Ack, ChatLine, Claim, Coin, Features, GameSettings, Hit, HitKind, Hurt, Inbox, Interaction,
+    MAX_COIN_VALUE, MAX_COINS_PER_PACKET, MAX_DATAGRAM_SIZE, MAX_HITS_PER_PACKET,
+    MAX_INTERACTIONS_PER_PACKET, MAX_STARS_PER_PACKET, Message, ModMessage, Mode, Name,
+    ObjectState, Outbox, Outfit, Packet, Ping, PlayerId, PlayerState, PlayerUpdate, Progress,
+    RemoveReason, RosterEntry, Rules, Sighting, Star, StarNews, Stream, Terms, Timer,
+    UNCOUNTED_COIN, WorldInputs, is_oversized_datagram, seal_all, unbundle,
 };
 use refusals::{OtherVersion, refusal};
 use std::collections::VecDeque;
@@ -111,6 +111,8 @@ pub struct Received {
     pub said: Vec<ChatLine>,
     /// What the session allows, if the server sent it.
     pub rules: Option<Rules>,
+    /// How the game plays in the session, if the server sent it.
+    pub settings: Option<GameSettings>,
     /// Places other players marked, as the server sent them: each comes more than once.
     pub pings: Vec<Ping>,
     /// The game the session plays, or that none is, if the server sent it.
@@ -780,6 +782,7 @@ impl Connection {
             }
             Packet::Acks(acks) => self.acknowledged(&acks),
             Packet::Rules(rules) => received.rules = Some(rules),
+            Packet::Settings(settings) => received.settings = Some(settings),
             Packet::Pinged(ping) => received.pings.push(ping),
             Packet::Mode(mode) => received.mode = Some(mode),
             Packet::Timer(timer) => received.timer = Some(timer),

@@ -173,6 +173,7 @@ pub const COIN_RING_COUNT_OFFSET: u32 = 0;
 pub const COIN_RING_ENTRIES_OFFSET: u32 = 4;
 pub const PEOPLE_LOCAL_ROLE_OFFSET: u32 = 0;
 pub const PEOPLE_ROLES_OFFSET: u32 = 1;
+pub const PEOPLE_SETTINGS_OFFSET: u32 = 0x11;
 pub const PEOPLE_LOCAL_NAME_OFFSET: u32 = 0x14;
 pub const PEOPLE_NAMES_OFFSET: u32 = 0x28;
 pub const PEOPLE_NAME_ORDER_OFFSET: u32 = 0x154;
@@ -415,6 +416,7 @@ pub mod len {
     pub const COIN_RING_ENTRIES_OFFSET: usize = 4;
     pub const PEOPLE_LOCAL_ROLE_OFFSET: usize = 0;
     pub const PEOPLE_ROLES_OFFSET: usize = 1;
+    pub const PEOPLE_SETTINGS_OFFSET: usize = 0x11;
     pub const PEOPLE_LOCAL_NAME_OFFSET: usize = 0x14;
     pub const PEOPLE_NAMES_OFFSET: usize = 0x28;
     pub const PEOPLE_NAME_ORDER_OFFSET: usize = 0x154;
@@ -641,6 +643,7 @@ pub mod byte {
     pub const COIN_RING_ENTRIES_OFFSET: u8 = 4;
     pub const PEOPLE_LOCAL_ROLE_OFFSET: u8 = 0;
     pub const PEOPLE_ROLES_OFFSET: u8 = 1;
+    pub const PEOPLE_SETTINGS_OFFSET: u8 = 0x11;
     pub const PEOPLE_LOCAL_NAME_OFFSET: u8 = 0x14;
     pub const PEOPLE_NAMES_OFFSET: u8 = 0x28;
     pub const CHAT_COUNT_OFFSET: u8 = 0;

@@ -1,6 +1,6 @@
 use super::{
     Ack, ChatLine, Coin, DecodeError, GameSettings, HideAndSeek, Hit, HitKind, Hunt, HuntPhase,
-    Hurt, Interaction, Knockback, MAX_COIN_VALUE, MAX_HOST_PASSWORD_LENGTH, MAX_OBJECTS_PER_PACKET,
+    Hurt, Interaction, MAX_COIN_VALUE, MAX_HOST_PASSWORD_LENGTH, MAX_OBJECTS_PER_PACKET,
     MAX_PACKET_SIZE, MAX_PHASE_SECONDS, Message, Mode, Name, OBJECT_STATE_SIZE, ObjectSet,
     ObjectState, ObjectUpdate, Outfit, PLAYER_STATE_SIZE, PROGRESS_SIZE, Packet, Phase, Ping,
     PlayerId, PlayerSet, PlayerState, PlayerUpdate, Position, Progress, Race, RejectReason,
@@ -279,14 +279,8 @@ fn every_packet() -> Vec<Packet> {
                 .with(Rule::Hits, false),
         ),
         Packet::Settings(GameSettings::DEFAULT),
-        Packet::Settings(GameSettings {
-            bumping: false,
-            knockback: Knockback::Strong,
-            stay_on_star: true,
-            pause_anywhere: true,
-            skip_intro: true,
-            nametags: false,
-        }),
+        // Every choice not the default, and the strongest knockback.
+        Packet::Settings(GameSettings::decode([31, 2]).unwrap_or_default()),
         pinged(),
         Packet::Stars(Vec::new()),
         Packet::Stars(vec![

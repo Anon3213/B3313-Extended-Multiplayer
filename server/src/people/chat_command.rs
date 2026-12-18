@@ -18,7 +18,7 @@ const HELP: &[&str] = &[
 /// What it says after `HELP` to the host alone, before the moderators' lines.
 const HOST_RULES_HELP: &[&str] = &[
     "/allow, /forbid a rule in /rules.",
-    "/setting <name> <value>: see /settings.",
+    "/setting <name> <value> sets one.",
     "/timer start, stop or reset: the timer.",
 ];
 /// What it says to the moderators and the host: the host's own lines go between the two.

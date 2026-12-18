@@ -8,8 +8,8 @@ use crate::ram::N64Ram;
 use crate::ram::testing::FakeProcess;
 use crate::text::ChatSize;
 use b3313_protocol::{
-    OBJECT_STATE_SIZE, ObjectSet, ObjectState, Outfit, PLAYER_STATE_SIZE, Progress, Role,
-    WORLD_INPUTS_SIZE,
+    GameSettings, Knockback, OBJECT_STATE_SIZE, ObjectSet, ObjectState, Outfit, PLAYER_STATE_SIZE,
+    Progress, Role, WORLD_INPUTS_SIZE,
 };
 use std::io;
 
@@ -108,7 +108,10 @@ fn nothing_written_lands_outside_the_mailbox() -> io::Result<()> {
                     .map(|name| (noise.slot(), noise.person(name)))
                     .collect();
                 let mine = noise.text();
-                target.write_people(&noise.person(&mine), &others)?;
+                let flags = u8::try_from(noise.below(32)).unwrap_or_default();
+                let knockback = u8::try_from(noise.below(3)).unwrap_or_default();
+                let settings = GameSettings::decode([flags, knockback]);
+                target.write_people(&noise.person(&mine), &others, settings.unwrap_or_default())?;
             }
             7 => {
                 target.write_chat_row(count, &noise.bytes())?;
@@ -529,14 +532,23 @@ fn people_and_chat_land_where_the_game_reads_them() -> io::Result<()> {
         outfit: outfit("gray")?,
         name: "Bo",
     };
-    target.write_people(&al, &[(third, bo)])?;
+    let settings = GameSettings {
+        bumping: false,
+        knockback: Knockback::Strong,
+        nametags: false,
+        ..GameSettings::DEFAULT
+    };
+    target.write_people(&al, &[(third, bo)], settings)?;
 
     // struct MpMailbox puts people at 0x5170: the local player's byte, sixteen slots'
-    // bytes, three spare bytes, the local name at 0x14, the slots' names from 0x28, 20
-    // bytes each, and the sequence at 0x168. A player's byte is their role, 8 to say they
+    // bytes, the three bytes of the game settings (the flags: 1 for no bumping and 16 for
+    // no nametags; the knockback, 2 for strong; and 0), the local name at 0x14, the slots'
+    // names from 0x28, 20 bytes each, and the sequence at 0x168. A player's byte is their role, 8 to say they
     // are dressed, and their outfit in the high four bits: green is 1 and gray 15. Names
     // are plain characters, and a zero ends each.
     assert_eq!(raw(&process, 0x5170, 4)?, [0x1A, 0, 0, 0xF9]);
+    // Read as whole words, from the last slot's role, which nobody is in.
+    assert_eq!(raw(&process, 0x5170 + 0x10, 4)?, [0, 17, 2, 0]);
     assert_eq!(raw(&process, 0x5170 + 0x14, 4)?, [b'A', b'l', 0, 0]);
     assert_eq!(raw(&process, 0x5170 + 0x28, 4)?, [0; 4]);
     let third_name = raw(&process, 0x5170 + 0x28 + 2 * 20, 4)?;

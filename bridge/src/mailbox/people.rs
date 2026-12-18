@@ -3,13 +3,13 @@
 use super::{Mailbox, RemoteSlot};
 use crate::layout::{self, byte, len};
 use crate::text::{self, ChatSize, NAME_BYTES, ROW_BYTES, TEXT_END};
-use b3313_protocol::{Outfit, Role};
+use b3313_protocol::{GameSettings, Outfit, Role};
 use std::io;
 
-/// `people`, written by the bridge: the local player's role, each remote slot's role, three
-/// spare bytes, the local player's name and each remote slot's, the order to put names over
-/// Marios in, four spare bytes, then the sequence. Who the players are is written apart from
-/// the order, which changes as they move, under the same sequence.
+/// `people`, written by the bridge: the local player's role, each remote slot's role, the
+/// three bytes of the session's game settings, the local player's name and each remote slot's,
+/// the order to put names over Marios in, four spare bytes, then the sequence. Who the players
+/// are is written apart from the order, which changes as they move, under the same sequence.
 pub(super) const PEOPLE_ADDRESS: u32 = super::MAILBOX_ADDRESS + layout::MAILBOX_PEOPLE_OFFSET;
 const PEOPLE_RECORD_SIZE: usize = len::PEOPLE_NAME_ORDER_OFFSET;
 const NAME_ORDER_ADDRESS: u32 = PEOPLE_ADDRESS + layout::PEOPLE_NAME_ORDER_OFFSET;
@@ -30,6 +30,10 @@ const _: () = assert!(
 );
 pub(super) const PEOPLE_SEQUENCE_OFFSET: u32 = layout::PEOPLE_SEQUENCE_OFFSET;
 const PEOPLE_LOCAL_NAME_OFFSET: usize = len::PEOPLE_LOCAL_NAME_OFFSET;
+const PEOPLE_SETTINGS_OFFSET: usize = len::PEOPLE_SETTINGS_OFFSET;
+/// The bytes of `settings` in `struct MpPeople`, before the local name.
+const SETTINGS_BYTES: usize = PEOPLE_LOCAL_NAME_OFFSET - PEOPLE_SETTINGS_OFFSET;
+const _: () = assert!(SETTINGS_BYTES == 3);
 /// In a player's byte of `struct MpPeople`, beside the role in its low bits: that the high
 /// four bits are the outfit they wear. Clear, as in a slot nobody is in, the game draws its own.
 const PERSON_DRESSED: u8 = byte::PERSON_DRESSED;
@@ -77,6 +81,7 @@ impl<M: crate::ram::ProcessMemory> Mailbox<'_, M> {
         &self,
         local: &Person<'_>,
         others: &[(RemoteSlot, Person<'_>)],
+        settings: GameSettings,
     ) -> io::Result<()> {
         // A slot nobody is in has no name: only the end code, as every byte of a name's field
         // after its characters is.
@@ -99,6 +104,14 @@ impl<M: crate::ram::ProcessMemory> Mailbox<'_, M> {
             let index = usize::from(slot.index());
             let name_at = PEOPLE_NAMES_OFFSET + index * NAME_BYTES;
             put(len::PEOPLE_ROLES_OFFSET + index, name_at, person);
+        }
+        // The three bytes beside the roles are the settings: the flags, the knockback, and a
+        // byte the game does not read.
+        let [flags, knockback] = settings.encode();
+        if let Some(bytes) =
+            record.get_mut(PEOPLE_SETTINGS_OFFSET..PEOPLE_SETTINGS_OFFSET + SETTINGS_BYTES)
+        {
+            bytes.copy_from_slice(&[flags, knockback, 0]);
         }
         self.write_guarded(
             PEOPLE_ADDRESS,

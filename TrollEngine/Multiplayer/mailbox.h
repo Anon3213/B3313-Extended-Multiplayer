@@ -368,11 +368,17 @@ struct MpCoinRing {
 // `ping` is the local player's round trip to the server, in milliseconds, as text the list of
 // players shows beside them; empty, as from a bridge of before, it shows none. The bridge
 // writes it apart from the rest too. The others' round trips are the server's alone.
+//
+// `settings` is how the session's host has the game play (`Packet::Settings`), as the bridge
+// writes it with the rest: byte 0 has a bit set for each choice that is not the usual one (1:
+// no bumping, 2: stay in the level after a star, 4: pause anywhere, 8: skip the intro, 16: no
+// nametags), byte 1 is the knockback (0 normal, 1 weak, 2 strong) and byte 2 is 0, unused.
+// A bridge that was sent none writes 0 in all three, the game as it plays alone.
 #define MP_PING_BYTES 4
 struct MpPeople {
     /*0x000*/ u8 localRole;
     /*0x001*/ u8 roles[MP_PLAYER_SLOTS];
-    /*0x011*/ u8 pad[3];
+    /*0x011*/ u8 settings[3];
     /*0x014*/ u8 localName[MP_NAME_BYTES];
     /*0x028*/ u8 names[MP_PUPPETS][MP_NAME_BYTES];
     /*0x154*/ u8 nameOrder[MP_PLAYER_SLOTS];

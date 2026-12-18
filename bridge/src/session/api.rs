@@ -7,7 +7,9 @@ use crate::client::Playing;
 use crate::text::ChatSize;
 use b3313_protocol::metrics::LinkReport;
 use b3313_protocol::secure::PublicKey;
-use b3313_protocol::{Claim, HitKind, Outfit, PlayerId, RemoveReason, RosterEntry, Rules, Terms};
+use b3313_protocol::{
+    Claim, GameSettings, HitKind, Outfit, PlayerId, RemoveReason, RosterEntry, Rules, Terms,
+};
 use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -171,6 +173,10 @@ pub enum Event {
     /// everything is until the server says otherwise. The bridge obeys it itself; whoever
     /// shows the session only learns of it.
     Rules(Rules),
+    /// How the game plays in the session, each time the server says it is other than the bridge
+    /// knew: as the game plays alone until the server says otherwise. The bridge gives it to
+    /// the game itself; whoever shows the session only learns of it.
+    GameSettings(GameSettings),
     /// The game's memory can no longer be read where it was found, though its emulator runs:
     /// the emulator closed the game, or is loading it again. The bridge looks for it there,
     /// with the player away to the others meanwhile. `LOOKING_FOR_GAME` puts it in words.
