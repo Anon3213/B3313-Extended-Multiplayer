@@ -447,6 +447,8 @@ the **Players** page). The panel's **Players** and **Bans** pages do the same wi
 | `mod <player>`, `unmod <player>` | Makes a player a moderator, or an ordinary player again |
 | `host <player>` | Makes a player the host |
 | `forbid <rule>`, `allow <rule>` | Turns a rule off, or allows it again: `warps`, `bots`, `hits` (see [Warps, bots and hits](#warps-bots-and-hits)), `mods` or `modwrites` (see [Mods](#mods)) |
+| `settings` | Says how the game plays in the session: bumping, knockback, what a star does, pausing anywhere and nametags |
+| `setting <name> <value>` | Changes one of those, as the host's `/setting` does: `bumping`, `knockback`, `on_star`, `pause_anywhere` or `nametags` (see [How the game plays](#how-the-game-plays)) |
 | `hide [player] [30s] [3m]`, `race [10m] [new] [many]`, `hunt [players] [2 runners] [3 stars] [1 life] [20m]`, `whereami [3 rounds] [15s] [4m]`, `tag [player] [3m]`, `endgame` | Starts a game of hide-and-seek, a race to one star, a hunt, "Where am I?" or tag, or ends the one being played (see [Games](#games)) |
 | `timer [start \| stop \| reset]` | Says what the session's timer reads and each player's stars since it was reset, or starts it, stops it, or sets it back to 0:00, running, with stars counted afresh |
 | `say <message>` | Sends a message to everyone as `[Server]` |
@@ -469,8 +471,8 @@ it lets the network in again.
 To mean one version's session, begin the command with that version's word: `a2ae kick 3`,
 `v102h3 list`, `v102h3ua say back in five`, `a2ae end`.
 
-- Without a word, `list`, `status`, `say`, `reset`, `reset stars`, `allow` and `forbid` are
-  for every session.
+- Without a word, `list`, `status`, `say`, `reset`, `reset stars`, `allow`, `forbid` and
+  `setting` are for every session.
 - A command that names a player by number needs the word only while players of more than one
   version are there, since each session has its own numbers. The server then asks for it. A
   player named by name is found in whichever session they are in. `hide`, `race`, `hunt`,
