@@ -84,10 +84,10 @@ pub(crate) struct People {
     shown: u8,
     hide_at: Option<Instant>,
     /// How the player has the game show the chat, the minimap and the timer, and the keys for
-    /// them; and the same once the player changed any of it in the recompiled game's menu,
-    /// until the session asks.
+    /// them; and the same once the player changed any of it in the recompiled game's menu, with
+    /// how it was before, until the session asks.
     personal: Personal,
-    personal_set: Option<Personal>,
+    personal_set: Option<(Personal, Personal)>,
     /// The recompiled game's menu, as it was last told and said of itself.
     menu: game_menu::Menu,
     /// Whether the player has been told in the game of the keys there.
@@ -386,15 +386,24 @@ impl People {
             self.timer.show(now.timer);
             self.told_game = None;
         }
+        let before = self
+            .personal_set
+            .map_or(self.personal, |(_, before)| before);
         self.personal = now;
-        self.personal_set = Some(now);
+        self.personal_set = Some((now, before));
     }
 
     /// The player's settings, if they changed any in the recompiled game's menu since the last
-    /// call: the keys and the mouse are then to be read by them, and whoever keeps the settings
-    /// told.
-    pub(crate) const fn take_personal(&mut self) -> Option<Personal> {
+    /// call, and as they were at that call: whoever keeps the settings is to be told, and the
+    /// keys and the mouse read by them where those changed.
+    pub(crate) const fn take_personal(&mut self) -> Option<(Personal, Personal)> {
         self.personal_set.take()
+    }
+
+    /// A game linked anew: its menu is closed until it says otherwise, whatever the one before
+    /// it last said.
+    pub(crate) fn game_linked_anew(&mut self) {
+        self.menu = game_menu::Menu::default();
     }
 
     /// Whether the recompiled game's menu is open, and the keys and the mouse its own.
@@ -1964,8 +1973,8 @@ mod tests {
             assert_eq!(people.take_tracks().len(), 1);
             assert_eq!(people.take_map_toggles(), [super::MapToggle::To(false)]);
             assert_eq!(
-                people.take_personal().map(|personal| personal.minimap),
-                Some(false)
+                (people.take_personal()).map(|(now, before)| (now.minimap, before.minimap)),
+                Some((false, true))
             );
             assert_eq!(people.take_personal(), None);
             Ok::<_, io::Error>(())

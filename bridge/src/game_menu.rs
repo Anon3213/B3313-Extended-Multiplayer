@@ -117,11 +117,12 @@ impl Personal {
                 chat_seconds: value,
                 ..self
             },
-            SET_CHAT_KEY => Self {
+            // One key cannot do both: the chat's would always win.
+            SET_CHAT_KEY if key?.is_none() || key? != self.map_key => Self {
                 chat_key: key?,
                 ..self
             },
-            SET_MAP_KEY => Self {
+            SET_MAP_KEY if key?.is_none() || key? != self.chat_key => Self {
                 map_key: key?,
                 ..self
             },
@@ -300,6 +301,7 @@ mod tests {
             (SET_CHAT_LINES, 7),
             (SET_CHAT_KEY, b'/'),
             (SET_MAP_KEY, 0xE9),
+            (SET_MAP_KEY, b't'),
             (99, 1),
         ] {
             assert_eq!(with(setting, value), None, "{setting} {value}");

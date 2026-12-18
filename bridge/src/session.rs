@@ -230,10 +230,16 @@ fn heed_personal(
     people: &mut People,
     events: &mut impl FnMut(Event),
 ) {
-    if let Some(personal) = people.take_personal() {
+    let Some((personal, before)) = people.take_personal() else {
+        return;
+    };
+    // Opened anew only for what they read by: opening may fail, and leave the chat's key dead.
+    let read_by =
+        |settings: Personal| (settings.chat_key, settings.map_key, settings.chat_on_hover);
+    if read_by(personal) != read_by(before) {
         (*keyboard, *pointer) = player_devices(pid, personal);
-        events(Event::Personal(personal));
     }
+    events(Event::Personal(personal));
 }
 
 /// What the session reads of the player at the PC: the keyboard, for a player who types in the
@@ -840,8 +846,11 @@ fn tell_game_chat(
         for line in for_mods {
             mods.send_chat_command(&line);
         }
-        people.take_from_menu(mods.take_from_menu(), connection);
         let whole = mods.take_chat_owed();
+        if whole {
+            people.game_linked_anew();
+        }
+        people.take_from_menu(mods.take_from_menu(), connection);
         let mut frames = people.game_frames(whole, over_chat, me, now);
         if mods.knows_menu() {
             if whole {

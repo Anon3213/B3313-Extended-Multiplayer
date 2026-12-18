@@ -126,6 +126,9 @@ const KIND_MENU_OPEN: u8 = 14;
 /// The most of the menu's acts kept from one turn to the next: a person does far fewer, and
 /// past these the rest are let go.
 const MENU_ACTS_MOST: usize = 32;
+/// The most lines for the chat among them: a person presses one button at a time, and a line is
+/// sent to the whole session.
+const MENU_SAYS_MOST: usize = 2;
 /// The slot a `Players` row names for the game's own player.
 const OWN_ROW: u8 = 255;
 /// The most bytes of what follows a name in a `Players` row: " 120* 1:23:45" fits.
@@ -548,10 +551,8 @@ pub(crate) fn menu_lists_frame(game: u8) -> Vec<u8> {
 /// Fails for such a frame with another shape than its kind's.
 fn menu_act(frame: &[u8]) -> io::Result<Option<FromGame>> {
     Ok(Some(match *frame {
-        [KIND_SAY, ref line @ ..] => {
-            let line = std::str::from_utf8(line).map_err(io::Error::other)?;
-            FromGame::Say(line.to_owned())
-        }
+        // A line cut within a letter keeps the rest: the chat takes plain characters alone anyway.
+        [KIND_SAY, ref line @ ..] => FromGame::Say(String::from_utf8_lossy(line).into_owned()),
         [KIND_SET, setting, value] => FromGame::Set(Change { setting, value }),
         [KIND_MENU_OPEN, open @ (0 | 1)] => FromGame::Open(open == 1),
         [KIND_SET | KIND_MENU_OPEN, ..] => {
@@ -849,17 +850,33 @@ impl ModLink {
             if self.game_version >= MENU_VERSION
                 && let Some(act) = menu_act(&frame)?
             {
-                // Whether it is open is kept whatever waits: one lost would leave the keys away
-                // from the chat.
-                if self.menu_acts.len() < MENU_ACTS_MOST || matches!(act, FromGame::Open(_)) {
-                    self.menu_acts.push(act);
-                }
+                self.keep_menu_act(act);
                 continue;
             }
             let message = ModMessage::from_bytes(&frame).map_err(io::Error::other)?;
             self.take_from_game(message)?;
         }
         Ok(())
+    }
+
+    /// Keeps what the player did in the menu, within bounds a person never reaches: lines up to
+    /// `MENU_SAYS_MOST` and all of it up to `MENU_ACTS_MOST`, until the session asks. Whether
+    /// the menu is open is always kept, the newest in place of one before it, as one lost would
+    /// leave the keys away from the chat.
+    fn keep_menu_act(&mut self, act: FromGame) {
+        if matches!(act, FromGame::Open(_)) {
+            self.menu_acts
+                .retain(|kept| !matches!(kept, FromGame::Open(_)));
+            self.menu_acts.push(act);
+            return;
+        }
+        let says = (self.menu_acts.iter())
+            .filter(|kept| matches!(kept, FromGame::Say(_)))
+            .count();
+        let room = self.menu_acts.len() < MENU_ACTS_MOST;
+        if room && (says < MENU_SAYS_MOST || !matches!(act, FromGame::Say(_))) {
+            self.menu_acts.push(act);
+        }
     }
 
     /// A game proved itself: it is told its number, and whatever an earlier one ran is left
