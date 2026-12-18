@@ -36,12 +36,12 @@ pub struct Release {
 
 /// The release this bridge downloads.
 pub const RELEASE: Release = Release {
-    version: "0.4.0",
-    url: "https://github.com/Anon3213/B3313-Recompiled/releases/download/v0.4.0/\
-          B3313Recompiled-0.4.0-windows-x64.zip",
-    size: 17_501_383,
-    sha256: "5f626bb3771b13b978880bd0270dda9608056a297219a8ae4207c56ba3c0b5b5",
-    folder: "B3313Recompiled-0.4.0-windows-x64",
+    version: "0.5.0",
+    url: "https://github.com/Anon3213/B3313-Recompiled/releases/download/v0.5.0/\
+          B3313Recompiled-0.5.0-windows-x64.zip",
+    size: 17_689_231,
+    sha256: "3ecbfb598cee9798e03e1b16faec823e56c4984a6ec6d95935abe9f196782f17",
+    folder: "B3313Recompiled-0.5.0-windows-x64",
     // All three versions, each as the multiplayer ROM this program's patches make.
     plays: &[1, 2, 3],
 };

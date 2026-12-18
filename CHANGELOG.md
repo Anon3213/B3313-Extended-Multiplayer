@@ -13,7 +13,11 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.7.x versions
 play together, and the next that does not will be 0.8.0.
 
-## Not yet released
+## 0.7.1
+
+Plays with 0.7.0. The game patches are new, and the panel builds the multiplayer ROMs again;
+B3313 Recompiled 0.5.0, which the panel now downloads, plays only these new ROMs, and its
+earlier releases only those of 0.7.0.
 
 - **Game settings, as sm64coopdx's host settings.** A session's host (`/setting`), its server's
   owner (`setting` at the console) and the server's settings file decide whether players push
