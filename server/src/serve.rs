@@ -383,11 +383,18 @@ fn receive_waiting(
         let data = buffer.get(..length).unwrap_or_default();
         for reply in gate.receive(sessions, from, data, Instant::now()) {
             // UDP gives no delivery promise anyway; the client resends Hello.
-            let _ = socket.send_to(&reply, from);
-            sessions.record_sent(from, reply.len());
+            send_counted(socket, sessions, from, &reply);
         }
     }
     Ok(false)
+}
+
+/// Sends `datagram` to `to` and counts it as sent to that player if it went. A failed send is
+/// not an error: UDP promises no delivery, and every message that matters is sent again.
+fn send_counted(socket: &UdpSocket, sessions: &mut Sessions, to: SocketAddr, datagram: &[u8]) {
+    if let Ok(sent) = socket.send_to(datagram, to) {
+        sessions.record_sent(to, sent);
+    }
 }
 
 /// A tick's messages gathered for each receiver, in the order the receivers first appear and
@@ -471,8 +478,7 @@ pub fn serve_with_console(
             let rate_limited = gate.take_rate_limited();
             for (address, messages) in by_receiver(sessions.tick(now)) {
                 for sealed in gate.seal_all(address, &messages) {
-                    let _ = socket.send_to(&sealed, address);
-                    sessions.record_sent(address, sealed.len());
+                    send_counted(socket, sessions, address, &sealed);
                 }
             }
             gate.forget_departed(sessions, now);
