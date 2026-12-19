@@ -488,7 +488,7 @@ impl SettingsForm {
     /// the file cannot be written.
     pub fn save_as(&mut self, path: &Path) -> Result<(), String> {
         let config = self.config()?;
-        crate::preferences::replace_file(path, &config.format())
+        b3313_bridge::files::replace_file(path, &config.format())
             .map_err(|error| format!("cannot save {}: {error}", path.display()))?;
         self.path = Some(path.to_owned());
         self.saved = self.values.clone();

@@ -11,6 +11,7 @@ use crate::sort::{Sort, SortOrder};
 use crate::system;
 use crate::theme::{Mode, ThemeName};
 use crate::zoom::Zoom;
+use b3313_bridge::files::replace_file;
 use b3313_bridge::server_mods::{self, Choices, Taking};
 use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{
@@ -733,8 +734,6 @@ impl Preferences {
         written.map_err(|error| format!("could not save the panel's preferences: {error}"))
     }
 }
-
-pub use b3313_bridge::files::replace_file;
 
 /// Where the panel keeps its preferences: in its folder (`files::folder`), in the user's roaming
 /// application data on Windows and their data folder on Linux. None where there is no such
