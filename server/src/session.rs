@@ -257,7 +257,7 @@ impl Session {
     }
 
     fn id(index: usize) -> Option<PlayerId> {
-        PlayerId::new(u8::try_from(index).ok()?)
+        PlayerId::from_index(index)
     }
 
     /// The world owner: the longest-present player, whose world the session adopts. Not the
@@ -401,11 +401,12 @@ impl Session {
         self.timer_turn(now);
 
         self.tick = self.tick.wrapping_add(1);
+        let resend = self.tick.is_multiple_of(WORLD_RESEND_TICKS);
+        let quiet_resend = self.tick.is_multiple_of(QUIET_RESEND_TICKS);
         let mut outgoing = self.snapshots();
         if let Some(world) = &self.world
-            && self.tick.is_multiple_of(WORLD_RESEND_TICKS)
+            && resend
         {
-            let quiet_resend = self.tick.is_multiple_of(QUIET_RESEND_TICKS);
             for player in self.players.iter_mut().flatten() {
                 if take_resend(&mut player.world_resends) || quiet_resend {
                     outgoing.push((player.address, Packet::World(world.clone())));
@@ -413,8 +414,6 @@ impl Session {
             }
         }
         self.forget_coins_of_empty_levels();
-        let resend = self.tick.is_multiple_of(WORLD_RESEND_TICKS);
-        let quiet_resend = self.tick.is_multiple_of(QUIET_RESEND_TICKS);
         outgoing.extend(self.news_for_each((resend, quiet_resend), now));
         outgoing.extend(self.object_updates(now));
         outgoing.extend(self.progress_updates());
