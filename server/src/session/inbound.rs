@@ -14,7 +14,7 @@ use crate::{Event, HitRejection};
 
 use b3313_protocol::{
     Coin, Features, Hit, Hurt, Interaction, Packet, PlayerState, Progress, Rule, Sighting,
-    StarNews, Stream, UNCOUNTED_COIN, Whereabouts,
+    StarNews, Stream, UNCOUNTED_COIN, Whereabouts, is_newer_sequence,
 };
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -123,9 +123,7 @@ impl Session {
                     // A report the network delivered after a later one: what it says is gone
                     // is still gone, but its states are older than those already taken, and
                     // would bring back an enemy removed since.
-                    let is_newest = player.objects_reported.is_none_or(|last| {
-                        (1..u32::MAX / 2).contains(&sequence.wrapping_sub(last))
-                    });
+                    let is_newest = is_newer_sequence(sequence, player.objects_reported);
                     if is_newest {
                         player.objects_reported = Some(sequence);
                     }

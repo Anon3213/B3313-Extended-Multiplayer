@@ -309,6 +309,13 @@ pub fn is_newer_id(id: u16, last: Option<u16>) -> bool {
     last.is_none_or(|last| (1..u16::MAX / 2).contains(&id.wrapping_sub(last)))
 }
 
+/// Reports whether sequence number `sequence` comes after `last`, allowing for wrapping: it is
+/// newer if less than half the range ahead. Every sender numbers its sends this way.
+#[must_use]
+pub fn is_newer_sequence(sequence: u32, last: Option<u32>) -> bool {
+    last.is_none_or(|last| (1..u32::MAX / 2).contains(&sequence.wrapping_sub(last)))
+}
+
 /// A player's number in the session, always below `MAX_PLAYERS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlayerId(u8);

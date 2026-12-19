@@ -13,7 +13,7 @@
 use crate::interpolation::SenderClock;
 use crate::layout::len;
 use b3313_protocol::objects::{is_child_name, object_id};
-use b3313_protocol::{ObjectState, ObjectUpdate, PlayerId, TICK_INTERVAL};
+use b3313_protocol::{ObjectState, ObjectUpdate, PlayerId, TICK_INTERVAL, is_newer_sequence};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -203,7 +203,7 @@ impl ObjectMotion {
             track.owner = update.owner;
             track.states.clear();
         } else if !track.states.is_empty()
-            && !(1..u32::MAX / 2).contains(&update.sequence.wrapping_sub(track.newest))
+            && !is_newer_sequence(update.sequence, Some(track.newest))
         {
             return;
         }

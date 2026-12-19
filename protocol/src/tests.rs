@@ -6,7 +6,7 @@ use super::{
     PlayerId, PlayerSet, PlayerState, PlayerUpdate, Position, Progress, Race, RejectReason,
     RemoveReason, Role, RosterEntry, RoundPhase, Rule, Rules, Sighting, Star, StarNews, Stream,
     Tag, TagPhase, Terms, Timer, UNCOUNTED_COIN, WORLD_INPUTS_SIZE, WhereAmI, Whereabouts,
-    WorldInputs, is_newer_id,
+    WorldInputs, is_newer_id, is_newer_sequence,
 };
 use super::{Features, MAX_BUNDLE_SIZE, bundle, unbundle};
 
@@ -83,6 +83,18 @@ fn hit_ids_count_as_newer_across_the_wrap_but_not_backwards() {
     assert!(is_newer_id(0, Some(u16::MAX)));
     assert!(!is_newer_id(5, Some(5)));
     assert!(!is_newer_id(4, Some(5)));
+}
+
+#[test]
+fn sequence_numbers_count_as_newer_up_to_half_the_range_ahead() {
+    assert!(is_newer_sequence(0, None));
+    assert!(is_newer_sequence(6, Some(5)));
+    assert!(is_newer_sequence(0, Some(u32::MAX)));
+    assert!(!is_newer_sequence(5, Some(5)));
+    assert!(!is_newer_sequence(4, Some(5)));
+    // The furthest ahead still taken as newer, and the first taken as a late one instead.
+    assert!(is_newer_sequence(u32::MAX / 2 - 1, Some(0)));
+    assert!(!is_newer_sequence(u32::MAX / 2, Some(0)));
 }
 
 #[test]

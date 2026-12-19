@@ -12,6 +12,7 @@
 
 use b3313_protocol::{
     PLAYER_STATE_SIZE, PlayerId, PlayerState, PlayerUpdate, SESSION_SIZE, TICK_INTERVAL,
+    is_newer_sequence,
 };
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -272,10 +273,7 @@ impl Track {
         if (FROM_ANOTHER_SENDER..u32::MAX / 2).contains(&behind) {
             *self = Self::default();
         }
-        let is_newer = self
-            .newest
-            .is_none_or(|newest| (1..u32::MAX / 2).contains(&sequence.wrapping_sub(newest)));
-        if !is_newer {
+        if !is_newer_sequence(sequence, self.newest) {
             return;
         }
         self.newest = Some(sequence);
