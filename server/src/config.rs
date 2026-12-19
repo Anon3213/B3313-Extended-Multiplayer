@@ -458,6 +458,19 @@ pub fn without_mark(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
+/// The lines of a settings or ban file that say something, each with its line number from 1:
+/// a `#` and what follows it are a comment, and blank lines are skipped. The two files are read
+/// alike, so that what one accepts the other does.
+pub fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    without_mark(text)
+        .lines()
+        .enumerate()
+        .filter_map(|(index, raw)| {
+            let content = raw.split('#').next().unwrap_or_default().trim();
+            (!content.is_empty()).then_some((index + 1, content))
+        })
+}
+
 impl Config {
     /// Reads settings from `text`; anything not set keeps its default.
     ///
@@ -466,13 +479,8 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let mut config = Self::default();
         let mut seen: Vec<&str> = Vec::new();
-        for (index, raw) in without_mark(text).lines().enumerate() {
-            let line = index + 1;
+        for (line, content) in content_lines(text) {
             let error = |message: String| ConfigError { line, message };
-            let content = raw.split('#').next().unwrap_or_default().trim();
-            if content.is_empty() {
-                continue;
-            }
             let (key, value) = content
                 .split_once('=')
                 .ok_or_else(|| error("expected key = value".to_owned()))?;

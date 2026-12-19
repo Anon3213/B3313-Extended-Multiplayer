@@ -14,13 +14,7 @@ use std::path::{Path, PathBuf};
 /// # Errors
 /// Fails, naming the line, on anything that is not an IP address.
 pub fn parse_bans(text: &str) -> Result<Vec<IpAddr>, ConfigError> {
-    crate::config::without_mark(text)
-        .lines()
-        .enumerate()
-        .filter_map(|(index, raw)| {
-            let content = raw.split('#').next().unwrap_or_default().trim();
-            (!content.is_empty()).then_some((index + 1, content))
-        })
+    crate::config::content_lines(text)
         .map(|(line, content)| {
             content.parse().map_err(|_| ConfigError {
                 line,
