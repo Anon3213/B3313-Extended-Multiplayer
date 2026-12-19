@@ -264,14 +264,28 @@ fn serve_until_stopped(source: Source) -> Result<(), Box<dyn Error>> {
                 out.note(Kind::Problem, &why);
             }
         };
-        match serve_with_console(&socket, config, &STOP, &received, log)? {
-            Stopped::Restarting => {
+        match serve_with_console(&socket, config, &STOP, &received, log) {
+            Ok(Stopped::Restarting) => {
                 let pending = lock(&shared.pending).take();
                 config = pending.map_or(current, |loaded| apply_restart(&shared, loaded));
                 let text = format!("Restarted.\n{}", lock(&shared.reaching).describe());
                 lock(&shared.out).note(Kind::Session, &text);
             }
             stopped => break stopped,
+        }
+    };
+    // The router's port is given back however the server stops: a port left open stays so until
+    // its lease runs out, and for good on a router that opens ports only for good.
+    let close_port = || {
+        if let Some(map) = lock(&shared.reaching).take_port() {
+            map.close();
+        }
+    };
+    let stopped = match stopped {
+        Ok(stopped) => stopped,
+        Err(error) => {
+            close_port();
+            return Err(error.into());
         }
     };
     let said = match stopped {
@@ -281,9 +295,7 @@ fn serve_until_stopped(source: Source) -> Result<(), Box<dyn Error>> {
         }
     };
     lock(&shared.out).note(Kind::Session, said);
-    if let Some(map) = lock(&shared.reaching).take_port() {
-        map.close();
-    }
+    close_port();
     Ok(())
 }
 
