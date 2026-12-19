@@ -18,6 +18,10 @@ play together, and the next that does not will be 0.8.0.
 - The panel's preferences are saved as it closes even when a save while it ran failed (the file
   held open by another program, say): before, that change was lost after its one message.
 - A player's outbound rate in the panel counts only the datagrams the server could send.
+- `b3313-server` gives back the port it had the router open when it stops on an error too, not
+  only when it is stopped: before, the port stayed open until its lease ran out.
+- Chat lines a write to the game's memory failed to show are shown once it can be written again,
+  in their order, rather than lost.
 
 ## 0.7.1
 
