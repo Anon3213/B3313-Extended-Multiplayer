@@ -22,6 +22,10 @@ play together, and the next that does not will be 0.8.0.
   only when it is stopped: before, the port stayed open until its lease ran out.
 - Chat lines a write to the game's memory failed to show are shown once it can be written again,
   in their order, rather than lost.
+- The panel downloads B3313 Recompiled 0.6.0: less input lag from a controller, each stick and
+  trigger tuned on its own, button pictures as the controller labels them, menu changes that
+  count at once, and the A that closes its menu kept from the game. It plays the same ROMs as
+  0.5.0.
 
 ## 0.7.1
 
