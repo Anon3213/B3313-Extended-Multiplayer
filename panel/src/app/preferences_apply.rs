@@ -169,10 +169,10 @@ impl Panel {
         .detach();
     }
 
-    /// Writes the preferences now if they changed since they were last written, as the panel
-    /// closes: a write left waiting would never be made.
+    /// Writes the preferences now if the file is behind them, as the panel closes: a write left
+    /// waiting would never be made, and one that failed would leave the change lost.
     pub(super) fn flush_preferences(&mut self) {
-        if self.preferences_file.changed.take().is_none() {
+        if !self.preferences_file.take_unwritten() {
             return;
         }
         if let Some(path) = preferences::path() {
@@ -209,6 +209,15 @@ impl PreferencesFile {
             unread,
             ..Self::default()
         }
+    }
+
+    /// Whether the file is behind the preferences, ending any wait for a timed write. It is
+    /// behind while a change waits, and also while the last snapshot taken is not written: a
+    /// timed write that failed, or one still under way, which the close must not count on.
+    fn take_unwritten(&mut self) -> bool {
+        let waiting = self.changed.take().is_some();
+        let written = *self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting || written < self.taken
     }
 
     /// `preferences` as they are now, numbered after every snapshot taken before.
@@ -294,6 +303,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         written?;
         assert_eq!(kept?, "Kept");
+        Ok(())
+    }
+
+    #[test]
+    fn preferences_a_timed_write_failed_to_save_are_still_written_as_the_panel_closes()
+    -> Result<(), String> {
+        let blocked = std::env::temp_dir().join(format!("b3313-unflushed-{}", std::process::id()));
+        std::fs::write(&blocked, "").map_err(|error| error.to_string())?;
+        let mut file = PreferencesFile::new(false);
+        // A timed write, which has taken the change it waited for (`changed` is `None`).
+        let failed = file
+            .snapshot(&named("Lost"))
+            .write(&blocked.join("panel.conf"));
+        let _ = std::fs::remove_file(&blocked);
+        assert!(failed.is_err(), "{failed:?}");
+        assert!(file.take_unwritten(), "the closing write is passed over");
+
+        // Once a later snapshot is written, nothing is left for the close.
+        let folder = std::env::temp_dir().join(format!("b3313-flushed-{}", std::process::id()));
+        let written = file
+            .snapshot(&named("Kept"))
+            .write(&folder.join("panel.conf"));
+        let _ = std::fs::remove_dir_all(&folder);
+        written?;
+        assert!(!file.take_unwritten());
         Ok(())
     }
 }
