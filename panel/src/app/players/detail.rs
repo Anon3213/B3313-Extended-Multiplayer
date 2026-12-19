@@ -1,7 +1,7 @@
 //! One player's details, opened from their row: their link over time, what they did, and the
 //! buttons to copy their address or details and to change their role.
 
-use super::super::overview::{activity_row, hint};
+use super::super::overview::activity_row;
 use super::super::{Panel, Selected, page_frame};
 use super::{FLAGS_MEANING, GAP_MEANING, LOSS_MEANING, moderation_buttons, player_name};
 use crate::app::messages::ToastTone;
@@ -9,7 +9,7 @@ use crate::dashboard::{Dashboard, Kind, PlayerRow, Seat};
 use crate::format::{byte_rate, clock, millis, scale_millis, scale_percent};
 use crate::icons::{IconName, icon};
 use crate::theme::{Theme, scaled};
-use crate::widgets::{Button, Stat, Tone, Trend, banner, card, card_header, stat_tile};
+use crate::widgets::{Button, Stat, Tone, Trend, banner, card, card_header, hint, stat_tile};
 use b3313_protocol::Role;
 use b3313_server::health::{self, Health};
 use gpui::{AnyElement, App, ClipboardItem, Context, div, prelude::*};

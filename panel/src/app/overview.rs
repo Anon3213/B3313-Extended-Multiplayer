@@ -13,7 +13,7 @@ use crate::overview_layout::{PanelKind, PanelState};
 use crate::theme::{MONO, Theme, scaled};
 use crate::widgets::{
     Button, FocusRing as _, OneLine as _, Stat, Tip, Tone, Trend, badge, banner, card_header, dot,
-    stat_tile,
+    hint, label, stat_tile,
 };
 use b3313_protocol::invite::Invite;
 use b3313_protocol::secure::join_code;
@@ -839,19 +839,4 @@ pub(super) fn kind_chip(
         .child(kind.label())
         .children(count.map(|count| div().text_color(theme.text_faint).child(count.to_string())))
         .into_any_element()
-}
-
-pub(super) fn label(theme: &Theme, text: &str) -> gpui::Div {
-    div()
-        .text_size(scaled(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text)
-        .child(text.to_owned())
-}
-
-pub(super) fn hint(theme: &Theme, text: &str) -> gpui::Div {
-    div()
-        .text_size(scaled(12.))
-        .text_color(theme.text_muted)
-        .child(text.to_owned())
 }

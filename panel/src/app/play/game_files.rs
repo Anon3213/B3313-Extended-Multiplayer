@@ -5,13 +5,14 @@ mod recomp;
 mod tests;
 
 use crate::app::messages::ToastTone;
-use crate::app::overview::{hint, label};
 use crate::app::{Panel, before_dialog, dialog_answer, display_name};
 use crate::emulator::Change;
 use crate::game_setup;
 use crate::icons::IconName;
 use crate::theme::{Theme, scaled};
-use crate::widgets::{Button, FocusRing as _, OneLine as _, Tip, Tone, card, card_header, dot};
+use crate::widgets::{
+    Button, FocusRing as _, OneLine as _, Tip, Tone, card, card_header, dot, hint, label,
+};
 use b3313_protocol::Outfit;
 use gpui::{AnyElement, Context, Div, PathPromptOptions, SharedString, Window, div, prelude::*};
 #[cfg(windows)]

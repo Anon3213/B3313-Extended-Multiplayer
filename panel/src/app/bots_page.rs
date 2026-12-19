@@ -3,7 +3,6 @@
 
 use super::closing;
 use super::messages::ToastTone;
-use super::overview::{hint, label};
 use super::play::PlayState;
 use super::preferences_page::choice;
 use super::{Page, Panel, page_frame};
@@ -14,7 +13,7 @@ use crate::join::Request;
 use crate::page_layout::ArrangedPage;
 use crate::preferences::server_parts;
 use crate::theme::{MONO, Theme, scaled};
-use crate::widgets::{Button, OneLine as _, Tone, card, card_header, dot, switch};
+use crate::widgets::{Button, OneLine as _, Tone, card, card_header, dot, hint, label, switch};
 use b3313_bridge::bots;
 use b3313_protocol::secure::{PublicKey, join_code};
 use b3313_protocol::{Rule, Rules};

@@ -1,6 +1,5 @@
 //! The panel's own preferences: its look, its alerts, what it does on opening, and its keys.
 
-use super::overview::hint;
 use super::{Panel, SHORTCUTS, page_frame};
 use crate::format::{self, RateUnit};
 use crate::icons::{IconName, icon};
@@ -10,7 +9,7 @@ use crate::preferences::{
 };
 use crate::theme::{MONO, Mode, Theme, ThemeName, scaled};
 use crate::widgets::{
-    Button, FocusRing as _, Tone, TooltipDuration, banner, card, card_header, switch,
+    Button, FocusRing as _, Tone, TooltipDuration, banner, card, card_header, hint, switch,
 };
 use crate::zoom::Zoom;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};

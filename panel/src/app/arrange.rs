@@ -14,7 +14,7 @@ use crate::system;
 use crate::theme::{Theme, scaled};
 use crate::widgets::{
     Button, FocusRing as _, OneLine as _, Tip, Tone, animate, banner, card, card_header,
-    dismiss_tooltips, ease_out,
+    dismiss_tooltips, ease_out, hint, icon_button,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, DragMoveEvent, ElementId, KeyDownEvent, Pixels,
@@ -414,7 +414,7 @@ impl Panel {
                             .flex_col()
                             .gap_2()
                             .child(row)
-                            .child(super::overview::hint(&theme, &dashboard::charts_hint()))
+                            .child(hint(&theme, &dashboard::charts_hint()))
                             .into_any_element()
                     } else {
                         row.into_any_element()
@@ -973,10 +973,7 @@ impl Panel {
                     Some("Tiles sit side by side with the tiles next to them."),
                 ))
                 .when(empty, |card| {
-                    card.child(super::overview::hint(
-                        theme,
-                        "Every panel is on the Overview.",
-                    ))
+                    card.child(hint(theme, "Every panel is on the Overview."))
                 })
                 .children(rows)
                 .into_any_element(),
@@ -1018,32 +1015,6 @@ fn panel_id(what: &str, kind: PanelKind) -> ElementId {
 
 /// How large a panel's chevron and Remove are.
 const PANEL_BUTTON: f32 = 28.;
-
-/// A square icon button `size` across: a panel's chevron and Remove, and the buttons at the
-/// sidebar's foot.
-pub(super) fn icon_button(
-    theme: &Theme,
-    id: impl Into<gpui::ElementId>,
-    glyph: IconName,
-    size: f32,
-) -> Stateful<Div> {
-    let accent = theme.accent;
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(scaled(size))
-        .rounded_md()
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .tab_index(0)
-        .cursor_pointer()
-        .hover(|style| style.bg(theme.hover))
-        .focus_ring(move |style| style.border_color(accent))
-        .child(icon(glyph, 16., theme.text_muted))
-}
 
 #[cfg(test)]
 mod tests {

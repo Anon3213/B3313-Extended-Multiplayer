@@ -7,7 +7,6 @@ mod table;
 mod tests;
 
 use super::chat::{Chat, ChatBox};
-use super::overview::hint;
 use super::server::server_buttons;
 use super::{Panel, page_frame};
 use crate::columns::{self, Widths};
@@ -15,7 +14,7 @@ use crate::dashboard::{PlayerColumn, PlayerRow, Seat};
 use crate::icons::IconName;
 use crate::page_layout::ArrangedPage;
 use crate::theme::{Theme, scaled};
-use crate::widgets::{Button, Tone, card, card_header};
+use crate::widgets::{Button, Tone, card, card_header, hint};
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 use table::{RowLook, player_row, row_actions};
 

@@ -1,14 +1,15 @@
 //! The sidebar: the server's state, the pages and the settings file, in full or as icons. Its
 //! edge is dragged to change its width, or far enough to collapse it.
 
-use super::arrange::icon_button;
 use super::{NOT_SAVED, Page, Panel, display_name, play};
 use crate::format::clock;
 use crate::icons::{IconName, icon};
 use crate::preferences::{self, SIDEBAR_COLLAPSED_WIDTH};
 use crate::system;
 use crate::theme::{BASE_REM, Theme, scaled};
-use crate::widgets::{FocusRing as _, OneLine as _, Tip, badge, dismiss_tooltips, dot, ease_out};
+use crate::widgets::{
+    FocusRing as _, OneLine as _, Tip, badge, dismiss_tooltips, dot, ease_out, icon_button,
+};
 use gpui::{
     AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseMoveEvent, SharedString,
     Stateful, Window, div, prelude::*, px,

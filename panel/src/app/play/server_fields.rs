@@ -3,12 +3,11 @@
 
 use crate::app::Panel;
 use crate::app::messages::ToastTone;
-use crate::app::overview::{hint, label};
 use crate::icons::{IconName, icon};
 use crate::preferences::{SavedServer, server_parts};
 use crate::text_input::TextInput;
 use crate::theme::{MONO, Theme, scaled};
-use crate::widgets::{Button, FocusRing as _, Tip, Tone, card, card_header, switch};
+use crate::widgets::{Button, FocusRing as _, Tip, Tone, card, card_header, hint, label, switch};
 use b3313_protocol::invite::read_invite;
 use b3313_protocol::secure::join_code;
 use gpui::{AnyElement, Context, Div, Entity, div, prelude::*};

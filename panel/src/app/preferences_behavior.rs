@@ -2,7 +2,7 @@
 //! alerts, what it does on opening, and putting every preference back to its default.
 
 use super::Panel;
-use super::overview::{hint, kind_chip};
+use super::overview::kind_chip;
 use super::preferences_page::{choice, setting_row, stepper_value};
 use crate::dashboard::Kind;
 use crate::icons::IconName;
@@ -10,7 +10,7 @@ use crate::preferences::{
     MESSAGE_SECONDS_DEFAULT, MESSAGE_SECONDS_MAX, MESSAGE_SECONDS_MIN, StartPage,
 };
 use crate::theme::{Theme, scaled};
-use crate::widgets::{Button, Tone, card, card_header, switch};
+use crate::widgets::{Button, Tone, card, card_header, hint, switch};
 use b3313_bridge::text::ChatSize;
 use b3313_bridge::typing::{CHAT_LINES_MAX, CHAT_LINES_MIN};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};

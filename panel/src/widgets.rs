@@ -19,7 +19,8 @@ use crate::system;
 use crate::theme::{Theme, scaled};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, DispatchPhase, Div, ElementId,
-    FontWeight, Hsla, MouseDownEvent, SharedString, StyleRefinement, Window, div, prelude::*,
+    FontWeight, Hsla, MouseDownEvent, SharedString, Stateful, StyleRefinement, Window, div,
+    prelude::*,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -206,6 +207,49 @@ pub fn card_header(theme: &Theme, title: &str, detail: Option<&str>) -> Div {
                 .text_color(theme.text_muted)
                 .child(detail.to_owned())
         }))
+}
+
+/// A field's or a group's name, above what it names.
+pub fn label(theme: &Theme, text: &str) -> Div {
+    div()
+        .text_size(scaled(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text)
+        .child(text.to_owned())
+}
+
+/// A line of explanation beneath a field or a group.
+pub fn hint(theme: &Theme, text: &str) -> Div {
+    div()
+        .text_size(scaled(12.))
+        .text_color(theme.text_muted)
+        .child(text.to_owned())
+}
+
+/// A square icon button `size` across: a panel's chevron and Remove, and the buttons at the
+/// sidebar's foot.
+pub fn icon_button(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    glyph: IconName,
+    size: f32,
+) -> Stateful<Div> {
+    let accent = theme.accent;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(scaled(size))
+        .rounded_md()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .tab_index(0)
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.hover))
+        .focus_ring(move |style| style.border_color(accent))
+        .child(icon(glyph, 16., theme.text_muted))
 }
 
 /// A small rounded label, such as a count or a state.

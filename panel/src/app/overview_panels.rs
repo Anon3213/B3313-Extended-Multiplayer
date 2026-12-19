@@ -2,7 +2,7 @@
 //! bans, the settings and recent messages, each with a way to the page that has the rest.
 
 use super::arrange::PanelContent;
-use super::overview::{activity_row, hint, view_log_button};
+use super::overview::{activity_row, view_log_button};
 use super::play::GAME_MEANING;
 use super::players::{moderation_buttons, player_name};
 use super::roles::role_icon;
@@ -12,7 +12,7 @@ use crate::format::{byte_rate, millis};
 use crate::icons::IconName;
 use crate::overview_layout::PanelState;
 use crate::theme::{MONO, Theme, scaled};
-use crate::widgets::{Button, FocusRing as _, OneLine as _, Tip, Tone, badge, card_header};
+use crate::widgets::{Button, FocusRing as _, OneLine as _, Tip, Tone, badge, card_header, hint};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 /// Banned addresses listed before the rest are left to the Bans page.

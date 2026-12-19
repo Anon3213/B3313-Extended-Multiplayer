@@ -2,12 +2,11 @@
 //! player does with them, and their choice of those they were not asked about before.
 
 use super::super::Panel;
-use super::super::overview::hint;
 use super::super::preferences_page::{choice, setting_row};
 use crate::crash::Noted;
 use crate::join::Notice;
 use crate::theme::{Theme, scaled};
-use crate::widgets::{Button, Tone, switch};
+use crate::widgets::{Button, Tone, hint, switch};
 use b3313_bridge::server_mods::{Mine, OfferedMod, Taking};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 

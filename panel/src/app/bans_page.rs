@@ -1,11 +1,10 @@
 //! Banned addresses: adding one, and letting one in again.
 
-use super::overview::{hint, label};
 use super::{Page, Panel, display_name, page_frame};
 use crate::icons::IconName;
 use crate::page_layout::ArrangedPage;
 use crate::theme::{MONO, Theme, scaled};
-use crate::widgets::{Button, Tone, card, card_header, sort_heading};
+use crate::widgets::{Button, Tone, card, card_header, hint, label, sort_heading};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*};
 
 impl Panel {

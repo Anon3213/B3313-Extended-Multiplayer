@@ -2,7 +2,7 @@
 
 use super::column_resize::TableColumn;
 use super::messages::ToastTone;
-use super::overview::{hint, kind_chip, kind_icon};
+use super::overview::{kind_chip, kind_icon};
 use super::{Panel, Selected, before_dialog, dialog_answer, display_name, page_frame};
 use crate::columns::{self, Widths};
 use crate::dashboard::{Dashboard, Kind, LogColumn, LogEntry};
@@ -11,7 +11,7 @@ use crate::sort::{Sort, SortOrder};
 use crate::theme::{MONO, Theme, scaled};
 use crate::widgets::{
     Button, COLUMN_HANDLE_WIDTH, FocusRing as _, OneLine as _, SCROLL_LINE, ScrollKey, Tip, Tone,
-    card, sort_heading,
+    card, hint, sort_heading,
 };
 use gpui::{
     AnyElement, App, Context, FontWeight, KeyDownEvent, ScrollStrategy, SharedString,
