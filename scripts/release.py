@@ -122,7 +122,7 @@ def _build_environment() -> dict[str, str]:
         encoding="utf-8",
     ).stdout.strip()
     # Built from the staged files, which that commit lacks: its crash reports say so.
-    if subprocess.run(("git", "diff", "--cached", "--quiet"), cwd=ROOT, check=False).returncode:
+    if git_differs(ROOT, "--cached"):
         commit += "+staged"
     return {
         **without_build_settings(os.environ),
@@ -135,10 +135,21 @@ def _build_environment() -> dict[str, str]:
     }
 
 
+def git_differs(folder: Path, *options: str) -> bool:
+    """Whether `git diff --quiet` with `options` finds changes in `folder`'s repository. Its
+    exit code is 1 for changes and 0 for none; anything else is git failing, which is raised
+    rather than taken for changes."""
+    command = ("git", "diff", "--quiet", *options)
+    code = subprocess.run(command, cwd=folder, check=False).returncode
+    if code not in (0, 1):
+        raise subprocess.CalledProcessError(code, command)
+    return code == 1
+
+
 def _copy_sources() -> None:
     """Puts the files git tracks, as they are committed or staged, into the release folder:
     a release is built from those, and not from whatever else is in the working folder."""
-    if subprocess.run(("git", "diff", "--quiet"), cwd=ROOT, check=False).returncode:
+    if git_differs(ROOT):
         print("Changes not staged are left out of the release: git add them first.", flush=True)
     if SOURCES.exists():
         shutil.rmtree(SOURCES)

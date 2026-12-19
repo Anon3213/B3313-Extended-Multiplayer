@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from release import (
+    git_differs,
     license_texts,
     linked_crates,
     names_home,
@@ -190,3 +191,27 @@ def test_a_new_run_takes_away_its_releases_earlier_archives_and_no_others(tmp_pa
     remove_earlier_archives(tmp_path, name)
 
     assert sorted(file.name for file in tmp_path.iterdir()) == sorted([another_version, name])
+
+
+def test_changes_are_told_from_none_and_a_failed_git_from_both(tmp_path: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(("git", *args), cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "--quiet")
+    (tmp_path / "file.txt").write_text("committed\n", newline="\n")
+    git("add", "file.txt")
+    git("-c", "user.name=test", "-c", "user.email=test@invalid", "commit", "--quiet", "-m", "one")
+    assert not git_differs(tmp_path)
+    assert not git_differs(tmp_path, "--cached")
+
+    (tmp_path / "file.txt").write_text("changed\n", newline="\n")
+    assert git_differs(tmp_path)
+    git("add", "file.txt")
+    assert git_differs(tmp_path, "--cached")
+
+    # Not a repository: git fails, which says nothing about changes either way.
+    elsewhere = tmp_path / "plain"
+    elsewhere.mkdir()
+    (elsewhere / ".git").write_text("gitdir: nowhere\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        git_differs(elsewhere)
