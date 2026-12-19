@@ -13,6 +13,12 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.7.x versions
 play together, and the next that does not will be 0.8.0.
 
+## Not yet released
+
+- The panel's preferences are saved as it closes even when a save while it ran failed (the file
+  held open by another program, say): before, that change was lost after its one message.
+- A player's outbound rate in the panel counts only the datagrams the server could send.
+
 ## 0.7.1
 
 Plays with 0.7.0. The game patches are new, and the panel builds the multiplayer ROMs again;
