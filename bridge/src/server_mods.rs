@@ -8,6 +8,7 @@
 //! another mod than its name says, as it is written only once its hash is checked.
 
 use crate::client::OfferLink;
+use crate::digest::hex;
 use b3313_protocol::OfferMessage;
 use b3313_protocol::offers::{Listing, OFFERS_MOST, PIECE_BYTES, PIECES_PER_ASK};
 use b3313_server::offered;
@@ -377,16 +378,8 @@ pub fn environment(cache: &Path, taken: &[Listing]) -> Vec<(&'static str, String
     ]
 }
 
-/// A hash in lowercase hex, as the cache names files by it and the settings keep it.
-#[must_use]
-pub fn hex(hash: &[u8; 32]) -> String {
-    hash.iter()
-        .flat_map(|byte| [byte >> 4, byte & 0xF])
-        .filter_map(|digit| char::from_digit(u32::from(digit), 16))
-        .collect()
-}
-
-/// A hash `hex` wrote, if `text` is one.
+/// A hash `digest::hex` wrote, as the cache names files by it and the settings keep it, if
+/// `text` is one.
 #[must_use]
 pub fn from_hex(text: &str) -> Option<[u8; 32]> {
     let digits: Option<Vec<u8>> = text

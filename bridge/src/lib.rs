@@ -10,6 +10,7 @@ pub mod assist;
 pub mod bot_games;
 pub mod bots;
 pub mod client;
+pub mod digest;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod emulator;
 pub mod files;

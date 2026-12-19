@@ -8,7 +8,6 @@ use b3313_protocol::secure::{PublicKey, SecureError, ServerKey, random_bytes};
 use b3313_server::address::listen_error;
 use b3313_server::key_file::load_or_create;
 use b3313_server::{Command, Config, Order, Report, StopOnDrop, Stopped, serve_with_console};
-use std::fmt::Write as _;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -216,11 +215,7 @@ impl Host {
 /// system's random numbers, which the server's key and its players' tokens are made from.
 fn random_password() -> Result<String, SecureError> {
     let bytes: [u8; 16] = random_bytes()?;
-    Ok(bytes.iter().fold(String::new(), |mut text, byte| {
-        // Writing to a String cannot fail.
-        let _ = write!(text, "{byte:02x}");
-        text
-    }))
+    Ok(crate::digest::hex(&bytes))
 }
 
 impl Drop for Host {

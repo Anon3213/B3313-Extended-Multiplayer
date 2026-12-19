@@ -626,7 +626,7 @@ impl Preferences {
         let _ = writeln!(text, "server_mods = {}", self.server_mods.word());
         for (hash, &taken) in &self.mod_choices {
             let key = if taken { "mod_taken" } else { "mod_refused" };
-            let _ = writeln!(text, "{key} = {}", server_mods::hex(hash));
+            let _ = writeln!(text, "{key} = {}", b3313_bridge::digest::hex(hash));
         }
         let _ = writeln!(text, "alert_sound = {}", self.alert_sound);
         self.format_servers(&mut text);

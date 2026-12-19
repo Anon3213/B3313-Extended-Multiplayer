@@ -5,8 +5,8 @@
 //! Every stage is checked by SHA-256, so a wrong or damaged file is named, never played. The
 //! patch files are read as untrusted data: nothing here indexes past what a file holds.
 
+use crate::digest::sha256_hex;
 use b3313_protocol::game;
-use sha2::{Digest, Sha256};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -111,17 +111,6 @@ impl fmt::Display for SetupError {
             Self::Damaged => "This copy of the program is damaged; download it again",
         })
     }
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    use fmt::Write as _;
-    Sha256::digest(data)
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            // Writing to a String cannot fail.
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
 }
 
 fn has_sha256(data: &[u8], expected: &str) -> bool {

@@ -7,9 +7,8 @@
 //! `tar.exe` unpacks it (both in `System32` since Windows 10 1803), so the bridge takes no HTTP,
 //! TLS or zip crate for it.
 
-use sha2::{Digest, Sha256};
+use crate::digest::sha256_hex;
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -242,7 +241,7 @@ impl Release {
 
     /// Whether `data` is this release's pack.
     fn check(&self, data: &[u8]) -> Result<(), String> {
-        let sha256 = hex(&Sha256::digest(data));
+        let sha256 = sha256_hex(data);
         if length(data) == self.size && sha256 == self.sha256 {
             Ok(())
         } else {
@@ -364,13 +363,6 @@ fn same_file(one: &Path, other: &Path) -> bool {
 fn system_program(name: &str) -> PathBuf {
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     PathBuf::from(windows).join("System32").join(name)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
 }
 
 /// A file's length in bytes as a size is kept.
@@ -520,8 +512,8 @@ fn files_not_named(
 
 #[cfg(test)]
 mod tests {
-    use super::{RELEASE, Release, carry_player_files, hex};
-    use sha2::{Digest, Sha256};
+    use super::{RELEASE, Release, carry_player_files};
+    use crate::digest::sha256_hex;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::time::{Duration, SystemTime};
@@ -786,7 +778,7 @@ mod tests {
             size: super::length(data),
             ..RELEASE
         };
-        assert_eq!(hex(&Sha256::digest(data)), release.sha256);
+        assert_eq!(sha256_hex(data), release.sha256);
         assert!(release.check(data).is_ok());
         assert!(release.check(b"a pack!").is_err());
         assert!(release.check(b"a pacK").is_err());
