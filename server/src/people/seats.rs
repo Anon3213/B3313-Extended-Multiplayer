@@ -158,7 +158,7 @@ impl People {
         let (index, member) = here?;
         // Its time is of no account: the caller removes the player, and gives the seat on.
         let seat = member.seat(member.joined);
-        let from = PlayerId::new(u8::try_from(index).ok()?)?;
+        let from = PlayerId::from_index(index)?;
         Some(Claimed {
             seat,
             from: Some(from),
@@ -223,7 +223,7 @@ impl People {
             .filter_map(|(index, slot)| Some((index, slot.as_ref()?)))
             .filter(|(_, member)| member.knows_host_password && member.name.is_some())
             .min_by_key(|(_, member)| member.joined)?;
-        let player = PlayerId::new(u8::try_from(index).ok()?)?;
+        let player = PlayerId::from_index(index)?;
         self.crown(player);
         let name = self.name_of(player);
         self.announce(&format!("{name} is now the host"));

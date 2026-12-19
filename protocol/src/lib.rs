@@ -323,6 +323,12 @@ impl PlayerId {
         }
     }
 
+    /// The player in slot `index` of a list of `MAX_PLAYERS` slots, as the server keeps them.
+    #[must_use]
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::new(u8::try_from(index).ok()?)
+    }
+
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0

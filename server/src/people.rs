@@ -253,7 +253,7 @@ impl People {
             .members
             .iter()
             .position(|slot| slot.as_ref().is_some_and(|m| m.role == Role::Host))?;
-        PlayerId::new(u8::try_from(index).ok()?)
+        PlayerId::from_index(index)
     }
 
     /// Gives `player` the role `role`, as `crown` does the host's.
@@ -417,7 +417,7 @@ impl People {
                         && now.saturating_duration_since(member.joined) >= INTRODUCTION_GRACE
                 })
             })
-            .filter_map(|(index, _)| PlayerId::new(u8::try_from(index).ok()?))
+            .filter_map(|(index, _)| PlayerId::from_index(index))
             .collect();
         silent
             .into_iter()
@@ -557,7 +557,7 @@ impl People {
             .enumerate()
             .filter_map(|(index, slot)| {
                 let member = slot.as_ref()?;
-                let player = PlayerId::new(u8::try_from(index).ok()?)?;
+                let player = PlayerId::from_index(index)?;
                 let dressed = self.dressed.get(index).copied().flatten();
                 Some(RosterEntry {
                     player,

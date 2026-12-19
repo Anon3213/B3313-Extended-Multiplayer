@@ -19,6 +19,19 @@ fn token(byte: u8) -> super::secure::Token {
 }
 
 #[test]
+fn a_slot_names_a_player_only_within_the_session_s_slots() {
+    let last = usize::from(super::MAX_PLAYERS) - 1;
+    assert_eq!(PlayerId::from_index(0), PlayerId::new(0));
+    assert_eq!(
+        PlayerId::from_index(last).map(PlayerId::get),
+        u8::try_from(last).ok()
+    );
+    assert_eq!(PlayerId::from_index(last + 1), None);
+    // Past a byte's range, not cut down into it: slot 256 is not player 0.
+    assert_eq!(PlayerId::from_index(256), None);
+}
+
+#[test]
 fn a_token_shown_on_returning_is_whole_or_not_there() {
     let returning = Packet::Introduce {
         name: None,
