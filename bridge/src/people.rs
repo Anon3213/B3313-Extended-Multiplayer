@@ -1092,12 +1092,30 @@ impl People {
                 None => mailbox.chat_count()?,
             };
             self.chat_changed = Some(now);
-            for row in self.rows.drain(..) {
-                count = mailbox.write_chat_row(count, &row.text)?;
+            // Only the rows written leave the queue, and the count kept is the game's, so that
+            // a write that fails part of the way loses no row and counts none twice.
+            let mut written = 0;
+            let mut failed = None;
+            for row in &self.rows {
+                match mailbox.write_chat_row(count, &row.text) {
+                    Ok(next) => {
+                        count = next;
+                        written += 1;
+                    }
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
+                }
+            }
+            self.chat_count = Some(count);
+            for row in self.rows.drain(..written) {
                 self.scroll.add(row);
                 self.shown = self.shown.saturating_add(1).min(self.personal.chat_lines);
             }
-            self.chat_count = Some(count);
+            if let Some(error) = failed {
+                return Err(error);
+            }
             self.hide_at = Some(now + self.chat_shown_for());
             // The new rows went where the newest are shown; those scrolled to go back over
             // them.
@@ -1852,6 +1870,48 @@ mod tests {
         // The mouse on the chat, as opening it, still shows all there is room for.
         people.show(&mailbox, me, now, true)?;
         assert_eq!(shown()?, Some(6));
+        Ok(())
+    }
+
+    #[test]
+    fn rows_a_failed_write_kept_from_the_game_are_written_next_time_after_the_others()
+    -> io::Result<()> {
+        let process = game();
+        make_ready(&process)?;
+        let mailbox = Mailbox::new(N64Ram::new(&process, 0));
+        let mut people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+        let me = PlayerId::new(0).ok_or_else(|| io::Error::other("no player 0"))?;
+        let lines = ["Luigi: one", "Luigi: two", "Luigi: three"];
+        for line in lines {
+            people.queue_rows(text::rows(line, ChatSize::Normal), Some("Luigi"));
+        }
+        let chat_count = || -> io::Result<u32> {
+            let bytes = raw(&process, CHAT_COUNT, 4)?;
+            let word = <[u8; 4]>::try_from(bytes.as_slice()).map_err(io::Error::other)?;
+            Ok(u32::from_be_bytes(word))
+        };
+        let first = chat_count()?;
+        let slot = |count: u32| -> usize {
+            let rows = u32::try_from(layout::len::CHAT_ROWS).unwrap_or(u32::MAX);
+            CHAT_ROWS + usize::try_from(count % rows).unwrap_or(0) * text::ROW_BYTES
+        };
+        // The second row's place in the ring cannot be written, for now.
+        process.freed.set(Some(crate::ram::Region {
+            address: process.start + crate::mailbox::testing::MAILBOX_OFFSET + slot(first + 1),
+            size: text::ROW_BYTES,
+        }));
+        assert!(people.show(&mailbox, me, Instant::now(), false).is_err());
+        process.freed.set(None);
+        people.show(&mailbox, me, Instant::now(), false)?;
+
+        assert_eq!(
+            chat_count()?,
+            first.wrapping_add(3),
+            "every row is counted once"
+        );
+        for (index, line) in (0..).zip(lines) {
+            assert_eq!(text_at(&process, slot(first + index))?, line);
+        }
         Ok(())
     }
 
