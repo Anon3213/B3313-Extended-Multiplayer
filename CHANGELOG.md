@@ -13,7 +13,9 @@ lines. While the first number is 0, only a version that breaks any of those rais
 number, and every other, one that adds a feature included, raises the third: 0.7.x versions
 play together, and the next that does not will be 0.8.0.
 
-## Not yet released
+## 0.7.2
+
+Plays with 0.7.0 and 0.7.1, and builds the same multiplayer ROMs as 0.7.1.
 
 - The panel's preferences are saved as it closes even when a save while it ran failed (the file
   held open by another program, say): before, that change was lost after its one message.
