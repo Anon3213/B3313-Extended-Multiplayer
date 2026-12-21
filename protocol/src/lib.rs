@@ -27,6 +27,7 @@ pub mod secure;
 pub mod settings;
 pub mod stars;
 pub mod timer;
+pub mod world;
 
 mod bundle;
 mod packet;
@@ -54,6 +55,7 @@ pub use rules::{Rule, Rules};
 pub use settings::{GameSettings, Knockback, Setting};
 pub use stars::{MAX_STARS_PER_PACKET, Sighting, Star, StarNews};
 pub use timer::{Timer, clock};
+pub use world::{WORLD_INPUTS_SIZE, WorldInputs};
 
 pub use objects::{MAX_OBJECT_ID, OBJECT_STATE_SIZE, ObjectSet, ObjectState};
 use objects::{OBJECT_SET_SIZE, is_child_name, is_object_id, object_id};
@@ -87,12 +89,6 @@ pub const PLAYER_STATE_SIZE: usize = 0x24;
 
 /// One player's visible state, in the game's byte layout. The game validates it, not the network.
 pub type PlayerState = [u8; PLAYER_STATE_SIZE];
-
-/// The used part of the game's `struct MpWorld`, through its trackers.
-pub const WORLD_INPUTS_SIZE: usize = 0x124;
-
-/// Everything the game reads to generate a level, in its byte layout. The game validates it.
-pub type WorldInputs = [u8; WORLD_INPUTS_SIZE];
 
 /// The most object states one packet carries; more wait for the next.
 pub const MAX_OBJECTS_PER_PACKET: usize = 8;

@@ -471,6 +471,7 @@ impl Noted {
             | Event::Left(_)
             | Event::TimedOut(_)
             | Event::WorldSet(_)
+            | Event::WorldRefused(_)
             | Event::Link(..)
             | Event::Ticks(_)
             | Event::Hit { .. }

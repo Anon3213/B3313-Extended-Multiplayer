@@ -101,6 +101,42 @@ fn the_world_outlives_its_owner_and_ownership_passes_on() {
     assert_eq!(worlds_sent(&mut session, now), vec![(client(2), 4)]);
 }
 
+/// Every game would pass over it and generate its own, unlike everyone else's.
+#[test]
+fn a_world_no_game_would_take_is_not_kept_and_the_next_players_is() {
+    let mut session = Session::new();
+    let now = Instant::now();
+    for port in 0..3 {
+        send(&mut session, client(port), &hello(), now);
+    }
+    // Filled with 60, whose minute and second there is none of, and offered again each second.
+    send(&mut session, client(0), &offer(60), now);
+    send(&mut session, client(0), &offer(60), now);
+    assert_eq!(worlds_sent(&mut session, now), vec![]);
+    let refused = Event::WorldRefused(id(0));
+    let events = session.take_events();
+    assert_eq!(events.iter().filter(|event| **event == refused).count(), 1);
+
+    // Player 1 has been here longest of the others, so it is theirs, not player 2's.
+    send(&mut session, client(2), &offer(2), now);
+    send(&mut session, client(1), &offer(1), now);
+    assert_eq!(
+        worlds_sent(&mut session, now),
+        vec![(client(0), 1), (client(1), 1), (client(2), 1)]
+    );
+}
+
+/// As for a player whose game offers a sound one later.
+#[test]
+fn a_player_alone_whose_world_was_refused_may_still_give_another() {
+    let mut session = Session::new();
+    let now = Instant::now();
+    send(&mut session, client(0), &hello(), now);
+    send(&mut session, client(0), &offer(60), now);
+    send(&mut session, client(0), &offer(3), now);
+    assert_eq!(worlds_sent(&mut session, now), vec![(client(0), 3)]);
+}
+
 /// One version's stars are not another's: what a session kept would be written into the
 /// saves of players of another game.
 #[test]

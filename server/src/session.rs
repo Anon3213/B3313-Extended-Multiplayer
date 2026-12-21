@@ -260,14 +260,15 @@ impl Session {
         PlayerId::from_index(index)
     }
 
-    /// The world owner: the longest-present player, whose world the session adopts. Not the
-    /// server's owner, who runs it from outside the session.
+    /// The world owner: the longest-present player, whose world the session adopts, those who
+    /// offered one no game would take coming after all others. Not the server's owner, who
+    /// runs it from outside the session.
     fn owner(&self) -> Option<usize> {
         self.players
             .iter()
             .enumerate()
-            .filter_map(|(index, slot)| Some((index, slot.as_ref()?.joined)))
-            .min_by_key(|&(_, joined)| joined)
+            .filter_map(|(index, slot)| Some((index, slot.as_ref()?)))
+            .min_by_key(|(_, player)| (player.world_refused, player.joined))
             .map(|(index, _)| index)
     }
 

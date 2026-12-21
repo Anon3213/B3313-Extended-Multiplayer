@@ -306,6 +306,7 @@ fn players_in(event: &Event) -> Vec<PlayerId> {
         | Event::Left(id)
         | Event::TimedOut(id)
         | Event::WorldSet(id)
+        | Event::WorldRefused(id)
         | Event::Link(id, _)
         | Event::Kicked(id)
         | Event::Banned(id, _)
@@ -460,6 +461,7 @@ impl Dashboard {
             }
             Event::Hit { .. }
             | Event::HitRejected { .. }
+            | Event::WorldRefused(_)
             | Event::Banned(..)
             | Event::AddressBanned(_)
             | Event::Unbanned(_)

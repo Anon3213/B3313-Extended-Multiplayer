@@ -136,6 +136,7 @@ impl Kind {
             | Event::Left(_)
             | Event::TimedOut(_)
             | Event::WorldSet(_)
+            | Event::WorldRefused(_)
             | Event::Named(..)
             // Nothing is wrong but the version of the game they chose.
             | Event::WrongGame { .. }

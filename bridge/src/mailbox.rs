@@ -78,6 +78,11 @@ const _: () = assert!(b3313_protocol::UNCOUNTED_COIN > byte::MAX_COIN_VALUE);
 const _: () = assert!(b3313_protocol::progress::SHARED_SAVE_FLAGS == layout::SHARED_SAVE_FLAGS);
 const _: () = assert!(
     b3313_protocol::WORLD_INPUTS_SIZE == len::WORLD_TRACKERS_OFFSET + 4 * len::TRACKER_FLOATS
+        && b3313_protocol::world::WORLD_VALID_AT == len::WORLD_VALID_OFFSET
+        && b3313_protocol::world::WORLD_HOUR_AT == len::WORLD_RTC_HOUR_OFFSET
+        && b3313_protocol::world::WORLD_MINUTE_AT == len::WORLD_RTC_MINUTE_OFFSET
+        && b3313_protocol::world::WORLD_SECOND_AT == len::WORLD_RTC_SECOND_OFFSET
+        && b3313_protocol::world::WORLD_TRACKERS_AT == len::WORLD_TRACKERS_OFFSET
 );
 // A state is the slot's fields through `platformOffset`, its last, and ends before the
 // sequence that guards the slot, which a state written whole must never overwrite.

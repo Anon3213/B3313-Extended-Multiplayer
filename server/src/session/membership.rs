@@ -65,6 +65,7 @@ impl Session {
                 // Until the gate says what the handshake listed (`Session::announced`).
                 features: Features::NONE,
                 joined: self.joins,
+                world_refused: false,
                 joined_at: now,
                 last_heard: now,
                 latest: None,

@@ -21,6 +21,9 @@ play together, and the next that does not will be 0.8.0.
 - `/goto` and `/follow`, and a bot's, no longer put Mario beside a player whose changed program
   says they are far beyond any level, which could stop the game. Such a player is in no level, as
   they were already not shown.
+- The server no longer keeps a session's world that no game can use, as a broken save or a changed
+  program could give: every game then made its own levels, unlike everyone else's. It says so in
+  its log and takes the world of the player in the session longest after that one.
 
 ## 0.7.2
 

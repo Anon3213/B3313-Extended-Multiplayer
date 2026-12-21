@@ -12,7 +12,8 @@ use b3313_nettools::objects::{ObjectPlay, ObjectReport};
 use b3313_nettools::options::Options;
 use b3313_protocol::metrics::{LinkReport, REPORT_INTERVAL};
 use b3313_protocol::objects::MAX_OBJECT_ID;
-use b3313_protocol::{Claim, MAX_PLAYERS, PROGRESS_SIZE, Progress, WORLD_INPUTS_SIZE};
+use b3313_protocol::world::WORLD_VALID_AT;
+use b3313_protocol::{Claim, MAX_PLAYERS, PROGRESS_SIZE, Progress, WORLD_INPUTS_SIZE, WorldInputs};
 use b3313_server::{Config, Event, Report, StopOnDrop, serve};
 use std::error::Error;
 use std::fmt;
@@ -93,6 +94,15 @@ fn one_star() -> Progress {
     Progress::from_bytes(bytes)
 }
 
+/// A world the server keeps, as a game's is: marked as one, at midnight, its trackers all 0.
+fn some_world() -> WorldInputs {
+    let mut world = [0; WORLD_INPUTS_SIZE];
+    if let Some(valid) = world.get_mut(WORLD_VALID_AT) {
+        *valid = 1;
+    }
+    world
+}
+
 /// Runs one simulated bridge until `until`, and returns its first full report.
 ///
 /// It moves at a steady speed in its seat's area and lane, the run having begun at `epoch`, with
@@ -148,7 +158,7 @@ fn simulate_client(
             }
         }
         if !has_world && world_offers.is_due(now) {
-            connection.offer_world(&[0; WORLD_INPUTS_SIZE]);
+            connection.offer_world(&some_world());
         }
         connection.ping_if_due(now);
         if frames.is_due(now) && observe {

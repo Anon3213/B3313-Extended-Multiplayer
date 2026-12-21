@@ -43,6 +43,8 @@ pub(super) struct Player {
     pub(super) features: Features,
     /// Order of joining; the lowest present is the world owner, whose world the session takes.
     pub(super) joined: u64,
+    /// Whether this player offered, as the world owner, a world no game would take.
+    pub(super) world_refused: bool,
     /// When they joined, for `list`.
     pub(super) joined_at: Instant,
     pub(super) last_heard: Instant,

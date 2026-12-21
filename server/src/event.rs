@@ -108,6 +108,9 @@ pub enum Event {
     /// another connection, or their bridge said it would be back.
     TimedOut(PlayerId),
     WorldSet(PlayerId),
+    /// The world a player's game gave for the session is one no game would take, as from a
+    /// broken save or a changed program: the session waits for another player's. Once a player.
+    WorldRefused(PlayerId),
     /// A player's link over the last `REPORT_INTERVAL`. Boxed: it is far larger than the others.
     Link(PlayerId, Box<LinkReport>),
     Ticks(TickReport),
@@ -335,7 +338,8 @@ impl fmt::Display for Event {
                  shares it",
                 player.get()
             ),
-            Self::CoinsRefused(_)
+            Self::WorldRefused(_)
+            | Self::CoinsRefused(_)
             | Self::ProgressRefused(..)
             | Self::HostPasswordWrong(_)
             | Self::HostRefused(..)
@@ -464,6 +468,13 @@ impl Event {
                  ordinary player; `host {}` makes them the host",
                 player.get(),
                 host.get(),
+                player.get()
+            ),
+            // No flag: a save gone wrong can do it.
+            Self::WorldRefused(player) => write!(
+                f,
+                "Player {}'s game gave a world for the session that no game can use, so the \
+                 session waits for another player's",
                 player.get()
             ),
             // No flag: nothing is wrong but the game they chose.

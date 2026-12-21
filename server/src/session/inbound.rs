@@ -12,9 +12,10 @@ use crate::progress::Outcome;
 use crate::race;
 use crate::{Event, HitRejection};
 
+use b3313_protocol::world::is_usable_world;
 use b3313_protocol::{
     Coin, Features, Hit, Hurt, Interaction, Packet, PlayerState, Progress, Rule, Sighting,
-    StarNews, Stream, UNCOUNTED_COIN, Whereabouts, is_newer_sequence,
+    StarNews, Stream, UNCOUNTED_COIN, Whereabouts, WorldInputs, is_newer_sequence,
 };
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -139,16 +140,32 @@ impl Session {
                 None
             }
             (Packet::OfferWorld(world), Some(index)) => {
-                if self.world.is_none() && self.owner() == Some(index) {
-                    self.world = Some(world);
-                    if let Some(owner) = Self::id(index) {
-                        self.events.push(Event::WorldSet(owner));
-                    }
-                }
+                self.take_world(index, world);
                 None
             }
             // Server-to-client packets, or state from a stranger.
             _ => None,
+        }
+    }
+
+    /// Takes the world the player at `index` offers, if the session has none and theirs is the
+    /// one it waits for (`owner`). One no game would take is not kept, as every game would then
+    /// generate its own: the session waits for the next player's from then on.
+    fn take_world(&mut self, index: usize, world: Box<WorldInputs>) {
+        if self.world.is_some() || self.owner() != Some(index) {
+            return;
+        }
+        let Some(id) = Self::id(index) else {
+            return;
+        };
+        if is_usable_world(&world) {
+            self.world = Some(world);
+            self.events.push(Event::WorldSet(id));
+        } else if let Some(Some(player)) = self.players.get_mut(index)
+            && !player.world_refused
+        {
+            player.world_refused = true;
+            self.events.push(Event::WorldRefused(id));
         }
     }
 
