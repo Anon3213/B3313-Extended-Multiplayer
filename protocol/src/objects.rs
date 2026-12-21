@@ -3,9 +3,11 @@
 //! Objects are named by their spawn-order number in their area, which every game gives the same
 //! object (`TrollEngine/Multiplayer/objects.c`). An enemy that a numbered object spawned is named
 //! for it: the high bit, the spawner's number, then seven bits of the enemy's behavior and
-//! parameters. The server reads only an object's name and position; the rest passes through to the
+//! parameters. The server reads only an object's name, position and speeds, and passes on no state
+//! with one of those too large for a game (`is_within_reach`); the rest passes through to the
 //! games, which validate it.
 
+use crate::FARTHEST;
 use std::time::Duration;
 
 /// The highest object number: the game numbers at most one object per pool slot.
@@ -36,11 +38,33 @@ pub fn object_id(state: &ObjectState) -> u16 {
 /// Where the object is, at `pos` in `struct MpObjectState`, 4 bytes after `id`. It may be NaN.
 #[must_use]
 pub fn object_position(state: &ObjectState) -> [f32; 3] {
-    let float = |at: usize| {
-        let bytes = state.get(at..at + 4).and_then(|b| b.try_into().ok());
-        bytes.map_or(f32::NAN, f32::from_be_bytes)
-    };
-    [float(4), float(8), float(12)]
+    let [x, y, z, ..] = object_floats(state);
+    [x, y, z]
+}
+
+/// Whether a game can hold the object as the state has it: its position, and the speeds that
+/// move it on from there, all numbers within `FARTHEST`. A game refuses what is no number
+/// itself, but not a number too large for it.
+#[must_use]
+pub fn is_within_reach(state: &ObjectState) -> bool {
+    // What is not a number is within nothing.
+    object_floats(state)
+        .iter()
+        .all(|value| value.abs() <= FARTHEST)
+}
+
+/// Where a state has its position, with its speeds up and forward right after. The bridge
+/// holds it to the game's own layout as it is built.
+pub const OBJECT_POSITION_AT: usize = 4;
+
+/// A state's floats: its position, then its speeds up and forward. NaN for any not there.
+fn object_floats(state: &ObjectState) -> [f32; 5] {
+    let mut floats = [f32::NAN; 5];
+    let bytes = state.get(OBJECT_POSITION_AT..).unwrap_or_default();
+    for (float, &bytes) in floats.iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *float = f32::from_be_bytes(bytes);
+    }
+    floats
 }
 
 /// The bit that marks a spawned enemy's name, and where its spawner's number sits in it.

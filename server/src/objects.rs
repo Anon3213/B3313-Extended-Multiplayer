@@ -19,7 +19,9 @@
 //! is not in it, or makes one that is and that its own spawner has not spawned. An enemy is alive
 //! while its owner keeps sending its state, and not once the owner says it has gone.
 
-use b3313_protocol::objects::{is_child_name, object_id, object_position, owning_number};
+use b3313_protocol::objects::{
+    is_child_name, is_within_reach, object_id, object_position, owning_number,
+};
 use b3313_protocol::{
     MAX_LIVE_CHILDREN, MAX_OBJECT_ID, MAX_OBJECTS_PER_PACKET, ObjectSet, ObjectState, ObjectUpdate,
     Packet, PlayerId, SESSION_SIZE, Whereabouts,
@@ -237,12 +239,13 @@ pub struct Objects {
 
 impl Objects {
     /// Takes a player's report on the objects of `place`, where that player is now. States and
-    /// gone reports count only for objects the player owns.
+    /// gone reports count only for objects the player owns, and a state only if a game can hold
+    /// the object as it says (`is_within_reach`): a changed program may say anything.
     pub fn receive(&mut self, from: PlayerId, place: Place, report: &Report, now: Instant) {
         let Some(area) = self.areas.get_mut(&place) else {
             return;
         };
-        for state in report.states {
+        for state in report.states.iter().filter(|state| is_within_reach(state)) {
             let id = object_id(state);
             if area.owner_of(id) == Some(from) && !area.gone.contains(id) {
                 self.version += 1;

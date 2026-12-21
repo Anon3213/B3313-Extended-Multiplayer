@@ -336,6 +336,27 @@ fn only_the_owners_states_and_gone_reports_count() {
     assert_eq!(updates(&mut objects, 0).1, []);
 }
 
+/// A changed program's word on where its objects are, or how fast they move, which could stop
+/// the others' games.
+#[test]
+fn a_state_with_a_number_no_game_can_hold_is_not_passed_on() {
+    let mut objects = Objects::default();
+    assign(&mut objects, &[at(0, 0.0, 0), at(1, 0.0, 1)]);
+    // The position, then the speeds up and forward, at 4 to 24 of a state.
+    for float in 0..5 {
+        for value in [1.0e30, -1.1e6, f32::INFINITY, f32::NAN] {
+            let mut far = state(1, 0.0, 7);
+            let bytes = value.to_be_bytes();
+            for (byte, &of_value) in far.iter_mut().skip(4 + 4 * float).zip(&bytes) {
+                *byte = of_value;
+            }
+            // The sound state beside it still counts.
+            receive(&mut objects, 0, &none(), &[far, state(2, 9.0e5, 8)]);
+            assert_eq!(updates(&mut objects, 1).1, [(2, 8)], "{value} at {float}");
+        }
+    }
+}
+
 #[test]
 fn each_state_is_sent_once_and_again_after_a_change_of_place() {
     let mut objects = Objects::default();

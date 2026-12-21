@@ -3,7 +3,7 @@
 
 use super::{Mailbox, Place, READ_ATTEMPTS, RING_COUNT_OFFSET, RING_ENTRIES_OFFSET, first_unread};
 use crate::layout::{self, byte, len};
-use b3313_protocol::objects::{OBJECT_SET_SIZE, is_object_id, object_id};
+use b3313_protocol::objects::{OBJECT_POSITION_AT, OBJECT_SET_SIZE, is_object_id, object_id};
 use b3313_protocol::{MAX_LIVE_CHILDREN, MAX_OBJECT_ID, OBJECT_STATE_SIZE, ObjectSet, ObjectState};
 use std::io;
 
@@ -25,6 +25,13 @@ const _: () = assert!(
         && len::OBJECT_STATE_ID_OFFSET == 4
         && len::NAME_RING_NAMES_OFFSET == 4
         && len::LIVE_CHILDREN_NAMES_OFFSET == 4
+);
+// The protocol's own idea of a state, which begins at `id`: its position, and right after it
+// the speeds up and forward.
+const _: () = assert!(
+    len::OBJECT_STATE_POS_OFFSET == len::OBJECT_STATE_ID_OFFSET + OBJECT_POSITION_AT
+        && len::OBJECT_STATE_VEL_Y_OFFSET == len::OBJECT_STATE_POS_OFFSET + 3 * 4
+        && len::OBJECT_STATE_FORWARD_VEL_OFFSET == len::OBJECT_STATE_VEL_Y_OFFSET + 4
 );
 const _: () = assert!(
     len::OBJECTS_OUT_SEQUENCE_OFFSET == 0

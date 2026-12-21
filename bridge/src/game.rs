@@ -19,6 +19,7 @@ pub use things::{StarGrab, TakenStar, Thing, ThingKind, star_grab, things};
 pub use warps::{Area, InstantWarp, WarpNode, areas, start_level, warp};
 
 use crate::ram::{N64Ram, ProcessMemory};
+use b3313_protocol::FARTHEST;
 use std::io;
 
 /// `gMarioStates[0]`, the local Mario, and the places in it that are read here.
@@ -469,14 +470,10 @@ pub fn frame<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Option<Vec<u8>
 pub struct GamePosition([f32; 3]);
 
 impl GamePosition {
-    /// Super Mario 64's levels end at 8192 units, and B3313's scaled ones not many times
-    /// farther, so this is far beyond any level.
-    const FARTHEST: f32 = 1.0e6;
-
     #[must_use]
     pub fn new(position: [f32; 3]) -> Option<Self> {
         // What is not a number is within nothing.
-        let is_within = |along: &f32| along.abs() <= Self::FARTHEST;
+        let is_within = |along: &f32| along.abs() <= FARTHEST;
         position.iter().all(is_within).then_some(Self(position))
     }
 

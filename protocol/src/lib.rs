@@ -90,6 +90,12 @@ pub const PLAYER_STATE_SIZE: usize = 0x24;
 /// One player's visible state, in the game's byte layout. The game validates it, not the network.
 pub type PlayerState = [u8; PLAYER_STATE_SIZE];
 
+/// The farthest from the origin a game is given anything, along each axis. Super Mario 64's
+/// levels end at 8192 units, and B3313's scaled ones not many times farther, so this is far
+/// beyond any level; and it is well within what the game can make a whole number of: on its
+/// processor, a float too large for that conversion stops the game.
+pub const FARTHEST: f32 = 1.0e6;
+
 /// The most object states one packet carries; more wait for the next.
 pub const MAX_OBJECTS_PER_PACKET: usize = 8;
 /// The most spawned enemies one object packet reports gone; more wait for the next.
