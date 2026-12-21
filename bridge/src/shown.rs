@@ -2,6 +2,7 @@
 //! slots, the order it puts their names in, and the round trip its list of players shows.
 
 use crate::client::slot_for;
+use crate::game::GamePosition;
 use crate::mailbox::{
     Mailbox, NAME_ORDER_BYTES, NameOrder, PING_BYTES, PingText, REMOTE_SLOT_COUNT, REMOTE_SLOTS,
     RemoteSlot,
@@ -12,20 +13,9 @@ use b3313_protocol::{PlayerId, PlayerState, Whereabouts};
 use std::io;
 use std::time::{Duration, Instant};
 
-/// The farthest from the origin along any axis a player shown in the game may be. Super Mario
-/// 64's levels end at 8192 units, and B3313's scaled ones not many times farther, so this is
-/// far beyond any level. The game turns a player's place on its screen into whole numbers for
-/// their name tag, and on its processor a float too large for that conversion stops the game:
-/// a state from another player's bridge, which may send anything, is shown only within this.
-const FARTHEST_SHOWN: f32 = 1.0e6;
-
-/// Whether `state` is one the game may be given to show: its place is a number, and within
-/// `FARTHEST_SHOWN` on every axis.
+/// Whether `state` is one the game may be given to show: its place is one the game can hold.
 fn may_show(state: &PlayerState) -> bool {
-    Whereabouts::of(state)
-        .position
-        .iter()
-        .all(|value| value.abs() <= FARTHEST_SHOWN)
+    GamePosition::new(Whereabouts::of(state).position).is_some()
 }
 
 /// A player is written again after this many draws even if nothing about them changed: a

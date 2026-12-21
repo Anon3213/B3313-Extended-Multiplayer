@@ -18,6 +18,9 @@ play together, and the next that does not will be 0.8.0.
 - On a connection whose delay varies, news that arrives late no longer takes back newer news of
   the same kind for a moment: the rules, the game settings, the game played, the timer, the list
   of players and which game runs which object.
+- `/goto` and `/follow`, and a bot's, no longer put Mario beside a player whose changed program
+  says they are far beyond any level, which could stop the game. Such a player is in no level, as
+  they were already not shown.
 
 ## 0.7.2
 

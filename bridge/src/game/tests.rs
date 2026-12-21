@@ -2,7 +2,7 @@ use super::surfaces::SurfaceOrder;
 use super::{
     AREA_INSTANT_WARPS, AREA_PLACED_OBJECTS, AREA_SCENE, AREA_SIZE, AREA_WARP_NODES, AREA_WORD,
     AREAS_POINTER, ARRIVAL_BEHAVIORS, CURRENT_AREA_POINTER, FRAME_HEIGHT, FRAME_WIDTH,
-    FRAMEBUFFER_POINTERS, Floor, InstantWarp, LEVEL_TO_START_WORD, LEVEL_WORD,
+    FRAMEBUFFER_POINTERS, Floor, GamePosition, InstantWarp, LEVEL_TO_START_WORD, LEVEL_WORD,
     MARIO_OBJECT_POINTER, MARIO_STATE, OBJECT_ACTIVE_FLAGS_WORD, OBJECT_POOL, OBJECT_POS,
     OBJECT_SIZE, PLACED_BEHAVIOR, PLACED_NEXT, PLACED_PARAMETERS, PLAY_MODE_WORD,
     RENDERED_FRAMEBUFFER_WORD, SEGMENT_TABLE, STATIC_SURFACES, SURFACE_POOL_POINTER, Surface,
@@ -269,7 +269,8 @@ fn a_warp_and_a_level_started_afresh_leave_the_words_they_share_as_they_were() -
     assert_eq!(ram.read_u32(WARP_DEST)?, 0);
     assert_eq!(ram.read_u32(LEVEL_TO_START_WORD)?, 0x000D_0005);
 
-    teleport(&ram, [1.0, 2.0, 3.0])?;
+    let to = GamePosition::new([1.0, 2.0, 3.0]);
+    teleport(&ram, to.unwrap_or_else(|| unreachable!("near")))?;
     assert_eq!(super::mario(&ram)?.position, [1.0, 2.0, 3.0]);
     Ok(())
 }

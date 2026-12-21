@@ -3,7 +3,7 @@
 
 use super::NOT_IN_A_LEVEL;
 use crate::bots::Target;
-use crate::game;
+use crate::game::{self, GamePosition};
 use crate::ram::{N64Ram, ProcessMemory};
 use crate::travel::Seen;
 use std::io;
@@ -16,7 +16,7 @@ pub(super) fn landing<M: ProcessMemory>(
     target: Target,
     seen: &Seen<'_>,
     ram: &N64Ram<'_, M>,
-) -> io::Result<Result<[f32; 3], String>> {
+) -> io::Result<Result<GamePosition, String>> {
     if !seen.playing {
         return Ok(Err(NOT_IN_A_LEVEL.to_owned()));
     }
@@ -27,17 +27,13 @@ pub(super) fn landing<M: ProcessMemory>(
     };
     let (at, facing) = match target {
         Target::Point(point) => {
-            let is_safe = point.iter().all(|along| along.is_finite())
-                && game::safe_floor_under(&surfaces, point).is_some();
-            return Ok(if is_safe {
-                Ok(point)
-            } else {
-                Err(
-                    "No floor of the area is under that point, or only one that kills: Mario \
-                     would die there. A floor an object carries, as a lift, does not count."
-                        .to_owned(),
-                )
-            });
+            let over_floor = GamePosition::new(point)
+                .filter(|_| game::safe_floor_under(&surfaces, point).is_some());
+            return Ok(over_floor.ok_or_else(|| {
+                "No floor of the area is under that point, or only one that kills: Mario \
+                 would die there. A floor an object carries, as a lift, does not count."
+                    .to_owned()
+            }));
         }
         Target::Object(slot) => {
             let things = game::things(ram)?;
@@ -60,6 +56,7 @@ pub(super) fn landing<M: ProcessMemory>(
         },
     };
     Ok(game::standing_place(&surfaces, at, facing)
+        .and_then(GamePosition::new)
         .ok_or_else(|| "There is no floor to stand on beside it.".to_owned()))
 }
 

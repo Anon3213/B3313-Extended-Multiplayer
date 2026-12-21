@@ -31,7 +31,7 @@ pub(crate) use places::check_place;
 pub use places::{LEVELS, warp_levels};
 pub use steer::{flat_distance, stick_toward, stick_value};
 
-use crate::game::Mario;
+use crate::game::{GamePosition, Mario};
 use crate::mailbox::HeldPad;
 use crate::named::{self, Unnamed};
 use b3313_protocol::PlayerId;
@@ -103,15 +103,16 @@ pub struct Other {
 
 impl Other {
     /// Where Mario is put to be beside them: a little behind them, on the floor they came
-    /// over, and not on the very spot, where each would hide the other.
-    fn beside(&self) -> [f32; 3] {
+    /// over, and not on the very spot, where each would hide the other. None if the game can
+    /// hold no Mario there.
+    fn beside(&self) -> Option<GamePosition> {
         let [x, y, z] = self.position;
         let facing = f32::from(self.yaw) * TAU / 65536.0;
-        [
+        GamePosition::new([
             x - BEHIND * facing.sin(),
             y + PLACE_ABOVE,
             z - BEHIND * facing.cos(),
-        ]
+        ])
     }
 }
 
@@ -589,7 +590,10 @@ impl Travel {
                 if !seen.playing || settle_until.is_some_and(|until| seen.now < until) {
                     return Ok(Turn::Going);
                 }
-                moves.teleport(other.beside())?;
+                let Some(beside) = other.beside() else {
+                    return Ok(Turn::Failed(format!("{name} is beyond the level now.")));
+                };
+                moves.teleport(beside)?;
                 Ok(Turn::Done(format!("Beside {name}.")))
             }
             Kind::Follow(following) => self.follow(following, seen, moves),
@@ -654,7 +658,9 @@ impl Travel {
                 self.let_go(moves)?;
             } else if following.progress.is_stalled(distance, seen.now) {
                 // Walls between, or a gap: beside them, and on from there.
-                moves.teleport(other.beside())?;
+                if let Some(beside) = other.beside() {
+                    moves.teleport(beside)?;
+                }
                 following.progress = Progress::default();
             } else {
                 let pad = self

@@ -287,7 +287,8 @@ impl Assist {
             Request::Teleport(target) => match landing(target, seen, mailbox.ram())? {
                 Ok(position) => {
                     game::teleport(mailbox.ram(), position)?;
-                    let landed = Value::object([("type", "ok".into()), ("pos", position.into())]);
+                    let pos = position.get().into();
+                    let landed = Value::object([("type", "ok".into()), ("pos", pos)]);
                     bots.reply(ticket, landed);
                 }
                 Err(why) => bots.refuse(ticket, &why),

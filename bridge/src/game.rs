@@ -460,13 +460,39 @@ pub fn frame<M: ProcessMemory>(ram: &N64Ram<'_, M>) -> io::Result<Option<Vec<u8>
     ))
 }
 
+/// A place the game can hold a Mario at: a number, and within `FARTHEST` of the origin, along
+/// every axis. The game makes whole numbers of a Mario's place, as for a name tag's on its
+/// screen, and on its processor a float too large for that conversion stops the game. Another
+/// player's place is their own bridge's word, which may be anything, so none is given to the
+/// game but as one of these.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GamePosition([f32; 3]);
+
+impl GamePosition {
+    /// Super Mario 64's levels end at 8192 units, and B3313's scaled ones not many times
+    /// farther, so this is far beyond any level.
+    const FARTHEST: f32 = 1.0e6;
+
+    #[must_use]
+    pub fn new(position: [f32; 3]) -> Option<Self> {
+        // What is not a number is within nothing.
+        let is_within = |along: &f32| along.abs() <= Self::FARTHEST;
+        position.iter().all(is_within).then_some(Self(position))
+    }
+
+    #[must_use]
+    pub const fn get(self) -> [f32; 3] {
+        self.0
+    }
+}
+
 /// Puts the local Mario at `position`, from where he falls to the floor below it.
 ///
 /// # Errors
 /// Fails if the game's memory cannot be written.
-pub fn teleport<M: ProcessMemory>(ram: &N64Ram<'_, M>, position: [f32; 3]) -> io::Result<()> {
+pub fn teleport<M: ProcessMemory>(ram: &N64Ram<'_, M>, position: GamePosition) -> io::Result<()> {
     let mut bytes = [0; 12];
-    for (slot, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(position) {
+    for (slot, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(position.get()) {
         slot.copy_from_slice(&value.to_be_bytes());
     }
     ram.write(MARIO_POS_ADDRESS, &bytes)

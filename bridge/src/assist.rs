@@ -12,7 +12,7 @@ mod tests;
 
 use crate::bots::{self, Arrivals, Bots, Ticking};
 use crate::client::Connection;
-use crate::game;
+use crate::game::{self, GamePosition};
 use crate::interpolation::Interpolator;
 use crate::mailbox::Mailbox;
 use crate::people::People;
@@ -446,9 +446,10 @@ pub(crate) fn named(
             let whereabouts = Whereabouts::of(state);
             // Somewhere a warp may go, as `/warp` checks: another's word is all that says where
             // they are, and `/goto` or `/follow` would warp this game there, to a menu's level
-            // or one there is none of, which stops the game.
+            // or one there is none of, or beside them where the game can hold no Mario, either
+            // of which stops the game.
             let in_level = travel::check_place(whereabouts.level, Some(whereabouts.area)).is_ok()
-                && whereabouts.position.iter().all(|value| value.is_finite());
+                && GamePosition::new(whereabouts.position).is_some();
             // The yaw is the second of the state's three angles (`MpPlayerSlot`'s `angle`).
             let yaw_at = crate::layout::len::PLAYER_SLOT_ANGLE_OFFSET + 2;
             let yaw = state

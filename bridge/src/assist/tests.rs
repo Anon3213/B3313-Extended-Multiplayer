@@ -47,6 +47,33 @@ fn a_player_said_to_be_somewhere_no_warp_may_go_is_in_no_level() -> io::Result<(
     Ok(())
 }
 
+/// `/goto` and `/follow` would write their place into this game's Mario, and the game stops at
+/// one too far off to make a whole number of.
+#[test]
+fn a_player_said_to_be_beyond_any_level_is_in_no_level() -> io::Result<()> {
+    let people = People::new(&options((Ipv4Addr::LOCALHOST, 9).into()));
+    let id = |n| PlayerId::new(n).ok_or_else(|| io::Error::other("no such player"));
+    for (along, is_there) in [
+        (-9000.0, true),
+        (1.0e30, false),
+        (-2.0e6, false),
+        (f32::INFINITY, false),
+        (f32::NAN, false),
+    ] {
+        for position in [[along, 0.0, 0.0], [0.0, along, 0.0], [0.0, 0.0, along]] {
+            let state = b3313_protocol::Whereabouts {
+                level: 9,
+                area: 1,
+                position,
+            }
+            .state();
+            let named = super::named(&people, id(0)?, &[(id(1)?, state)]);
+            assert_eq!(!named.is_empty(), is_there, "{position:?}");
+        }
+    }
+    Ok(())
+}
+
 /// Has `people` told the game of hide-and-seek in `phase`, `seconds_left` of it left, with
 /// players 0 and 2 seeking and 1 hiding.
 fn told_hide_and_seek(people: &mut People, me: PlayerId, (phase, seconds_left): (Phase, u16)) {

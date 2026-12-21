@@ -4,7 +4,7 @@ use super::{
     GIVE_UP_AFTER, Moves, Order, Origin, Other, Report, START_BUTTON, Seen, Travel,
     WARP_AGAIN_AFTER, WARP_LIMIT, command, find_again, stick_toward,
 };
-use crate::game::{Area, Mario, PAINTING_ENTRY_NODE, WarpNode};
+use crate::game::{Area, GamePosition, Mario, PAINTING_ENTRY_NODE, WarpNode};
 use crate::mailbox::HeldPad;
 use b3313_protocol::PlayerId;
 use std::io;
@@ -34,7 +34,8 @@ impl Moves for Record {
         Ok(())
     }
 
-    fn teleport(&mut self, to: [f32; 3]) -> io::Result<()> {
+    fn teleport(&mut self, to: GamePosition) -> io::Result<()> {
+        let to = to.get();
         self.done
             .push(format!("teleport {:.0} {:.0} {:.0}", to[0], to[1], to[2]));
         Ok(())
@@ -487,6 +488,34 @@ fn a_warp_the_game_did_not_take_is_written_again_and_an_area_it_lacks_is_refused
         reports.first().map(|report| report.words.as_str()),
         Some("Level 9 has no area 2; it has 1, 3.")
     );
+    Ok(())
+}
+
+/// Another player's place is their own bridge's word: one the game could not hold is written
+/// into this game's Mario by neither order that puts him beside them.
+#[test]
+fn mario_is_never_put_beside_a_player_beyond_any_level() -> io::Result<()> {
+    let start = Instant::now();
+    let here = [0.0; 3];
+    // The second is as far as the game can hold, but Mario is put above it, and so beyond.
+    let goto = || Order::Goto("Luigi".into());
+    let follow = || Order::Follow("Luigi".into());
+    for (order, position) in [
+        (goto(), [1.0e30, 0.0, 0.0]),
+        (goto(), [0.0, 1.0e6, 0.0]),
+        (follow(), [1.0e30, 0.0, 0.0]),
+    ] {
+        let (mut record, mut travel) = (Record::default(), Travel::default());
+        let far = [other("Luigi", (9, 1), position)];
+        let first = seen(start, (9, 1), 3, here, &far);
+        send(&mut travel, order, Origin::Chat, &first, &mut record)?;
+        // Long enough for a follower who gets no nearer to be put beside them.
+        for second in 0..60 {
+            let now = start + Duration::from_secs(second);
+            travel.step(&seen(now, (9, 1), 3, here, &far), &mut record)?;
+        }
+        assert_eq!(record.done, [""; 0]);
+    }
     Ok(())
 }
 
