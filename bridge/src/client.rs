@@ -2,6 +2,7 @@
 //! `handshake`. How a snapshot reaches the game is in `shown`.
 
 mod handshake;
+mod newest;
 mod offer_link;
 mod refusals;
 #[cfg(test)]
@@ -26,6 +27,7 @@ use b3313_protocol::{
     RemoveReason, RosterEntry, Rules, Sighting, Star, StarNews, Stream, Terms, Timer,
     UNCOUNTED_COIN, WorldInputs, is_oversized_datagram, seal_all, unbundle,
 };
+use newest::LastWords;
 use refusals::{OtherVersion, refusal};
 use std::collections::VecDeque;
 use std::io;
@@ -167,6 +169,8 @@ pub struct Connection {
     stars: Outbox<StarNews>,
     /// The streams of events from the server taken since they were last acknowledged.
     acks_due: AcksDue,
+    /// The latest of what the server sends whole, so that none come late takes it back.
+    last_words: LastWords,
     /// What both this program and the server can do, as the handshake listed it: messages of
     /// no other feature are sent.
     features: Features,
@@ -446,6 +450,7 @@ impl Connection {
             said: Inbox::default(),
             stars: Outbox::default(),
             acks_due: AcksDue::default(),
+            last_words: LastWords::default(),
             features: features.shared(Features::OURS),
             outgoing: Vec::new(),
         })
@@ -734,13 +739,13 @@ impl Connection {
         self.last_heard = arrived;
         self.meter.received(data.len());
         for message in messages {
-            self.take(message, arrived, received);
+            self.take(message, nonce, arrived, received);
         }
     }
 
-    /// Takes one message of what the server sent, which arrived at `arrived`; one of the kinds
-    /// it never sends is passed over.
-    fn take(&mut self, message: Packet, arrived: Instant, received: &mut Received) {
+    /// Takes one message of what the server sent, which arrived at `arrived` in the datagram
+    /// sealed under `nonce`; one of the kinds it never sends is passed over.
+    fn take(&mut self, message: Packet, nonce: u64, arrived: Instant, received: &mut Received) {
         match message {
             Packet::Snapshot {
                 tick,
@@ -774,18 +779,36 @@ impl Connection {
             }
             Packet::Roster(roster) => {
                 self.listed |= roster.iter().any(|entry| entry.player == self.player);
-                received.roster = Some(roster);
+                if self.last_words.roster.take(nonce) {
+                    received.roster = Some(roster);
+                }
             }
             Packet::Said(lines) => {
                 self.take_said(lines, received);
                 self.acknowledge(Stream::Chat);
             }
             Packet::Acks(acks) => self.acknowledged(&acks),
-            Packet::Rules(rules) => received.rules = Some(rules),
-            Packet::Settings(settings) => received.settings = Some(settings),
+            Packet::Rules(rules) => {
+                if self.last_words.rules.take(nonce) {
+                    received.rules = Some(rules);
+                }
+            }
+            Packet::Settings(settings) => {
+                if self.last_words.settings.take(nonce) {
+                    received.settings = Some(settings);
+                }
+            }
             Packet::Pinged(ping) => received.pings.push(ping),
-            Packet::Mode(mode) => received.mode = Some(mode),
-            Packet::Timer(timer) => received.timer = Some(timer),
+            Packet::Mode(mode) => {
+                if self.last_words.mode.take(nonce) {
+                    received.mode = Some(mode);
+                }
+            }
+            Packet::Timer(timer) => {
+                if self.last_words.timer.take(nonce) {
+                    received.timer = Some(timer);
+                }
+            }
             Packet::Mods(message) => received.mods.push(message),
             Packet::ObjectUpdates {
                 level,
@@ -801,6 +824,9 @@ impl Connection {
                     gone,
                     children,
                     states,
+                };
+                let Some(news) = self.last_words.objects.take(news, nonce) else {
+                    return;
                 };
                 match &mut received.objects {
                     Some(earlier) => earlier.merge(news),

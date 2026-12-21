@@ -1,7 +1,11 @@
-use super::{Connection, player_for, slot_for};
+use super::{Connection, Received, player_for, slot_for};
 use crate::mailbox::RemoteSlot;
-use b3313_protocol::PlayerId;
-use b3313_protocol::{PROTOCOL_VERSION, Packet, RejectReason};
+use b3313_protocol::objects::object_id;
+use b3313_protocol::secure::{Binding, Channel, Initiator, Responder, ServerKey, Token};
+use b3313_protocol::{
+    Features, GameSettings, Mode, Name, OBJECT_STATE_SIZE, ObjectSet, ObjectUpdate, Outfit,
+    PROTOCOL_VERSION, Packet, PlayerId, Race, RejectReason, Role, RosterEntry, Rule, Rules, Timer,
+};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -59,7 +63,7 @@ fn a_server_of_another_version_is_named_not_waited_for() -> io::Result<()> {
 /// whose address changed as it joined, and lets in only a first handshake message made for
 /// the cookie it came with.
 fn server_giving_a_second_cookie() -> io::Result<std::net::SocketAddr> {
-    use b3313_protocol::secure::{Binding, Responder, ServerKey, derive_key};
+    use b3313_protocol::secure::derive_key;
     let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     let address = socket.local_addr()?;
     let salt = [5; 16];
@@ -84,13 +88,13 @@ fn server_giving_a_second_cookie() -> io::Result<std::net::SocketAddr> {
             } else {
                 let binding = Binding { cookie, game };
                 let accepted = Responder::accept(&key, &identity, binding, &handshake);
-                let Ok(token) = b3313_protocol::secure::Token::generate() else {
+                let Ok(token) = Token::generate() else {
                     return;
                 };
                 let welcome = Packet::Welcome {
                     player: id(3),
                     token,
-                    features: b3313_protocol::Features::OURS,
+                    features: Features::OURS,
                 }
                 .encode();
                 match accepted.and_then(|(responder, _)| responder.finish(&welcome)) {
@@ -208,6 +212,139 @@ fn acknowledgements_go_together_once_a_tick() {
     let soon = start + super::ACK_INTERVAL / 2;
     assert_eq!(due.take(soon), []);
     assert_eq!(due.take(start + super::ACK_INTERVAL), [Stream::Chat]);
+}
+
+/// A connection joined to nobody, and the server's end of its channel, to seal with what it
+/// is to receive.
+fn connection_and_its_server() -> io::Result<(Connection, Channel)> {
+    let (key, binding) = ([7; 32], Binding { cookie: 1, game: 0 });
+    let identity = ServerKey::generate().map_err(io::Error::other)?;
+    let (initiator, hello) = Initiator::start(&key, binding, &[]).map_err(io::Error::other)?;
+    let (responder, _) =
+        Responder::accept(&key, &identity, binding, &hello).map_err(io::Error::other)?;
+    let (server, reply) = responder.finish(&[]).map_err(io::Error::other)?;
+    let (channel, _, met) = initiator.finish(&reply).map_err(io::Error::other)?;
+    let token = Token::generate().map_err(io::Error::other)?;
+    let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let connection = Connection::joined(socket, (id(3), token, Features::OURS), channel, met)?;
+    Ok((connection, server))
+}
+
+/// `messages` as the server sends them together.
+fn sealed(server: &mut Channel, messages: &[Packet]) -> io::Result<Vec<Vec<u8>>> {
+    b3313_protocol::seal_all(server, messages).map_err(io::Error::other)
+}
+
+/// What the connection makes of `datagrams`, arriving in this order between two polls.
+fn taken(connection: &mut Connection, datagrams: &[Vec<u8>]) -> Received {
+    let mut received = Received::default();
+    for datagram in datagrams {
+        connection.receive(datagram, Instant::now(), &mut received);
+    }
+    received
+}
+
+/// What the server says whole, the last word stands for: a datagram the network held up
+/// until after a later one takes nothing back, whether it comes in the same poll or the next.
+#[test]
+fn what_is_sent_whole_is_not_taken_back_by_a_datagram_come_late() -> io::Result<()> {
+    let states_of = |rules, running: bool| {
+        [
+            Packet::Rules(rules),
+            Packet::Settings(GameSettings::decode([0, u8::from(running)])),
+            Packet::Mode(running.then_some(Mode::Race(Race { seconds_left: 60 }))),
+            Packet::Timer(Timer {
+                running,
+                ..Timer::default()
+            }),
+            Packet::Roster(if running { vec![] } else { vec![listed(3)] }),
+        ]
+    };
+    let forbidden = Rules::default().with(Rule::Hits, false);
+    for same_poll in [true, false] {
+        let (mut connection, mut server) = connection_and_its_server()?;
+        let older = sealed(&mut server, &states_of(Rules::default(), false))?;
+        let newer = sealed(&mut server, &states_of(forbidden, true))?;
+        let mut received = taken(&mut connection, &newer);
+        if same_poll {
+            for datagram in &older {
+                connection.receive(datagram, Instant::now(), &mut received);
+            }
+        } else {
+            let late = taken(&mut connection, &older);
+            assert_eq!(late.rules, None);
+            assert_eq!(late.settings, None);
+            assert_eq!(late.mode, None);
+            assert_eq!(late.timer, None);
+            assert_eq!(late.roster, None);
+        }
+        assert_eq!(received.rules, Some(forbidden));
+        assert_eq!(received.settings, Some(GameSettings::decode([0, 1])));
+        assert!(matches!(received.mode, Some(Some(Mode::Race(_)))));
+        assert!(received.timer.is_some_and(|timer| timer.running));
+        assert_eq!(received.roster, Some(vec![]));
+        // Late or not, a roster with this player in it says that the server knows them.
+        assert!(connection.listed);
+
+        // What comes after both is news again.
+        let latest = sealed(&mut server, &[Packet::Rules(Rules::default())])?;
+        let received = taken(&mut connection, &latest);
+        assert_eq!(received.rules, Some(Rules::default()));
+    }
+    Ok(())
+}
+
+fn listed(player: u8) -> RosterEntry {
+    RosterEntry {
+        player: id(player),
+        role: Role::Player,
+        outfit: Outfit::of_player(id(player)),
+        name: Name::new("Luigi").unwrap_or_else(|| unreachable!()),
+    }
+}
+
+/// An `ObjectUpdates` about `place` giving object `owned` to this player and saying `alive`
+/// is, with a state of object `moved` of player 1's.
+fn objects(place: (i16, u8), owned: u16, alive: u16, moved: u16) -> Packet {
+    let mut set = ObjectSet::default();
+    set.insert(owned);
+    let mut state = [0; OBJECT_STATE_SIZE];
+    state[..2].copy_from_slice(&moved.to_be_bytes());
+    Packet::ObjectUpdates {
+        level: place.0,
+        area: place.1,
+        owned: set,
+        gone: ObjectSet::default(),
+        children: Some(vec![alive]),
+        states: vec![ObjectUpdate {
+            owner: id(1),
+            sequence: 1,
+            state,
+        }],
+    }
+}
+
+/// Who runs which object is the last word's too, but a state come late is still taken, as the
+/// later news may have none of that object: only one about a place left is of no use.
+#[test]
+fn late_object_news_gives_its_states_and_not_who_runs_what() -> io::Result<()> {
+    let (mut connection, mut server) = connection_and_its_server()?;
+    let elsewhere = sealed(&mut server, &[objects((9, 1), 1, 0x8081, 30)])?;
+    let older = sealed(&mut server, &[objects((16, 1), 1, 0x8081, 31)])?;
+    let newer = sealed(&mut server, &[objects((16, 1), 2, 0x8101, 32)])?;
+    let news_of = |received: Received| {
+        received.objects.map(|news| {
+            let moved: Vec<u16> = news.states.iter().map(|it| object_id(&it.state)).collect();
+            let owned: Vec<u16> = news.owned.ids().collect();
+            (news.place, owned, news.children, moved)
+        })
+    };
+    let told = |moved: &[u16]| Some(((16, 1), vec![2], Some(vec![0x8101]), moved.to_vec()));
+
+    assert_eq!(news_of(taken(&mut connection, &newer)), told(&[32]));
+    assert_eq!(news_of(taken(&mut connection, &older)), told(&[31]));
+    assert_eq!(news_of(taken(&mut connection, &elsewhere)), None);
+    Ok(())
 }
 
 /// A network gone for a moment, as while Wi-Fi moves to another access point, loses the
