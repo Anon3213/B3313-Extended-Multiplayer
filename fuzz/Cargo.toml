@@ -1,0 +1,63 @@
+# Fuzzes what reads bytes others chose. On Linux, from this folder,
+# `cargo run --release --bin bundle` runs until it finds something, which it writes to a file
+# here that the same command, given that file, runs again. A workspace of its own, as all of it,
+# what it depends on included, is built to be watched (.cargo/config.toml).
+[package]
+name = "b3313-fuzz"
+version = "0.1.0"
+description = "Fuzz targets for what reads bytes from others"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "0BSD"
+
+[workspace]
+
+# As the main workspace's, but for `panic`: a target says what it found by panicking.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+as_conversions = "warn"
+
+[dependencies]
+b3313-bridge = { path = "../bridge", version = "0.1.0" }
+b3313-protocol = { path = "../protocol", version = "0.1.0" }
+b3313-server = { path = "../server", version = "0.1.0" }
+libfuzzer-sys = "0.4.13"
+
+[profile.release]
+# What would only go wrong in silence stops the target too.
+debug-assertions = true
+overflow-checks = true
+debug = "line-tables-only"
+
+[[bin]]
+name = "bundle"
+path = "src/bundle.rs"
+test = false
+
+[[bin]]
+name = "packet"
+path = "src/packet.rs"
+test = false
+
+[[bin]]
+name = "json"
+path = "src/json.rs"
+test = false
+
+[[bin]]
+name = "patch"
+path = "src/patch.rs"
+test = false
+
+[[bin]]
+name = "router"
+path = "src/router.rs"
+test = false

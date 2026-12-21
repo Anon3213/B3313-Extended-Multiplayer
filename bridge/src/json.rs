@@ -333,7 +333,8 @@ impl Reader<'_> {
         let digits = self.bytes.get(self.at..self.at + 4).unwrap_or_default();
         let unit = std::str::from_utf8(digits)
             .ok()
-            .filter(|_| digits.len() == 4)
+            // Four, and digits alone: a number may begin with a sign to `from_str_radix`.
+            .filter(|_| digits.len() == 4 && digits.iter().all(u8::is_ascii_hexdigit))
             .and_then(|text| u32::from_str_radix(text, 16).ok())
             .ok_or_else(|| self.wrong("a \\u with no four hex digits"))?;
         self.at += 4;
@@ -476,6 +477,7 @@ mod tests {
             "\"never ends",
             "\"\\x\"",
             "\"\\ud83d\"",
+            "\"\\u+12f\"",
             "1e999",
             "POST / HTTP/1.1",
         ] {

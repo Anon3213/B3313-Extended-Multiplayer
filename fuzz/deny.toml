@@ -1,0 +1,17 @@
+# Dependency policy for the fuzz targets, which nobody is given: the main workspace's crates,
+# under its policy (../deny.toml), and LLVM's fuzzing runtime.
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+
+[licenses]
+allow = ["0BSD", "MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0"]
+exceptions = [{ allow = ["NCSA"], crate = "libfuzzer-sys" }]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

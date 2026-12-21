@@ -12,7 +12,8 @@
 //! B3313_SIM_SEED=1234 cargo nextest run -p b3313-nettools --test simulation
 //! ```
 //!
-//! `B3313_SIM_SESSIONS` is how many are run in place of `SESSIONS`, from seed 0 on.
+//! `B3313_SIM_SESSIONS` is how many to run, from that seed on or from 0: one with a seed given,
+//! and `SESSIONS` without.
 
 use b3313_nettools::netsim::{Impairment, Random};
 use b3313_protocol::secure::Token;
@@ -827,10 +828,10 @@ fn setting(name: &str) -> Option<u64> {
 
 #[test]
 fn sessions_keep_their_word_whatever_the_network_does() {
-    let seeds = match setting("B3313_SIM_SEED") {
-        Some(seed) => seed..seed + 1,
-        None => 0..setting("B3313_SIM_SESSIONS").unwrap_or(SESSIONS),
-    };
+    let first = setting("B3313_SIM_SEED");
+    let usual = if first.is_some() { 1 } else { SESSIONS };
+    let first = first.unwrap_or(0);
+    let seeds = first..first + setting("B3313_SIM_SESSIONS").unwrap_or(usual);
     // A session takes a second or two without the compiler's optimizations, so each processor
     // takes the next in turn: which one runs a session changes nothing in it.
     let left = Mutex::new(seeds);

@@ -1,8 +1,8 @@
 [workspace]
 members = ["bridge", "nettools", "protocol", "server"]
 # The control panel is a workspace of its own, so GUI dependencies stay out of this lock file and
-# its dependency policy: see panel/deny.toml.
-exclude = ["panel"]
+# its dependency policy: see panel/deny.toml. So are the fuzz targets, which are built another way.
+exclude = ["fuzz", "panel"]
 resolver = "3"
 
 [workspace.package]
@@ -18,6 +18,8 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
+# Set only as the fuzz targets are built, for the few functions they alone reach (fuzz/).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

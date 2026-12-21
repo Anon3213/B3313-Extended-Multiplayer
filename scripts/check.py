@@ -10,6 +10,7 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
 _PANEL = _ROOT / "panel"
+_FUZZ = _ROOT / "fuzz"
 _RUFF = ("uv", "run", "--no-sync", "ruff")
 _SCRIPTS = ("--no-respect-gitignore", "scripts", "tests")
 
@@ -34,6 +35,11 @@ _COMMANDS = (
     (_PANEL, ("cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings")),
     (_PANEL, ("cargo", "nextest", "run", "--locked")),
     (_PANEL, ("cargo", "deny", "check")),
+    # The fuzz targets, another: that they still build, on Windows too, though only Linux can
+    # run them, as the Deep checks workflow does once a week.
+    (_FUZZ, ("cargo", "fmt", "--check")),
+    (_FUZZ, ("cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings")),
+    (_FUZZ, ("cargo", "deny", "check")),
 )
 
 

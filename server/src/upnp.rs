@@ -499,6 +499,16 @@ fn local_name(name: &str) -> &str {
     name.rsplit_once(':').map_or(name, |(_, local)| local)
 }
 
+/// Reads an answer as the parts above do, for its fuzz target (`fuzz/`) and nothing else.
+#[cfg(fuzzing)]
+pub fn fuzz_read_answer(answer: &[u8]) {
+    if let Ok((_, body)) = read_answer(answer) {
+        for service in elements(&body, "service") {
+            let _ = element(service, "controlURL").map(unescape);
+        }
+    }
+}
+
 /// Text as XML holds it, its five escapes turned back into what they stand for.
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")

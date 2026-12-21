@@ -1,0 +1,17 @@
+# What cargo-fuzz builds with, but for its sanitizer: with these alone the project's own stable
+# toolchain fuzzes, and AddressSanitizer, which needs a nightly one, would find nothing more in
+# code with no `unsafe`. For Linux: Windows' linker has no way to tell the runtime where the
+# counters begin and end.
+[build]
+# Named, though it is the one compiling, so that build scripts and macros are not built so too.
+target = "host-tuple"
+rustflags = [
+    "-Cpasses=sancov-module",
+    "-Cllvm-args=-sanitizer-coverage-level=4",
+    "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters",
+    "-Cllvm-args=-sanitizer-coverage-pc-table",
+    "-Cllvm-args=-sanitizer-coverage-trace-compares",
+    "-Cllvm-args=-simplifycfg-branch-fold-threshold=0",
+    "-Ccodegen-units=1",
+    "--cfg=fuzzing",
+]

@@ -45,6 +45,9 @@ pub use console::{Command, Order};
 pub use event::{Event, HitRejection, Listed, Report, Status, TickReport, Trouble, span};
 pub use kind::Kind;
 pub use mods::{TABLE_BYTES_MOST, offered};
+#[cfg(fuzzing)]
+pub use upnp::fuzz_read_answer;
+
 pub use serve::{StopOnDrop, Stopped, serve, serve_with_console};
 pub use session::{
     FAR_UPDATE_TICKS, INTERACTION_REACH, OBJECT_REFRESH_TICKS, QUIET_RESEND_TICKS, SERVER_NAME,

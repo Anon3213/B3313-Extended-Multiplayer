@@ -223,6 +223,13 @@ fn apply_bps(patch: &[u8], source: &[u8]) -> Option<Vec<u8>> {
     (target.len() == target_size).then_some(target)
 }
 
+/// `apply_bps`, for its fuzz target (`fuzz/`) and nothing else.
+#[cfg(fuzzing)]
+#[must_use]
+pub fn fuzz_apply_bps(patch: &[u8], source: &[u8]) -> Option<Vec<u8>> {
+    apply_bps(patch, source)
+}
+
 /// Undoes the release build's shift: takes the marker out, keeping the ROM's size, and puts
 /// back Nintendo's `osPiStartDma` from the player's own ROM. None if `released` has no marker.
 fn unshift(released: &[u8], vanilla: &[u8]) -> Option<Vec<u8>> {

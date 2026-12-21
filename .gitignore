@@ -29,6 +29,14 @@ Bee/*
 /dist/
 /target/
 /panel/target/
+/fuzz/target/
+# What the fuzz targets worked out, and what stopped one: a find becomes a test.
+/fuzz/corpus/
+/fuzz/crash-*
+/fuzz/leak-*
+/fuzz/oom-*
+/fuzz/slow-unit-*
+/fuzz/timeout-*
 .venv/
 __pycache__/
 .pytest_cache/
