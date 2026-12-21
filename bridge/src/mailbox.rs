@@ -257,7 +257,8 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
     /// The count is read first and alone: the game writes an entry before it raises the count,
     /// so every entry below a count already read is whole. The entries are then read in at
     /// most two runs, to the ring's end and on from its start, as each read is a system call.
-    /// If more than the ring holds were written since, the oldest are lost.
+    /// Then those the game wrote over meanwhile are left out (`overwritten`). If more than the
+    /// ring holds were written since, the oldest are lost.
     fn read_ring<const N: usize>(
         &self,
         ring: u32,
@@ -281,7 +282,23 @@ impl<'a, M: ProcessMemory> Mailbox<'a, M> {
         if !tail.is_empty() {
             self.ram.read(entries, tail)?;
         }
-        Ok((bytes.as_chunks::<N>().0.to_vec(), count))
+        let gone = as_index(self.overwritten(ring, capacity, first, unread)?)?;
+        let whole = bytes.as_chunks::<N>().0.iter().skip(gone);
+        Ok((whole.copied().collect(), count))
+    }
+
+    /// How many of the `unread` entries from `first` on, just read from the ring at `ring`, the
+    /// game may have written over before they were read: the oldest of them. The game may be
+    /// writing one entry past its count, over the oldest a full ring holds, so that one is
+    /// among them too: another's entry in its place would be taken twice, or half of each.
+    fn overwritten(&self, ring: u32, capacity: u32, first: u32, unread: u32) -> io::Result<u32> {
+        if unread == 0 {
+            return Ok(0);
+        }
+        let count = self.ram.read_u32(ring + RING_COUNT_OFFSET)?;
+        // A count gone backwards, as when the game restarts, leaves none of them.
+        let sound = first_unread(first, count, capacity - 1);
+        Ok(sound.wrapping_sub(first).min(unread))
     }
 
     /// Tells the game its bridge is still here. Call it in every send slot, far more often

@@ -550,6 +550,82 @@ pub mod testing {
         }
     }
 
+    /// A process whose program runs between the reads and writes made of it, as an emulator
+    /// does: before each of them, `before` is told its number, from 0 on, to do then what the
+    /// program would.
+    pub struct Interleaved<'a> {
+        process: &'a FakeProcess,
+        calls: Cell<usize>,
+        before: Box<dyn Fn(usize) -> io::Result<()> + 'a>,
+    }
+
+    impl std::fmt::Debug for Interleaved<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Interleaved")
+                .field("calls", &self.calls)
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl<'a> Interleaved<'a> {
+        #[must_use]
+        pub fn new(
+            process: &'a FakeProcess,
+            before: impl Fn(usize) -> io::Result<()> + 'a,
+        ) -> Self {
+            Self {
+                process,
+                calls: Cell::new(0),
+                before: Box::new(before),
+            }
+        }
+
+        fn called(&self) -> io::Result<()> {
+            (self.before)(self.calls.replace(self.calls.get() + 1))
+        }
+    }
+
+    impl ProcessMemory for Interleaved<'_> {
+        fn read(&self, address: usize, buffer: &mut [u8]) -> io::Result<()> {
+            self.called()?;
+            self.process.read(address, buffer)
+        }
+
+        fn write(&self, address: usize, data: &[u8]) -> io::Result<()> {
+            self.called()?;
+            self.process.write(address, data)
+        }
+
+        fn readable_regions(&self) -> Vec<Region> {
+            self.process.readable_regions()
+        }
+
+        fn has_exited(&self) -> bool {
+            self.process.has_exited()
+        }
+    }
+
+    /// Every way `steps` steps, in their order, can fall before the calls numbered 0 to
+    /// `calls`: for each, the call each step comes before.
+    #[must_use]
+    pub fn interleavings(steps: usize, calls: usize) -> Vec<Vec<usize>> {
+        let mut ways = vec![Vec::new()];
+        for _ in 0..steps {
+            ways = ways
+                .into_iter()
+                .flat_map(|way: Vec<usize>| {
+                    let earliest = way.last().copied().unwrap_or(0);
+                    (earliest..=calls).map(move |call| {
+                        let mut way = way.clone();
+                        way.push(call);
+                        way
+                    })
+                })
+                .collect();
+        }
+        ways
+    }
+
     /// A ROM with code where the game's is known by, of no two words alike.
     #[must_use]
     pub fn rom() -> Vec<u8> {

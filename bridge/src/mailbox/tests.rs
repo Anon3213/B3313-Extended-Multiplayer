@@ -1,7 +1,7 @@
 use super::testing::{game, make_ready, publish, raw, written};
 use super::{
-    Mailbox, NameTag, NameTags, OBJECTS_IN_ENTRIES, ObjectsOut, Person, RemoteSlot, RingCoin,
-    VERSION,
+    HeldPad, Mailbox, NameTag, NameTags, OBJECTS_IN_ENTRIES, ObjectsOut, Person, RemoteSlot,
+    RingCoin, VERSION,
 };
 use crate::layout::len;
 use crate::ram::N64Ram;
@@ -12,6 +12,8 @@ use b3313_protocol::{
     Progress, Role, WORLD_INPUTS_SIZE,
 };
 use std::io;
+
+mod races;
 
 fn mailbox(process: &FakeProcess) -> Mailbox<'_, FakeProcess> {
     Mailbox::new(N64Ram::new(process, 0))
@@ -85,7 +87,7 @@ fn nothing_written_lands_outside_the_mailbox() -> io::Result<()> {
     for _ in 0..4000 {
         let count = u32::from_le_bytes(noise.bytes());
         let place = noise.place();
-        match noise.below(14) {
+        match noise.below(18) {
             0 => target.write_remote_player(noise.slot(), &noise.bytes())?,
             1 => target.clear_remote_player(noise.slot())?,
             2 => target.write_session_world(&noise.bytes())?,
@@ -131,6 +133,18 @@ fn nothing_written_lands_outside_the_mailbox() -> io::Result<()> {
                 target.write_objects_owned(place, &owned, &gone)?;
             }
             12 => target.rewrite_chat_row(count, &noise.bytes())?,
+            13 => {
+                // More than the chat holds, too.
+                let rows: Vec<_> = (0..noise.below(40)).map(|_| noise.bytes()).collect();
+                target.rewrite_chat_rows(count, &rows)?;
+            }
+            14 => target.hold_pad(&HeldPad {
+                buttons: u16::from_le_bytes(noise.bytes()),
+                stick: noise.bytes::<2>().map(u8::cast_signed),
+                frames: u16::from_le_bytes(noise.bytes()),
+            })?,
+            15 => target.write_name_order(&noise.bytes())?,
+            16 => target.write_ping(&noise.bytes())?,
             _ => {
                 target.write_objects_in(count, place, &[noise.bytes()])?;
             }
@@ -288,7 +302,8 @@ fn hits_out_beyond_the_ring_keep_the_newest_and_a_restart_resyncs() -> io::Resul
     let process = game();
     game_writes_hits(&process, 0..11)?;
     let (hits, count) = mailbox(&process).read_hits_out(0)?;
-    assert_eq!((slots_of(&hits), count), ((3..11).collect(), 11));
+    // Not the oldest there, which the game may be writing its next one over.
+    assert_eq!((slots_of(&hits), count), ((4..11).collect(), 11));
 
     // The game restarted and has written two since; the bridge had seen five before.
     game_writes_hits(&process, 0..2)?;
@@ -297,7 +312,8 @@ fn hits_out_beyond_the_ring_keep_the_newest_and_a_restart_resyncs() -> io::Resul
 }
 
 /// The count is read first and alone, then the entries it covers in at most two runs: an
-/// entry below a count already read is whole, and each read is a system call.
+/// entry below a count already read is whole, and each read is a system call. Then the count
+/// once more, for what the game wrote over meanwhile; but for no news, only the first.
 #[test]
 fn a_ring_is_read_count_first_then_in_at_most_two_runs() -> io::Result<()> {
     let process = game();
@@ -309,8 +325,15 @@ fn a_ring_is_read_count_first_then_in_at_most_two_runs() -> io::Result<()> {
     let reads = process.reads.take();
     assert_eq!(
         reads,
-        [(0x7C_0210, 4), (0x7C_0214 + 6 * 4, 8), (0x7C_0214, 5 * 4)]
+        [
+            (0x7C_0210, 4),
+            (0x7C_0214 + 6 * 4, 8),
+            (0x7C_0214, 5 * 4),
+            (0x7C_0210, 4)
+        ]
     );
+    mailbox(&process).read_hits_out(13)?;
+    assert_eq!(process.reads.take(), [(0x7C_0210, 4)]);
     Ok(())
 }
 

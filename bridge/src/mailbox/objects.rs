@@ -317,7 +317,11 @@ impl<M: crate::ram::ProcessMemory> Mailbox<'_, M> {
         let mut names = [0; NAME_RING_SIZE - len::NAME_RING_NAMES_OFFSET];
         self.ram
             .read(CHILDREN_GONE_OUT_ADDRESS + RING_ENTRIES_OFFSET, &mut names)?;
-        let mut index = first_unread(seen, count, NAME_ENTRIES);
+        let first = first_unread(seen, count, NAME_ENTRIES);
+        let unread = count.wrapping_sub(first);
+        let overwritten =
+            self.overwritten(CHILDREN_GONE_OUT_ADDRESS, NAME_ENTRIES, first, unread)?;
+        let mut index = first.wrapping_add(overwritten);
         let mut gone = Vec::new();
         while index != count {
             let at = usize::try_from(index % NAME_ENTRIES).unwrap_or(0) * 2;
