@@ -26,9 +26,9 @@ uv sync
 uv run --no-sync python scripts/check.py
 ```
 
-`check.py` runs every lint and test, for the scripts first and then both Rust workspaces, on
+`check.py` runs every lint and test, for the scripts first and then the Rust workspaces, on
 either system, and fails if `uv.lock` or a `Cargo.lock` is behind what it locks, as the
-release's build would. The panel is a workspace of its own, built from its folder, so that its
+release's build would. Without `clang` it skips one check, of the mailbox's layout. The panel is a workspace of its own, built from its folder, so that its
 `.cargo/config.toml` applies as it does to the release:
 
 ```bash
@@ -43,6 +43,21 @@ as under `xvfb-run`:
 xvfb-run -a cargo nextest run -p b3313-bridge --run-ignored only \
   -E 'test(keys_pressed_in_the_games_window) | test(the_pointer_over_the_games_window)'
 ```
+
+`nettools/tests/simulation.rs` plays whole sessions on a bad network, each decided by a seed: a
+failure names it, and `B3313_SIM_SEED` runs it again. The property tests keep what failed them
+in `proptest-regressions/`, to be committed with the fix.
+
+What reads bytes from others has fuzz targets (`bundle`, `packet`, `json`, `patch` and `router`)
+in `fuzz/`, a workspace of its own, which runs on Linux:
+
+```bash
+cd fuzz
+cargo run --release --bin bundle
+```
+
+The Deep checks workflow runs each for five minutes a week, beside thousands of simulated
+sessions from new seeds.
 
 ## The ROMs
 
@@ -127,7 +142,7 @@ run `uv run --no-sync python scripts/make_font.py` and commit `font.bin` with it
 The mailbox the game and the bridge share is laid out in `TrollEngine/Multiplayer/mailbox.h`
 and nowhere else. After changing it, run `uv run --no-sync python scripts/make_layout.py` and
 commit `bridge/src/layout.rs` with it, which the bridge takes every address from; a test
-fails while it is out of date.
+fails while it is out of date, and another while a member is not where the note beside it says.
 
 The programs' icons are drawn by `scripts/make_icons.py`, from shapes in the script itself.
 After changing it, run `uv run --no-sync python scripts/make_icons.py` and commit what it
