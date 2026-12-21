@@ -18,8 +18,9 @@ It takes three things from the header:
 - each struct member's offset, from the note before it, as `STRUCT_MEMBER_OFFSET`;
 - each struct's size, from the check the compiler makes of it, as `STRUCT_SIZE`.
 
-The compiler does not read the notes of offsets, but it does check each struct's size against
-them, and a member that moved changes one.
+The compiler that builds the game does not read the notes of offsets. A test has another one
+hold every member to its note (`render_checks`), as two of a size could change places with no
+struct's size the different.
 """
 
 import re
@@ -124,6 +125,18 @@ def render_python(layout: dict[str, int]) -> str:
     lines += [
         f"{name} = {value if value < 10 else f'{value:#X}'.replace('0X', '0x')}"
         for name, value in layout.items()
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_checks(header: str) -> str:
+    """C that compiles only if every member of the header's structs is where its note says."""
+    lines = ['#include "mailbox.h"']
+    lines += [
+        f"_Static_assert(__builtin_offsetof(struct Mp{struct}, {member}) == {offset},"
+        f' "Mp{struct}.{member}");'
+        for struct, body in _STRUCT.findall(header)
+        for offset, member in _MEMBER.findall(body)
     ]
     return "\n".join(lines) + "\n"
 

@@ -1,7 +1,32 @@
+import os
 import re
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
-from make_layout import HEADER, PYTHON, RUST, read_layout, render_python, render_rust
+from make_layout import (
+    HEADER,
+    PYTHON,
+    RUST,
+    read_layout,
+    render_checks,
+    render_python,
+    render_rust,
+)
+
+# What the header takes from the engine, which is not kept here: the N64's own types.
+_ENGINE_TYPES = """\
+typedef unsigned char u8;
+typedef signed char s8;
+typedef unsigned short u16;
+typedef short s16;
+typedef unsigned int u32;
+typedef int s32;
+typedef float f32;
+typedef f32 Vec3f[3];
+typedef s16 Vec3s[3];
+"""
 
 _HEADER = """\
 #define MP_MAILBOX_ADDR 0x807C0200
@@ -56,6 +81,46 @@ def test_each_number_is_written_for_the_bridge_in_the_types_it_uses() -> None:
     assert rust.count("NO_LEVEL") == 1
     assert "pub const NO_LEVEL: i16 = -1;\n" in rust
     assert "NO_LEVEL = -1\n" in render_python(layout)
+
+
+def _compile_checks(header: str, checks: str, folder: Path) -> subprocess.CompletedProcess[str]:
+    """Has Clang, laying structs out as for the N64, hold the members of `header` to `checks`."""
+    clang = shutil.which("clang")
+    if clang is None:
+        # GitHub's runners all have it: there the check must not go missing unseen.
+        assert "CI" not in os.environ, "no clang to check the mailbox's offsets with"
+        pytest.skip("clang is not installed")
+    (folder / "PR").mkdir()
+    (folder / "PR" / "ultratypes.h").write_text(_ENGINE_TYPES, encoding="utf-8")
+    (folder / "types.h").write_text("", encoding="utf-8")
+    (folder / "mailbox.h").write_text(header, encoding="utf-8")
+    source = folder / "checks.c"
+    source.write_text(checks, encoding="utf-8")
+    command = [clang, "--target=mips-unknown-elf", "-fsyntax-only", f"-I{folder}", str(source)]
+    return subprocess.run(command, capture_output=True, text=True, check=False)
+
+
+def test_every_member_is_where_its_note_says(tmp_path: Path) -> None:
+    # The notes are what the bridge reads and writes by.
+    header = HEADER.read_text(encoding="utf-8")
+    checks = render_checks(header)
+    # Most of the header's members, or a pattern that read none would pass.
+    assert checks.count("_Static_assert") > 100
+
+    compiled = _compile_checks(header, checks, tmp_path)
+    assert compiled.returncode == 0, compiled.stderr
+
+
+def test_two_members_of_a_size_that_change_places_are_found(tmp_path: Path) -> None:
+    # Which no struct's size shows, as the header's own checks compare.
+    header = HEADER.read_text(encoding="utf-8")
+    swapped = header.replace("u8 rtcHour;", "u8 rtcOther;")
+    swapped = swapped.replace("u8 rtcMinute;", "u8 rtcHour;").replace("rtcOther;", "rtcMinute;")
+
+    compiled = _compile_checks(swapped, render_checks(header), tmp_path)
+    assert compiled.returncode != 0
+    assert "MpWorld.rtcHour" in compiled.stderr
+    assert "MpWorld.valid" not in compiled.stderr
 
 
 def test_the_segments_are_assembled_for_the_addresses_they_are_loaded_at() -> None:
