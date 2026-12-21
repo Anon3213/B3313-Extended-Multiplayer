@@ -1564,6 +1564,25 @@ fn a_player_back_before_they_timed_out_takes_the_place_of_the_connection_they_lo
     assert!(session.take_events().contains(&Event::TimedOut(id(0))));
 }
 
+/// A connection lost before the server heard who its player was had nothing to give back: it
+/// gave them no name, and theirs was asked for in vain for the rest of the session.
+#[test]
+fn a_player_back_from_a_connection_that_never_said_who_they_were_has_the_name_they_ask_for() {
+    let now = Instant::now();
+    // Lost at once, or once the server had taken to calling them by their number.
+    for waited in [1, 4] {
+        let mut session = named_session(now);
+        send(&mut session, client(3), &hello(), now);
+        let token = token_of(&mut session, 3, now);
+        let later = now + Duration::from_secs(waited);
+        session.tick(later);
+
+        join_again(&mut session, (10, "Toad"), (Some(token), false), later);
+        assert!(!session.is_player(client(3)));
+        assert_eq!(names(&session), ["Mario", "Luigi", "Peach", "Toad"]);
+    }
+}
+
 /// The lines a player is told, with every number taken out, so that two players told the
 /// same of names numbered apart can be compared.
 fn told_without_numbers(session: &mut Session, port: u16, now: Instant) -> Vec<String> {

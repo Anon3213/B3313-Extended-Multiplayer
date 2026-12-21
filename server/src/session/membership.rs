@@ -17,8 +17,8 @@ use crate::where_am_i::Arrivals;
 use b3313_protocol::metrics::LinkMeter;
 use b3313_protocol::secure::Token;
 use b3313_protocol::{
-    Features, Inbox, Outbox, Outfit, Packet, PlayerId, REJOIN_WINDOW, RejectReason, RemoveReason,
-    Role, SESSION_SIZE,
+    Features, Inbox, Outbox, Packet, PlayerId, REJOIN_WINDOW, RejectReason, RemoveReason, Role,
+    SESSION_SIZE,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
@@ -148,7 +148,7 @@ impl Session {
         let claimed = (introduced.returning)
             .and_then(|token| Some((token, self.people.claim(token, player)?)));
         if let Some((token, claimed)) = claimed {
-            self.come_back(player, (claimed, token), introduced.outfit, knows);
+            self.come_back(player, (claimed, token), introduced, knows);
             self.tell_rules_turned_off(player);
             return;
         }
@@ -231,7 +231,7 @@ impl Session {
         &mut self,
         player: PlayerId,
         (claimed, token): (Claimed, Token),
-        outfit: Option<Outfit>,
+        introduced: &Introduced<'_>,
         knows: bool,
     ) {
         // Before the connection they had goes: the game knows them as this one from now on,
@@ -252,7 +252,8 @@ impl Session {
         }
         let role = claimed.seat.role();
         let back = (claimed.seat, token);
-        let Some(name) = self.people.come_back(player, back, outfit, knows) else {
+        let asked = (introduced.name, introduced.outfit);
+        let Some(name) = self.people.come_back(player, back, asked, knows) else {
             return;
         };
         self.events.push(Event::Named(player, name));

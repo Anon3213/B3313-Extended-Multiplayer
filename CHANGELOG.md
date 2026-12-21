@@ -21,6 +21,8 @@ play together, and the next that does not will be 0.8.0.
 - `/goto` and `/follow`, and a bot's, no longer put Mario beside a player whose changed program
   says they are far beyond any level, which could stop the game. Such a player is in no level, as
   they were already not shown.
+- A player whose connection broke in the moment after they joined, and who was back before the
+  server gave them up, has their name again, not "Player" and a number for the whole session.
 - A hit, a coin, a touch on an object or an enemy gone, reported by the game at the very moment
   the bridge reads a full list of them, no longer counts twice.
 - The server no longer passes on an object that a changed program says is, or moves, far beyond

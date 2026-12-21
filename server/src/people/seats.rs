@@ -190,12 +190,14 @@ impl People {
     }
 
     /// Gives `player`, whose bridge came back with `token`, what `seat` kept for them: their
-    /// name and role, and the outfit they wore unless they chose another now. Returns the name.
+    /// name and role, and the outfit they wore unless they chose another now. One it kept no
+    /// name of their own for, as the server lost them before it heard who they were, has the
+    /// `name` they ask for now. Returns the name.
     pub fn come_back(
         &mut self,
         player: PlayerId,
         (seat, token): (Seat, Token),
-        outfit: Option<Outfit>,
+        (name, outfit): (Option<&Name>, Option<Outfit>),
         knows_host_password: bool,
     ) -> Option<Name> {
         let member = self.member_mut(player)?;
@@ -209,7 +211,9 @@ impl People {
             role => self.set_role(player, role),
         }
         let fallback = Name::new(&default_name(player))?;
-        self.set_name(player, seat.name.as_ref().unwrap_or(&fallback));
+        let own = |name: &&Name| !reads_as_number(name.as_str());
+        let kept = seat.name.as_ref().filter(own);
+        self.set_name(player, kept.or(name.filter(own)).unwrap_or(&fallback));
         self.member(player)?.name.clone()
     }
 
