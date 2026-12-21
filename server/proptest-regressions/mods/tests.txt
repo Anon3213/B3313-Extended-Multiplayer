@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c7009ae0fcbeb204bb4c446b490843321e56dad8425f951319f5e895342cce12 # shrinks to steps = [Write(0, Field { table: Global, path: [Text([97])], value: Table }), Write(0, Field { table: Global, path: [Text([97])], value: Nil }), TurnsMod(1), Ticks([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Write(0, Field { table: Global, path: [Text([97])], value: Nil })]

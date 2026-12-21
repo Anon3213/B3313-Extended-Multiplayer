@@ -161,6 +161,13 @@ impl SharedMod {
         self.fields.len()
     }
 
+    /// The bytes the tables are taken to hold, and those their fields add up to.
+    #[cfg(test)]
+    pub fn bytes_held(&self) -> (usize, usize) {
+        let sizes = (self.fields.iter()).map(|((_, path), entry)| entry_size(path, &entry.value));
+        (self.bytes, sizes.sum())
+    }
+
     /// The round of `player`'s game in the mod, if it is in.
     pub fn round_of(&self, player: PlayerId) -> Option<u8> {
         self.members.get(&player).map(|member| member.round)
@@ -675,8 +682,15 @@ impl SharedMod {
             .map(|member| member.applied.max(member.joined))
             .min()
             .unwrap_or(self.counter);
-        self.fields
-            .retain(|_, entry| entry.value != Value::Nil || entry.number > least);
+        let mut forgotten = 0;
+        self.fields.retain(|(_, path), entry| {
+            let is_kept = entry.value != Value::Nil || entry.number > least;
+            if !is_kept {
+                forgotten += entry_size(path, &entry.value);
+            }
+            is_kept
+        });
+        self.bytes = self.bytes.saturating_sub(forgotten);
         self.departed.retain(|&(left, _)| left > least);
     }
 

@@ -22,3 +22,6 @@ snow = { version = "0.10.2", default-features = false, features = [
     "use-curve25519",
     "use-getrandom",
 ] }
+
+[dev-dependencies]
+proptest.workspace = true

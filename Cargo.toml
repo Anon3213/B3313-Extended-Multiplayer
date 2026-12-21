@@ -10,6 +10,11 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 
+# Only the tests use it: values made up and, for a failure, cut down to the least that fails.
+# Without the features that run a test in a process of its own, which nextest does already.
+[workspace.dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"

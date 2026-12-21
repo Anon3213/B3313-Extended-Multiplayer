@@ -6,6 +6,7 @@ use super::shared::{SEED_WITHIN, STUCK_AFTER, SharedMod};
 use super::{ALONE_MOST, Mods, PLAYER_SENT_PER_TICK, SHARED_MOST};
 use b3313_protocol::PlayerId;
 use b3313_protocol::mods::{Field, In, Key, ModId, ModMessage, Out, Share, Table, Value};
+use proptest::prelude::{Just, Strategy, prop_assert, prop_assert_eq, prop_oneof, proptest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -339,6 +340,94 @@ fn every_copy_ends_as_the_servers_however_much_is_lost() {
     world.settle();
     assert!(world.agrees());
     assert!(!world.server_view().is_empty());
+}
+
+/// Something that happens to a session with a mod in it.
+#[derive(Clone, Debug)]
+enum Step {
+    /// This game writes a field.
+    Write(u8, Field),
+    /// This game leaves the mod, or comes into it.
+    TurnsMod(u8),
+    /// A few ticks, with everything to and from some games lost: a bit a game and tick.
+    Ticks(Vec<u8>),
+}
+
+fn steps() -> impl Strategy<Value = Step> {
+    let table = prop_oneof![
+        3 => Just(Table::Global),
+        2 => (0_u8..3).prop_map(|owner| Table::Player(player(owner))),
+    ];
+    // Few keys, so that writes meet: at, over and under one another.
+    let key = prop_oneof![
+        Just(Key::Text(b"a".to_vec())),
+        Just(Key::Text(b"longer".to_vec())),
+        Just(Key::Integer(7)),
+    ];
+    let value = prop_oneof![
+        2 => Just(Value::Nil),
+        3 => Just(Value::Table),
+        1 => Just(Value::Boolean(true)),
+        1 => Just(Value::Float(f64::NAN)),
+        2 => (0_i64..9).prop_map(Value::Integer),
+        2 => (0_usize..300).prop_map(|length| Value::Text(vec![b'x'; length])),
+    ];
+    let path = proptest::collection::vec(key, 1..4);
+    let field = (table, path, value).prop_map(|(table, path, value)| Field { table, path, value });
+    prop_oneof![
+        8 => (0_u8..3, field).prop_map(|(who, field)| Step::Write(who, field)),
+        1 => (0_u8..3).prop_map(Step::TurnsMod),
+        6 => proptest::collection::vec(0_u8..8, 1..20).prop_map(Step::Ticks),
+    ]
+}
+
+proptest! {
+    /// Whatever games write, over and under one another, whoever comes and goes and whatever is
+    /// lost: every copy ends as the server's, and the room its tables take is what they hold,
+    /// or a mod's writes would in time be refused with room left, or taken with none.
+    #[test]
+    fn copies_agree_and_their_room_is_counted_right(
+        steps in proptest::collection::vec(steps(), 1..80),
+    ) {
+        let mut world = World::new();
+        let mut runs = [true, true, true];
+        for number in 0..3 {
+            world.run(player(number), &["tag"]);
+        }
+        world.settle();
+        world.seed_global(player(0), Vec::new());
+        for step in steps {
+            match step {
+                Step::Write(who, field) => {
+                    if world.game(player(who)).round.is_some() {
+                        world.write(player(who), vec![field]);
+                    }
+                }
+                Step::TurnsMod(who) => {
+                    if let Some(runs) = runs.get_mut(usize::from(who)) {
+                        *runs = !*runs;
+                        let mods: &[&str] = if *runs { &["tag"] } else { &[] };
+                        world.run(player(who), mods);
+                    }
+                }
+                Step::Ticks(lost) => {
+                    for lost in lost {
+                        world.tick(&mut |who| lost >> who.get() & 1 == 1);
+                    }
+                }
+            }
+            if let Some(shared) = world.mods.shared_mod(0) {
+                let (counted, held) = shared.bytes_held();
+                prop_assert_eq!(counted, held);
+            }
+        }
+        world.settle();
+        world.settle();
+        prop_assert!(world.agrees(), "{:?} is not {:?}", world.games, world.server_view());
+        for (number, runs) in (0..).zip(runs) {
+            prop_assert_eq!(world.game(player(number)).round.is_some(), runs);
+        }
+    }
 }
 
 #[test]

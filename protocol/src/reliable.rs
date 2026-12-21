@@ -157,7 +157,51 @@ impl Inbox {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inbox, OUTBOX_MOST, Outbox, Stream};
+    use super::{Ack, Inbox, OUTBOX_MOST, Outbox, Stream};
+    use proptest::prelude::{prop_assert, prop_assert_eq, proptest};
+
+    proptest! {
+        /// Whatever is lost, repeated or overtaken on the way, in either direction, every event
+        /// is taken once, and in order.
+        #[test]
+        fn every_event_is_taken_once_and_in_order(
+            steps in proptest::collection::vec((0_u8..5, 0_usize..1000), 1..400),
+        ) {
+            let (mut out, mut inbox) = (Outbox::<u16>::default(), Inbox::default());
+            let (mut packets, mut acks) = (Vec::<Vec<u16>>::new(), Vec::<Ack>::new());
+            let (mut made, mut taken) = (0_u16, Vec::<u16>::new());
+            for (step, which) in steps {
+                match step {
+                    0 if out.len() < OUTBOX_MOST => {
+                        out.push(|id| id);
+                        made += 1;
+                    }
+                    0 | 1 => packets.push(out.batch(8)),
+                    // Any packet still on the way arrives, whenever it was sent; it stays, to
+                    // come again. One never picked is lost.
+                    2 if !packets.is_empty() => {
+                        let packet = packets.iter().cycle().nth(which);
+                        taken.extend(packet.into_iter().flatten().filter(|&&id| inbox.take(id)));
+                    }
+                    2 | 3 => acks.extend(inbox.ack(Stream::Coins)),
+                    _ => {
+                        if let Some(ack) = acks.iter().cycle().take(1000).nth(which) {
+                            out.acknowledge(ack.id);
+                        }
+                    }
+                }
+            }
+            // Then nothing is lost any more.
+            while !out.is_empty() {
+                let packet = out.batch(8);
+                taken.extend(packet.iter().filter(|&&id| inbox.take(id)));
+                let ack = inbox.ack(Stream::Coins);
+                prop_assert!(ack.is_some());
+                out.acknowledge(ack.map_or(0, |ack| ack.id));
+            }
+            prop_assert_eq!(taken, (0..made).collect::<Vec<u16>>());
+        }
+    }
 
     #[test]
     fn an_event_is_sent_until_it_is_acknowledged() {

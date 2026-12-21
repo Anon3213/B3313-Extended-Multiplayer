@@ -621,9 +621,36 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::{
-        Binding, Channel, Initiator, KEY_TEXT_LENGTH, Key, MacKey, PublicKey, Responder,
-        SecureError, ServerKey, Token, derive_key, join_code, random_bytes, split_join_code,
+        Binding, Channel, Initiator, KEY_TEXT_LENGTH, Key, MacKey, PublicKey, REPLAY_WINDOW,
+        ReplayWindow, Responder, SecureError, ServerKey, Token, derive_key, join_code,
+        random_bytes, split_join_code,
     };
+    use proptest::prelude::{prop_assert_eq, proptest};
+    use std::collections::BTreeSet;
+
+    proptest! {
+        /// Whatever order nonces come in, and however far apart, each is opened once, and none
+        /// further behind the newest than the window reaches.
+        #[test]
+        fn each_nonce_in_the_windows_reach_is_opened_once(
+            steps in proptest::collection::vec((0_u64..200, 0_u64..90), 1..300),
+        ) {
+            let (mut window, mut opened) = (ReplayWindow::default(), BTreeSet::new());
+            let mut newest = 0;
+            for (ahead, behind) in steps {
+                // About where the newest is, or a jump ahead of it.
+                let nonce = (newest + ahead / 20 * (ahead % 20)).saturating_sub(behind);
+                let is_in_reach = opened.is_empty() || nonce + REPLAY_WINDOW > newest;
+                let is_due = is_in_reach && !opened.contains(&nonce);
+                prop_assert_eq!(window.is_fresh(nonce), is_due, "{} after {}", nonce, newest);
+                if is_due {
+                    window.mark(nonce);
+                    opened.insert(nonce);
+                    newest = newest.max(nonce);
+                }
+            }
+        }
+    }
 
     const SALT: [u8; 16] = [7; 16];
     /// What the tests' first messages are made for, as a client that was given cookie 41 and

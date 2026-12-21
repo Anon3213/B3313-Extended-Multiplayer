@@ -84,6 +84,40 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::{PROGRESS_SIZE, Progress};
+    use proptest::prelude::{Strategy, prop_assert, prop_assert_eq, proptest};
+
+    fn blocks() -> impl Strategy<Value = Progress> {
+        // Some bytes empty, as most of a save's are.
+        let byte = (0_u8.., 0_u8..3).prop_map(|(byte, kept)| if kept == 0 { byte } else { 0 });
+        proptest::collection::vec(byte, PROGRESS_SIZE).prop_map(|bytes| {
+            let mut block = [0; PROGRESS_SIZE];
+            block.copy_from_slice(&bytes);
+            Progress::from_bytes(block)
+        })
+    }
+
+    proptest! {
+        /// What the server does with a report: takes what is new of it, as much as the player's
+        /// allowance has room for, and the rest when it is reported again. No bit is made up,
+        /// and none is lost.
+        #[test]
+        fn a_report_taken_in_parts_adds_up_to_it(
+            mut known in blocks(), report in blocks(), most in 1_u32..60,
+        ) {
+            let mut whole = known;
+            whole.add(&report);
+            while known != whole {
+                let new = report.without(&known);
+                let taken = new.first(most);
+                prop_assert_eq!(taken.count(), most.min(new.count()));
+                prop_assert!(taken.without(&new).is_empty());
+                let before = known.count();
+                known.add(&taken);
+                prop_assert_eq!(known.count(), before + taken.count());
+            }
+            prop_assert!(report.without(&known).is_empty());
+        }
+    }
 
     #[test]
     fn only_progress_flags_survive_and_bits_combine() {
